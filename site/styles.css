@@ -374,21 +374,6 @@ code {
 }
 .copy__meta span + span::before { content: "·"; margin-right: 8px; }
 
-.hero__stage {
-  grid-area: 1 / 1;
-  position: relative;
-  z-index: 4;
-  justify-self: center;
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  justify-content: center;
-  width: 100%;
-  max-width: 1440px;
-  padding: 28px var(--pad) 28px 0;
-  pointer-events: none;
-}
 .frame {
   --cut: 16px;
   --edge: var(--plate-line);
@@ -445,7 +430,6 @@ code {
 }
 .frame__cap span:last-child { text-align: right; flex: none; }
 
-.frame--hero { width: clamp(440px, 40.3vw, 580px); }
 
 .hero__cue {
   position: absolute;
@@ -1150,11 +1134,6 @@ h2 {
   }
   .hero__copy h1 { font-size: clamp(2.35rem, 4.7vw, 3.5rem); }
   .copy__lede { max-width: 52ch; }
-  .hero__stage {
-    align-items: center;
-    padding: 12px var(--pad) clamp(32px, 6vw, 56px);
-  }
-  .frame--hero { width: min(100%, 560px); }
 }
 
 @media (max-width: 1023px) {
