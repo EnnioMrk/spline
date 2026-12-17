@@ -266,42 +266,44 @@ export function HomeScene({ active }: { active: boolean }) {
               >
                 <PrismRibbons playing={blendStarted && !player.paused} />
               </button>
-              <AnimatePresence>
-                {!hintHidden && (
-                  <motion.div
-                    role="tooltip"
-                    layout
-                    className="sp-hint-bubble"
-                    initial={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                    animate={{ y: 0, opacity: 1 }}
-                    exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                    transition={{ duration: 0.2, ease: EASING.calm }}
-                  >
-                    <svg aria-hidden="true" width="12" height="6" viewBox="0 0 12 6" className="sp-hint-arrow">
-                      <path d="M0 6L5.1 0.9C5.6 0.4 6.4 0.4 6.9 0.9L12 6Z" className="sp-hint-arrow-fill" />
-                      <path d="M0.7 6L5.2 1.5C5.65 1.05 6.35 1.05 6.8 1.5L11.3 6" fill="none" strokeWidth="1" className="sp-hint-arrow-stroke" />
-                    </svg>
-                    <button type="button" onClick={openBlendSettings} className="sp-hint-main">
-                      <span className="sp-hint-badge">New!</span>
-                      <span>Click to configure blend</span>
-                    </button>
-                    <AnimatePresence initial={false}>
-                      {hintClicked && (
-                        <motion.span
-                          initial={{ width: 0, opacity: 0 }}
-                          animate={{ opacity: 1, width: 'auto' }}
-                          exit={{ width: 0, opacity: 0 }}
-                          transition={{ duration: 0.22, ease: EASING.calm }}
-                          className="sp-hint-hide-wrap"
-                        >
-                          <span aria-hidden="true" className="sp-hint-divider" />
-                          <button type="button" onClick={hideHint} className="sp-hint-hide">Hide</button>
-                        </motion.span>
-                      )}
-                    </AnimatePresence>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+              <div className="sp-hint-anchor">
+                <AnimatePresence>
+                  {!hintHidden && (
+                    <motion.div
+                      role="tooltip"
+                      layout
+                      className="sp-hint-bubble"
+                      initial={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                      animate={{ y: 0, opacity: 1 }}
+                      exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+                      transition={{ duration: 0.2, ease: EASING.calm }}
+                    >
+                      <svg aria-hidden="true" width="12" height="6" viewBox="0 0 12 6" className="sp-hint-arrow">
+                        <path d="M0 6L5.1 0.9C5.6 0.4 6.4 0.4 6.9 0.9L12 6Z" className="sp-hint-arrow-fill" />
+                        <path d="M0.7 6L5.2 1.5C5.65 1.05 6.35 1.05 6.8 1.5L11.3 6" fill="none" strokeWidth="1" className="sp-hint-arrow-stroke" />
+                      </svg>
+                      <button type="button" onClick={openBlendSettings} className="sp-hint-main">
+                        <span className="sp-hint-badge">New!</span>
+                        <span>Click to configure blend</span>
+                      </button>
+                      <AnimatePresence initial={false}>
+                        {hintClicked && (
+                          <motion.span
+                            initial={{ width: 0, opacity: 0 }}
+                            animate={{ opacity: 1, width: 'auto' }}
+                            exit={{ width: 0, opacity: 0 }}
+                            transition={{ duration: 0.22, ease: EASING.calm }}
+                            className="sp-hint-hide-wrap"
+                          >
+                            <span aria-hidden="true" className="sp-hint-divider" />
+                            <button type="button" onClick={hideHint} className="sp-hint-hide">Hide</button>
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
             </div>
           </section>
 

@@ -286,7 +286,7 @@ Every container is a hard square or a square with chamfered (cut) corners. Circl
 - **Do** reserve cobalt for the active state and the primary action, and keep ember inside marks of 16 px or smaller.
 - **Do** use the cut-corner geometry (opposite corners: top-left and bottom-right) on frames, slab, and markdraw plate, and keep every hairline at 1 px or 1.5 px.
 - **Do** label every screenshot "Screens from the Spline fixture harness." and mark fixture data as demo data.
-- **Do** state package facts exactly: version 0.1.0, 606,790 bytes, SHA-256 `141c684a2165336b2e5cbdbcb7e377d45f163abaed2d2a00ce0148bba8b59aa1`, and the real install commands. The app UI uses Phosphor Icons; the site's own inline SVG marks and illustrations stay local.
+- **Do** state package facts exactly: version 0.1.0, 606,825 bytes, SHA-256 `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`, and the real install commands. The app UI uses Phosphor Icons; the site's own inline SVG marks and illustrations stay local.
 - **Do** keep functional labels at 11 px or larger and keep focus rings visible on paper, cobalt, and dark plates.
 - **Do** switch instantly when `prefers-reduced-motion: reduce` is set: no spring, no crossfade animation, no smooth scroll.
 

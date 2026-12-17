@@ -594,7 +594,8 @@ body { margin: 0; background: #090c14; overflow: hidden; height: 100vh; }
 .sp-blend-ribbons-wrap { display: block; width: 100%; height: 100%; border: 0; background: transparent; padding: 0; cursor: pointer; border-radius: 50%; transition: transform 200ms ease-out; }
 .sp-blend-ribbons-wrap:active { transform: scale(0.97); }
 .sp-prism-ribbons { display: block; width: 100%; height: 100%; }
-.sp-hint-bubble { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: -2px; z-index: 20; display: flex; align-items: center; height: 30px; border-radius: var(--sp-radius-control); background: var(--sp-elevated); border: 1px solid var(--sp-border-primary); padding: 0 12px; white-space: nowrap; max-width: none; box-shadow: none; user-select: none; }
+.sp-hint-anchor { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: -2px; z-index: 20; }
+.sp-hint-bubble { position: relative; display: flex; align-items: center; height: 30px; border-radius: var(--sp-radius-control); background: var(--sp-elevated); border: 1px solid var(--sp-border-primary); padding: 0 12px; white-space: nowrap; max-width: none; box-shadow: none; user-select: none; }
 .sp-hint-arrow { pointer-events: none; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); }
 .sp-hint-arrow-fill { fill: var(--sp-elevated); }
 .sp-hint-arrow-stroke { stroke: var(--sp-border-primary); }
@@ -1163,4 +1164,7 @@ body { margin: 0; background: #090c14; overflow: hidden; height: 100vh; }
   .sp-home-hero { grid-template-columns: 1fr; }
   .sp-queue-drawer { width: 380px; }
   .sp-page-panel.has-queue .sp-route-root { clip-path: inset(0 386px 0 0 round 14px); }
+}
+@media (max-width: 520px) {
+  .sp-hint-anchor { left: auto; right: 0; transform: none; }
 }

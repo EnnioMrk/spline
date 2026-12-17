@@ -20,8 +20,8 @@ Spline is a Spicetify theme and one extension. It draws a smooth, complete music
 - Hosting: Cloudflare Worker.
 - Download package: `site/download/spline.zip`.
 - Package contents: `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
-- Package size: `606,790` bytes.
-- SHA-256: `141c684a2165336b2e5cbdbcb7e377d45f163abaed2d2a00ce0148bba8b59aa1`.
+- Package size: `606,825` bytes.
+- SHA-256: `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`.
 - The site uses the Spline/Spotify mark and real harness screenshots.
 
 ## One-command install

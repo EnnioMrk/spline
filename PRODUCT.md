@@ -62,7 +62,7 @@ Uninstall commands are on the site and in `INSTALL.md`. The installers bootstrap
 - Public GitHub repository: `https://github.com/EnnioMrk/spline` (branch `main`).
 - Public site source: `site/`.
 - Live site: `https://spline.ennio.vip/` (Cloudflare Worker).
-- Public download: `site/download/spline.zip`, 606,790 bytes, SHA-256 `141c684a2165336b2e5cbdbcb7e377d45f163abaed2d2a00ce0148bba8b59aa1`.
+- Public download: `site/download/spline.zip`, 606,825 bytes, SHA-256 `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`.
 - Download contents: `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
 - Installer commands: `curl -fsSL https://spline.ennio.vip/install.sh | sh` for macOS and Linux; `irm https://spline.ennio.vip/install.ps1 | iex` for Windows PowerShell.
 - Uninstall commands: on the site and in `INSTALL.md`. Uninstall leaves Spotify automatic updates blocked; docs give `spicetify spotify-updates unblock` and the Linux package-manager note.

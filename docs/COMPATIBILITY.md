@@ -35,7 +35,7 @@ Spicetify changes the installed Spotify client files and injects a theme, extens
 - Site source: `site/`.
 - Static site assets: `site/index.html`, `site/styles.css`, `site/app.js`, and `site/favicon.svg`.
 - Site visuals: Spline lockup and real harness screenshots.
-- Download package: `site/download/spline.zip`, 606,790 bytes, SHA-256 `141c684a2165336b2e5cbdbcb7e377d45f163abaed2d2a00ce0148bba8b59aa1`.
+- Download package: `site/download/spline.zip`, 606,825 bytes, SHA-256 `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`.
 - Package contents: `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
 - Installer for macOS and Linux: `curl -fsSL https://spline.ennio.vip/install.sh | sh`.
 - Installer for Windows PowerShell: `irm https://spline.ennio.vip/install.ps1 | iex`.

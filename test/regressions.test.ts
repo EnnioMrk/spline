@@ -619,6 +619,16 @@ describe('release regression fixes', () => {
     expect(home).not.toContain('rgba(0,0,0,0.2) 70%');
   });
 
+  it('hero hint bubble centers on a plain anchor so Framer Motion cannot drop the transform', () => {
+    const css = sourceFile('../src/ui/tokens.css');
+    const home = sourceFile('../src/scenes/HomeScene.tsx');
+    expect(css).toMatch(/\.sp-hint-anchor\s*\{[^}]*left:\s*50%;[^}]*transform:\s*translateX\(-50%\)/);
+    expect(css).toMatch(/\.sp-hint-bubble\s*\{[^}]*position:\s*relative/);
+    expect(css).not.toMatch(/\.sp-hint-bubble\s*\{[^}]*transform:/);
+    expect(home).toMatch(/<div className="sp-hint-anchor">\s*<AnimatePresence>[\s\S]*className="sp-hint-bubble"/);
+    expect(css).toMatch(/@media \(max-width: 520px\) \{\s*\.sp-hint-anchor \{ left: auto; right: 0; transform: none; \}/);
+  });
+
   it('search slide animation is default and old stored morph preferences migrate unless explicitly chosen', () => {
     expect(DEFAULT_SETTINGS.searchMode).toBe('slide');
     expect(migrateSettings({ searchMode: 'morph' }).searchMode).toBe('slide');

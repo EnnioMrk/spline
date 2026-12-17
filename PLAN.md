@@ -232,7 +232,7 @@ The project exists as a local implementation and a public site:
   - Windows PowerShell: `irm https://spline.ennio.vip/install.ps1 | iex`
 - Uninstall commands are on the site and in `INSTALL.md`.
 - The installers check for the Spicetify CLI and install the official CLI automatically when missing, find it at `$HOME/.spicetify/spicetify` or `PATH` on macOS and Linux and at `%LOCALAPPDATA%\spicetify\spicetify.exe` or `PATH` on Windows, and run `spicetify spotify-updates block` after Spotify is closed. Uninstall leaves automatic updates blocked and documents `spicetify spotify-updates unblock`.
-- The site offers `site/download/spline.zip` (606,790 bytes; SHA-256 `141c684a2165336b2e5cbdbcb7e377d45f163abaed2d2a00ce0148bba8b59aa1`) with `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
+- The site offers `site/download/spline.zip` (606,825 bytes; SHA-256 `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`) with `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
 - The site uses the new Spline logo and real harness screenshots.
 - The extension waits for delayed Spicetify APIs. It waits for `Spicetify.Platform`, `CosmosAsync`, and `Player`. It treats optional APIs such as `Spicetify.Queue` as optional and uses compatibility fallbacks through `Platform.PlayerAPI`, `Platform.PlaybackAPI`, `Platform.QueueAPI`, and `Player.origin._queue`.
 - Boot failures write the exact missing API list to `window.__spline` and the console.
