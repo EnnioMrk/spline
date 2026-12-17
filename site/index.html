@@ -68,29 +68,18 @@
     </div>
 
     <div class="hero__stage">
-      <div class="hero__panel">
-        <div class="screens" role="tablist" aria-label="Spline screens">
-          <button class="screen-tab" type="button" role="tab" id="tab-0" aria-controls="frame-screen" aria-selected="false" tabindex="-1" data-index="0">Home dark</button>
-          <button class="screen-tab" type="button" role="tab" id="tab-1" aria-controls="frame-screen" aria-selected="true" tabindex="0" data-index="1">Fullscreen</button>
-          <button class="screen-tab" type="button" role="tab" id="tab-2" aria-controls="frame-screen" aria-selected="false" tabindex="-1" data-index="2">Lyrics</button>
-        </div>
-
-        <figure class="frame frame--hero" id="frame">
-          <div class="frame__inner">
-            <div class="frame__bar">
-              <span class="frame__state"><i class="pip" aria-hidden="true"></i><span id="frame-state">02 — Fullscreen</span></span>
-              <span class="frame__coord">16:10</span>
-            </div>
-            <div class="frame__screen" id="frame-screen" role="tabpanel" aria-labelledby="tab-1" tabindex="0">
-              <img class="shot shot--home" src="assets/shots/home.jpg" width="1440" height="900" decoding="async" alt="Spline home screen in the dark theme, from the fixture harness: a left rail of covers, the My Blend hero, Daily Mix cards, album shelves, and the player bar.">
-              <img class="shot shot--fullscreen is-active" src="assets/shots/fullscreen.jpg" width="1440" height="900" decoding="async" alt="Spline fullscreen player, from the fixture harness: Slow Motion by Nova Hart with a large cover, transport controls, and an Instrumental note.">
-              <img class="shot shot--lyrics" src="assets/shots/lyrics.jpg" width="1440" height="900" decoding="async" alt="Spline lyrics screen in fullscreen, from the fixture harness: Neon Weather by Nova Hart with word-timed lyrics beside the cover.">
-            </div>
-            <figcaption class="frame__cap"><span>Fig. <span id="frame-fig">02</span> — Screens from the Spline fixture harness.</span><span>Demo data</span></figcaption>
+      <figure class="frame frame--hero" id="frame">
+        <div class="frame__inner">
+          <div class="frame__bar">
+            <span class="frame__state"><i class="pip" aria-hidden="true"></i><span>Fullscreen player</span></span>
+            <span class="frame__coord">16:10</span>
           </div>
-        </figure>
-        <p class="sr-only" id="live-region" aria-live="polite">Showing screen 02, Fullscreen. Screens from the Spline fixture harness.</p>
-      </div>
+          <div class="frame__screen">
+            <img src="assets/shots/fullscreen.jpg" width="1440" height="900" decoding="async" alt="Spline fullscreen player, from the fixture harness: Slow Motion by Nova Hart with a large cover, transport controls, and an Instrumental note.">
+          </div>
+          <figcaption class="frame__cap"><span>Fig. 01 — Spline fullscreen player, fixture harness.</span><span>Demo data</span></figcaption>
+        </div>
+      </figure>
 
       <a class="hero__cue" href="#interface">
         <span>Read the sheet</span>

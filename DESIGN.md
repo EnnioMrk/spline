@@ -151,14 +151,13 @@ components:
 
 Spline's public site is a live drafting sheet. A pale blueprint paper ground carries a fine 1 px measurement grid, and deep navy ink draws the sheet furniture: a top rail, a title block, and cut-corner plates. A screenshot of the real interface sits on the sheet inside a dark cut-corner frame, so the product is shown as a measured figure rather than a floating mockup.
 
-The visitor moves through three real interface states (Home dark, Fullscreen, Lyrics) with a three-tab screen switcher above the frame. One cobalt signal carries the live state, the primary install action, and the download slab. Tiny ember registration marks act as printer's marks, never as decoration. The tone is technical, plain, and confident: it shows the interface, states the package facts, gives the install path, and names the host limits without hedging.
+The hero frame shows one static fullscreen player screenshot; the interface section shows all three states. One cobalt signal carries the live state, the primary install action, and the download slab. Tiny ember registration marks act as printer's marks, never as decoration. The tone is technical, plain, and confident: it shows the interface, states the package facts, gives the install path, and names the host limits without hedging.
 
 **Key Characteristics:**
 - Pale blueprint paper ground (#e7ecf5) with a 24 px minor and 120 px major 1 px measurement grid.
 - Deep navy ink type and rules; ultramarine cobalt as the single live signal; ember only in tiny registration marks.
 - Hard square geometry with cut corners on frames, slab, title block, and markdraw plate, plus the circular Spotify mark. No rounded cards and no blur shadows.
 - Three pinned local faces: Roboto Flex for display and technical labels, system UI stack for reading text, Montserrat only for lyric specimens.
-- One authored motion: a 0.42 s crossfade between the three screens; reduced motion swaps instantly.
 - Real fixture-harness screenshots, labeled "Screens from the Spline fixture harness." and "Demo data, not a live Spotify session."
 
 ## Colors
@@ -166,7 +165,7 @@ The visitor moves through three real interface states (Home dark, Fullscreen, Ly
 The palette is a restrained press sheet: two neutrals (pale blueprint paper and navy ink), one live signal (cobalt), and one tiny registration accent (ember).
 
 ### Primary
-- **Live Cobalt** (`{colors.signal}`): The single live signal. Fills the active screen tab, the primary install buttons, and the download slab field. It never appears as a passive decoration.
+- **Live Cobalt** (`{colors.signal}`): The single live signal. Fills the primary install buttons, the download slab field, and the active OS tab. It never appears as a passive decoration.
 - **Signal Deep** (`{colors.signal-deep}`): Hover shifts on primary buttons and the active-state marker beside "LIVE" pips.
 
 ### Secondary
@@ -194,7 +193,7 @@ The palette is a restrained press sheet: two neutrals (pale blueprint paper and 
 - **Screen Black** (`{colors.screen-black}`): Letterbox background behind framed screenshots before paint.
 
 ### Named Rules
-**The One Signal Rule.** Cobalt marks the live state and the primary action only: the active screen tab, the download slab, and the primary install buttons. It never decorates a passive section.
+**The One Signal Rule.** Cobalt marks the live state and the primary action only: the download slab and the primary install buttons. It never decorates a passive section.
 
 **The Registration Rule.** Ember stays inside marks of 16 px or smaller: corner brackets, the frame pin, ledger squares, and the verification mark. It never sets type and never fills a region.
 
@@ -228,8 +227,8 @@ The palette is a restrained press sheet: two neutrals (pale blueprint paper and 
 
 The sheet is capped at 1440 px with side padding `clamp(20px, 3.9vw, 56px)`. A 64 px sticky rail carries the lockup at left and the Install button at right. The body ground is a 24 px minor / 120 px major grid aligned to the viewport origin.
 
-- **Hero (1100 px and wider):** One drafting sheet, `calc(100svh - 64px)` tall with a 880 px cap. The stage layer is capped at 1440 px and centered on the sheet; the copy block aligns with the capped sheet left edge; the screen switcher and frame sit at the right edge of the capped sheet so they never cross the headline. A vertical margin annotation runs down the capped sheet left margin.
-- **Hero (below 1100 px):** Copy stacks above the stage. The screen switcher and frame center in a column with a 560 px cap.
+- **Hero (1100 px and wider):** One drafting sheet, `calc(100svh - 64px)` tall with a 880 px cap. The stage layer is capped at 1440 px and centered on the sheet; the copy block aligns with the capped sheet left edge; the frame sits at the right edge of the capped sheet so it never crosses the headline. A vertical margin annotation runs down the capped sheet left margin.
+- **Hero (below 1100 px):** Copy stacks above the stage. The frame centers with a 560 px cap.
 - **Interface plates:** Twelve-column editorial grid on desktop: rows alternate an 8-column plate with a 3-column note (10–12) and a 3-column note (1–3) with an 8-column plate (5–12). Below 1024 px they stack in a single column with the text under the figure.
 - **Download slab:** Two columns inside the cobalt field: lead copy and action at left, title block with file facts and SHA-256 at right. Single column below 1024 px.
 - **Install and mark:** Two columns with the steps at left and terminal, script, rollback, and verification panels at right; the mark section pairs the construction plate with its text. Single column below 1024 px, with the mark text first on mobile.
@@ -261,13 +260,9 @@ Every container is a hard square or a square with chamfered (cut) corners. Circl
 - **Hover / Focus / Active:** Hover shifts the fill to Cobalt Hover; active drops to Signal Deep. Label text stays light ink (`{colors.signal-ink}`). Focus-visible uses a 2 px ink outline at 4 px offset (light cobalt on the dark footer). On the cobalt slab, the ink button inverts to ink fill with light ink text; on the footer, the light button is transparent with an on-dark border and turns light cobalt with ink text on hover.
 - **Rail button:** Small primary button, 38 px tall, always visible in the sticky rail.
 
-### Screen Switcher
-- **Style:** A three-column segmented row above the hero frame: paper-high ground, 1.5 px ink border, 11 px uppercase Roboto Flex labels. The selected tab fills cobalt with light ink text.
-- **Behavior:** Click or tap a tab; arrow keys, Home, and End move selection and focus. The frame crossfades to the chosen screen; reduced motion swaps instantly.
-
 ### Frame / Plate
 - **Style:** Dark interior, 1.5 px `dark-line` clipped edge, cut top-left and bottom-right corners, uppercase 11 px bar with a 7 px cobalt pip, 16:10 screenshot, and an uppercase 11 px caption strip on the dark interior.
-- **Hero variant:** The crossfade shows only the active shot at rest; the outgoing shot fades over the incoming one for 0.42 s when motion is allowed.
+- **Hero variant:** Shows one static fullscreen player screenshot.
 
 ### Title Block
 - **Style:** Paper-high sheet with a 1.5 px ink border and bottom-right cut. Ink header bar with "Spline / Package" and "v0.1.0". Rows are 86 px key + value with 1 px separators; keys are 11 px uppercase tertiary ink; values are 14 px Roboto Flex. The SHA-256 is selectable as a block and paired with a copy button.

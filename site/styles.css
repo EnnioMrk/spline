@@ -389,42 +389,6 @@ code {
   padding: 28px var(--pad) 28px 0;
   pointer-events: none;
 }
-.hero__panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: clamp(440px, 40.3vw, 580px);
-  pointer-events: auto;
-}
-
-.screens {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border: 1.5px solid var(--ink);
-  background: var(--paper-high);
-}
-.screen-tab {
-  appearance: none;
-  border: 0;
-  border-left: 1px solid rgba(16, 21, 34, 0.35);
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-display);
-  font-variation-settings: "wght" 680, "wdth" 102;
-  font-size: 11px;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  padding: 11px 8px;
-  cursor: pointer;
-  text-align: center;
-  white-space: nowrap;
-  transition: background-color 0.16s ease, color 0.16s ease;
-}
-.screen-tab:first-child { border-left: 0; }
-.screen-tab:hover { background: var(--paper); }
-.screen-tab[aria-selected="true"] { background: var(--signal); color: var(--signal-ink); }
-.screen-tab:focus-visible { outline: 2px solid var(--ink); outline-offset: -4px; }
-
 .frame {
   --cut: 16px;
   --edge: var(--plate-line);
@@ -481,11 +445,7 @@ code {
 }
 .frame__cap span:last-child { text-align: right; flex: none; }
 
-.frame--hero { width: 100%; }
-.frame--hero .shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; }
-.frame--hero .shot.is-active { display: block; z-index: 1; }
-.frame--hero .shot.is-leaving { display: block; z-index: 2; animation: shot-out 0.42s ease both; }
-@keyframes shot-out { from { opacity: 1; } to { opacity: 0; } }
+.frame--hero { width: clamp(440px, 40.3vw, 580px); }
 
 .hero__cue {
   position: absolute;
@@ -1194,7 +1154,7 @@ h2 {
     align-items: center;
     padding: 12px var(--pad) clamp(32px, 6vw, 56px);
   }
-  .hero__panel { width: min(calc(100% - 0px), 560px); }
+  .frame--hero { width: min(100%, 560px); }
 }
 
 @media (max-width: 1023px) {
@@ -1297,6 +1257,5 @@ h2 {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
   }
-  .frame--hero, .screen-tab { transition: none !important; }
-  .frame--hero .shot.is-leaving { display: none; animation: none; }
+
 }
