@@ -67,58 +67,30 @@
       <p class="copy__meta"><span>v0.1.0</span><span>theme + extension</span><span>spline.zip, 0.58 MB</span></p>
     </div>
 
-    <div class="hero__plot" id="plot">
-      <svg class="plot__svg" id="plot-svg" viewBox="0 0 1440 836" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-        <g id="handle" class="plot__handle">
-          <line id="handle-line" x1="520.6" y1="252.9" x2="619.8" y2="240.3"/>
-          <rect id="handle-a" x="517.6" y="249.9" width="6" height="6"/>
-          <rect id="handle-b" x="616.8" y="237.3" width="6" height="6"/>
-        </g>
-        <path id="curve-base" class="plot__curve" d="M92.2 305.1 C174.7 327.7 260.6 382.2 339.8 372.9 C420.0 363.4 501.5 247.4 570.2 246.6 C625.3 246.0 650.3 314.0 720.0 324.4 C857.1 344.7 1147.2 244.7 1360.8 204.8"/>
-        <path id="curve-live" class="plot__live" d="M92.2 305.1 C174.7 327.7 260.6 382.2 339.8 372.9 C420.0 363.4 501.5 247.4 570.2 246.6 C625.3 246.0 650.3 314.0 720.0 324.4 C857.1 344.7 1147.2 244.7 1360.8 204.8"/>
-        <path id="curve-hit" class="plot__hit" d="M92.2 305.1 C174.7 327.7 260.6 382.2 339.8 372.9 C420.0 363.4 501.5 247.4 570.2 246.6 C625.3 246.0 650.3 314.0 720.0 324.4 C857.1 344.7 1147.2 244.7 1360.8 204.8"/>
-        <g id="leader" class="plot__leader">
-          <line id="leader-line" x1="570.2" y1="246.6" x2="786" y2="274"/>
-          <circle id="leader-pin" cx="786" cy="274" r="4"/>
-        </g>
-      </svg>
-
-      <div class="node node--spotify" style="--x:6.4%;--y:36.5%">
-        <span class="node__dot" aria-hidden="true"></span>
-        <span class="node__label"><b>Spotify</b><i>Data + playback</i></span>
-      </div>
-      <div class="node node--spline" style="--x:94.5%;--y:24.5%">
-        <span class="node__dot" aria-hidden="true"></span>
-        <span class="node__label"><b>Spline</b><i>Theme + extension</i></span>
-      </div>
-
-      <div class="cps" role="group" aria-label="Curve control points. Select a point to change the screen.">
-        <button class="cp cp--0" type="button" data-index="0" aria-pressed="false" style="--x:23.6%;--y:44.6%">
-          <span class="cp__dot">1</span><span class="cp__name">Home dark</span>
-        </button>
-        <button class="cp cp--1" type="button" data-index="1" aria-pressed="true" style="--x:39.6%;--y:29.5%">
-          <span class="cp__dot">2</span><span class="cp__name">Fullscreen</span>
-        </button>
-        <button class="cp cp--2" type="button" data-index="2" aria-pressed="false" style="--x:50%;--y:38.8%">
-          <span class="cp__dot">3</span><span class="cp__name">Lyrics</span>
-        </button>
-      </div>
-
-      <figure class="frame frame--hero" id="frame">
-        <div class="frame__inner">
-          <div class="frame__bar">
-            <span class="frame__state"><i class="pip" aria-hidden="true"></i><span id="frame-state">02 — Fullscreen</span></span>
-            <span class="frame__coord" id="frame-coord">x 0.396 · y 0.295</span>
-          </div>
-          <div class="frame__screen">
-            <img class="shot shot--home" src="assets/shots/home.jpg" width="1440" height="900" decoding="async" alt="Spline home screen in the dark theme, from the fixture harness: a left rail of covers, the My Blend hero, Daily Mix cards, album shelves, and the player bar.">
-            <img class="shot shot--fullscreen is-active" src="assets/shots/fullscreen.jpg" width="1440" height="900" decoding="async" alt="Spline fullscreen player, from the fixture harness: Slow Motion by Nova Hart with a large cover, transport controls, and an Instrumental note.">
-            <img class="shot shot--lyrics" src="assets/shots/lyrics.jpg" width="1440" height="900" decoding="async" alt="Spline lyrics screen in fullscreen, from the fixture harness: Neon Weather by Nova Hart with word-timed lyrics beside the cover.">
-          </div>
-          <figcaption class="frame__cap"><span>Fig. <span id="frame-fig">02</span> — Screens from the Spline fixture harness.</span><span>Demo data</span></figcaption>
+    <div class="hero__stage">
+      <div class="hero__panel">
+        <div class="screens" role="tablist" aria-label="Spline screens">
+          <button class="screen-tab" type="button" role="tab" id="tab-0" aria-controls="frame-screen" aria-selected="false" tabindex="-1" data-index="0">Home dark</button>
+          <button class="screen-tab" type="button" role="tab" id="tab-1" aria-controls="frame-screen" aria-selected="true" tabindex="0" data-index="1">Fullscreen</button>
+          <button class="screen-tab" type="button" role="tab" id="tab-2" aria-controls="frame-screen" aria-selected="false" tabindex="-1" data-index="2">Lyrics</button>
         </div>
-      </figure>
-      <p class="sr-only" id="live-region" aria-live="polite">Showing control point 02, Fullscreen. Screens from the Spline fixture harness.</p>
+
+        <figure class="frame frame--hero" id="frame">
+          <div class="frame__inner">
+            <div class="frame__bar">
+              <span class="frame__state"><i class="pip" aria-hidden="true"></i><span id="frame-state">02 — Fullscreen</span></span>
+              <span class="frame__coord">16:10</span>
+            </div>
+            <div class="frame__screen" id="frame-screen" role="tabpanel" aria-labelledby="tab-1" tabindex="0">
+              <img class="shot shot--home" src="assets/shots/home.jpg" width="1440" height="900" decoding="async" alt="Spline home screen in the dark theme, from the fixture harness: a left rail of covers, the My Blend hero, Daily Mix cards, album shelves, and the player bar.">
+              <img class="shot shot--fullscreen is-active" src="assets/shots/fullscreen.jpg" width="1440" height="900" decoding="async" alt="Spline fullscreen player, from the fixture harness: Slow Motion by Nova Hart with a large cover, transport controls, and an Instrumental note.">
+              <img class="shot shot--lyrics" src="assets/shots/lyrics.jpg" width="1440" height="900" decoding="async" alt="Spline lyrics screen in fullscreen, from the fixture harness: Neon Weather by Nova Hart with word-timed lyrics beside the cover.">
+            </div>
+            <figcaption class="frame__cap"><span>Fig. <span id="frame-fig">02</span> — Screens from the Spline fixture harness.</span><span>Demo data</span></figcaption>
+          </div>
+        </figure>
+        <p class="sr-only" id="live-region" aria-live="polite">Showing screen 02, Fullscreen. Screens from the Spline fixture harness.</p>
+      </div>
 
       <a class="hero__cue" href="#interface">
         <span>Read the sheet</span>
