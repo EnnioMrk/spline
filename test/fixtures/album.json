@@ -1,0 +1,16 @@
+{
+  "id": "al1",
+  "name": "Multi Disc",
+  "album_type": "album",
+  "release_date": "2024-03-01",
+  "total_tracks": 3,
+  "images": [{ "url": "https://i.scdn.co/image/al1" }],
+  "artists": [{ "uri": "spotify:artist:a1", "name": "Artist" }],
+  "tracks": {
+    "items": [
+      { "uri": "spotify:track:d1", "name": "Track A", "track_number": 1, "disc_number": 1, "duration_ms": 100000, "artists": [{ "name": "Artist" }] },
+      { "uri": "spotify:track:d2", "name": "Track B", "track_number": 2, "disc_number": 1, "duration_ms": 110000, "artists": [{ "name": "Artist" }] },
+      { "uri": "spotify:track:d3", "name": "Track C", "track_number": 1, "disc_number": 2, "duration_ms": 120000, "artists": [{ "name": "Artist" }] }
+    ]
+  }
+}

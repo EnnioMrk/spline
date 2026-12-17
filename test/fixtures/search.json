@@ -1,0 +1,6 @@
+{
+  "tracks": { "items": [{ "id": "t1", "uri": "spotify:track:t1", "name": "Search Track", "artists": [{ "name": "Artist" }], "album": { "name": "Album", "images": [{ "url": "https://i.scdn.co/a" }] }, "duration_ms": 123000 }] },
+  "artists": { "items": [{ "id": "a1", "uri": "spotify:artist:a1", "name": "Search Artist", "images": [{ "url": "https://i.scdn.co/ar" }] }] },
+  "albums": { "items": [{ "id": "al1", "uri": "spotify:album:al1", "name": "Search Album", "album_type": "single", "release_date": "2025", "images": [{ "url": "https://i.scdn.co/al" }], "artists": [{ "name": "Artist" }] }] },
+  "playlists": { "items": [{ "id": "p1", "uri": "spotify:playlist:p1", "name": "Search Playlist", "owner": { "display_name": "Owner" }, "images": [{ "url": "https://i.scdn.co/p" }], "tracks": { "total": 12 } }] }
+}

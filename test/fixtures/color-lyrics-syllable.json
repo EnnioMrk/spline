@@ -1,0 +1,9 @@
+{
+  "lyrics": {
+    "syncType": "LINE_SYNCED",
+    "lines": [
+      { "startTimeMs": "1000", "words": "Hello world", "syllables": [{ "startTimeMs": "1000", "numChars": 5 }, { "startTimeMs": "1500", "numChars": 6 }] },
+      { "startTimeMs": "3000", "words": "Next" }
+    ]
+  }
+}

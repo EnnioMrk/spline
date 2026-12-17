@@ -1,0 +1,36 @@
+{
+  "source": "Spline fixture harness (src/harness/main.tsx, built to dist/harness)",
+  "origin": "Real screenshots captured from the running Spline fixture harness. No generative imagery, no stock photos, no UI mockups.",
+  "labelOnSite": "Screens from the Spline fixture harness. Demo data, not a live Spotify session.",
+  "capture": {
+    "browser": "Chromium headless (--headless=new --no-sandbox) driven over CDP",
+    "viewport": "1440x900 CSS px, device scale 1",
+    "server": "vite preview --port 4199 --host 127.0.0.1 --strictPort serving dist/harness",
+    "date": "2026-12-17",
+    "export": "CDP Page.captureScreenshot as JPEG at quality 0.84; 1440x900"
+  },
+  "files": [
+    {
+      "file": "assets/shots/home.jpg",
+      "bytes": 124620,
+      "state": "Home, dark theme (default fixture scene, Neon Weather by Nova Hart, My Blend hero)",
+      "url": "http://127.0.0.1:4199/?clean=1&theme=dark",
+      "steps": "Wait 4 s for fake adapters to resolve; capture."
+    },
+    {
+      "file": "assets/shots/fullscreen.jpg",
+      "bytes": 37181,
+      "state": "Fullscreen player, instrumental track (Slow Motion by Nova Hart), compact layout, CoverVeil background",
+      "url": "http://127.0.0.1:4199/?clean=1&theme=dark",
+      "steps": "Open the Glass Hours album, select Slow Motion (fixture id glass-05-inst), open the fullscreen player from the cover button in the player bar; wait 3.6 s; capture."
+    },
+    {
+      "file": "assets/shots/lyrics.jpg",
+      "bytes": 73069,
+      "state": "Fullscreen player with word-timed lyrics (Neon Weather by Nova Hart, fixture id glass-01-word)",
+      "url": "http://127.0.0.1:4199/?clean=1&theme=dark",
+      "steps": "Open the fullscreen player from the cover button in the player bar; wait 4.5 s for the lyrics canvas; capture."
+    }
+  ],
+  "fixtures": "Fixture data comes from src/harness/fixtures.ts. Tracks, artists, covers, and lyrics are synthetic demo data."
+}

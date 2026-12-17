@@ -1,0 +1,11 @@
+{
+  "current": { "uri": "spotify:track:t0", "name": "Now", "artists": [{ "name": "A" }], "duration": 100000 },
+  "next": [
+    { "contextTrack": { "uri": "spotify:track:t1", "metadata": { "title": "Next One", "artist_name": "B", "album_name": "LP", "image_url": "https://i.scdn.co/image/n1", "duration": "180000", "is_explicit": "false" } } },
+    { "uri": "spotify:track:t2", "name": "Next Two", "artists": [{ "name": "C" }], "duration": 200000 }
+  ],
+  "previous": [{ "uri": "spotify:track:tprev", "name": "Prev", "artists": [{ "name": "D" }], "duration": 150000 }],
+  "contextName": "Mix",
+  "contextUri": "spotify:playlist:pl2",
+  "canReorder": true
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.reference/
+*.log
+.DS_Store
+.impeccable/build/
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/review/
+.impeccable/critique/

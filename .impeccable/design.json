@@ -1,0 +1,569 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-17T20:00:00.000Z",
+  "title": "Design System: Spline",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "primary",
+        "displayName": "Navy Ink",
+        "canonical": "#101522",
+        "purpose": "Display type, rails, borders, body headings, footer ground.",
+        "tonalRamp": [
+          "#090d18",
+          "#0b0f1b",
+          "#0d121e",
+          "#101522",
+          "#3b3f4a",
+          "#61656d",
+          "#8c8f95",
+          "#bcbdc1"
+        ]
+      },
+      "signal": {
+        "role": "primary",
+        "displayName": "Live Cobalt",
+        "canonical": "#3157ff",
+        "purpose": "The single live signal: active point, primary actions, download slab.",
+        "tonalRamp": [
+          "#142465",
+          "#1d3394",
+          "#2643c4",
+          "#3157ff",
+          "#5675ff",
+          "#7790ff",
+          "#9caeff",
+          "#c5d0ff"
+        ]
+      },
+      "signal-deep": {
+        "role": "primary",
+        "displayName": "Signal Deep",
+        "canonical": "#2548dc",
+        "purpose": "Live curve segment and active accents.",
+        "tonalRamp": [
+          "#101e59",
+          "#172b81",
+          "#1d38aa",
+          "#2548dc",
+          "#4c69e2",
+          "#6f86e8",
+          "#96a7ee",
+          "#c2ccf5"
+        ]
+      },
+      "registration": {
+        "role": "secondary",
+        "displayName": "Registration Ember",
+        "canonical": "#f25c33",
+        "purpose": "Registration marks only, 16 px or smaller.",
+        "tonalRamp": [
+          "#58251e",
+          "#873624",
+          "#b7472b",
+          "#f25c33",
+          "#f47958",
+          "#f69378",
+          "#f9b19d",
+          "#fbd1c6"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Blueprint Paper",
+        "canonical": "#e7ecf5",
+        "purpose": "Page ground and rail.",
+        "tonalRamp": [
+          "#545861",
+          "#81858f",
+          "#aeb3bc",
+          "#e7ecf5",
+          "#ebeff7",
+          "#eff2f8",
+          "#f3f6fa",
+          "#f8fafc"
+        ]
+      },
+      "paper-high": {
+        "role": "neutral",
+        "displayName": "Paper High",
+        "canonical": "#f2f5fb",
+        "purpose": "Plates above the sheet and control-point dots.",
+        "tonalRamp": [
+          "#585b64",
+          "#878a92",
+          "#b7bac1",
+          "#f2f5fb",
+          "#f4f7fc",
+          "#f6f8fc",
+          "#f9fafd",
+          "#fbfcfe"
+        ]
+      },
+      "paper-deep": {
+        "role": "neutral",
+        "displayName": "Paper Deep",
+        "canonical": "#d7dfee",
+        "purpose": "Scrollbar tracks and quiet tonal steps.",
+        "tonalRamp": [
+          "#4e535f",
+          "#787e8b",
+          "#a2a9b7",
+          "#d7dfee",
+          "#dee5f1",
+          "#e5eaf4",
+          "#ecf0f7",
+          "#f4f6fa"
+        ]
+      },
+      "ink-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary Ink",
+        "canonical": "#2b3446",
+        "purpose": "Body paragraphs on paper.",
+        "tonalRamp": [
+          "#121724",
+          "#1a202f",
+          "#222939",
+          "#2b3446",
+          "#515967",
+          "#737985",
+          "#999ea6",
+          "#c4c6cb"
+        ]
+      },
+      "ink-tertiary": {
+        "role": "neutral",
+        "displayName": "Tertiary Ink",
+        "canonical": "#4d5a70",
+        "purpose": "Annotations, captions, spec keys.",
+        "tonalRamp": [
+          "#1e2533",
+          "#2d3546",
+          "#3b4658",
+          "#4d5a70",
+          "#6d788a",
+          "#8a92a1",
+          "#aab0ba",
+          "#cdd1d7"
+        ]
+      },
+      "plate": {
+        "role": "neutral",
+        "displayName": "Plate Dark",
+        "canonical": "#0b101d",
+        "purpose": "Frame interiors, terminal panel, footer.",
+        "tonalRamp": [
+          "#070b16",
+          "#080c18",
+          "#0a0e1a",
+          "#0b101d",
+          "#373b46",
+          "#5e616a",
+          "#8a8c93",
+          "#bbbcc0"
+        ]
+      },
+      "plate-line": {
+        "role": "neutral",
+        "displayName": "Plate Edge",
+        "canonical": "#3f4a63",
+        "purpose": "Clipped frame edge and dark separators.",
+        "tonalRamp": [
+          "#191f2e",
+          "#252c3f",
+          "#303a4f",
+          "#3f4a63",
+          "#626b7f",
+          "#808898",
+          "#a3a8b4",
+          "#c9ccd3"
+        ]
+      },
+      "on-plate": {
+        "role": "neutral",
+        "displayName": "On-Plate Ink",
+        "canonical": "#eef2fb",
+        "purpose": "Text on dark plates.",
+        "tonalRamp": [
+          "#575a64",
+          "#858992",
+          "#b4b8c1",
+          "#eef2fb",
+          "#f1f4fc",
+          "#f4f6fc",
+          "#f7f9fd",
+          "#fafbfe"
+        ]
+      },
+      "on-plate-muted": {
+        "role": "neutral",
+        "displayName": "On-Plate Muted",
+        "canonical": "#a8b4cb",
+        "purpose": "Frame coordinates, captions, footer legal.",
+        "tonalRamp": [
+          "#3e4453",
+          "#5f6778",
+          "#7f899d",
+          "#a8b4cb",
+          "#b8c2d4",
+          "#c6cedd",
+          "#d5dbe6",
+          "#e7eaf0"
+        ]
+      },
+      "signal-ink": {
+        "role": "neutral",
+        "displayName": "On-Signal Ink",
+        "canonical": "#f4f7ff",
+        "purpose": "Light text on the cobalt slab.",
+        "tonalRamp": [
+          "#595c65",
+          "#888b94",
+          "#b8bbc4",
+          "#f4f7ff",
+          "#f6f8ff",
+          "#f8faff",
+          "#fafbff",
+          "#fcfdff"
+        ]
+      },
+      "frame-bar-ink": {
+        "role": "neutral",
+        "displayName": "Frame Bar Ink",
+        "canonical": "#e8eefc",
+        "purpose": "Bright bar labels inside dark frames.",
+        "tonalRamp": [
+          "#545864",
+          "#828693",
+          "#afb4c2",
+          "#e8eefc",
+          "#ecf1fd",
+          "#f0f4fd",
+          "#f4f7fe",
+          "#f9fafe"
+        ]
+      },
+      "footer-text": {
+        "role": "neutral",
+        "displayName": "Footer Text",
+        "canonical": "#b4c0d8",
+        "purpose": "Footer brand paragraph.",
+        "tonalRamp": [
+          "#424857",
+          "#656d7f",
+          "#8892a6",
+          "#b4c0d8",
+          "#c2cbdf",
+          "#ced5e5",
+          "#dbe1ec",
+          "#eaedf4"
+        ]
+      },
+      "footer-legal": {
+        "role": "neutral",
+        "displayName": "Footer Legal",
+        "canonical": "#a5b2ca",
+        "purpose": "Footer bottom links and legal text.",
+        "tonalRamp": [
+          "#3d4452",
+          "#5d6677",
+          "#7d889c",
+          "#a5b2ca",
+          "#b5c0d4",
+          "#c4ccdc",
+          "#d4dae6",
+          "#e6e9f0"
+        ]
+      },
+      "signal-hover": {
+        "role": "primary",
+        "displayName": "Signal Hover",
+        "canonical": "#2b50e8",
+        "purpose": "Hover fill for primary buttons.",
+        "tonalRamp": [
+          "#12215d",
+          "#1a3088",
+          "#223eb2",
+          "#2b50e8",
+          "#5170ec",
+          "#738cf0",
+          "#99abf4",
+          "#c4cef9"
+        ]
+      },
+      "ink-hover": {
+        "role": "neutral",
+        "displayName": "Ink Hover",
+        "canonical": "#182033",
+        "purpose": "Hover fill for the ink button on the download slab.",
+        "tonalRamp": [
+          "#0c101e",
+          "#0f1524",
+          "#131a2b",
+          "#182033",
+          "#424858",
+          "#676c78",
+          "#90949d",
+          "#bec1c6"
+        ]
+      },
+      "ink-deep": {
+        "role": "neutral",
+        "displayName": "Ink Deep",
+        "canonical": "#050812",
+        "purpose": "Active press state for the ink button.",
+        "tonalRamp": [
+          "#050812",
+          "#050812",
+          "#050812",
+          "#050812",
+          "#32343d",
+          "#5a5c63",
+          "#87888d",
+          "#b9babd"
+        ]
+      },
+      "plate-2": {
+        "role": "neutral",
+        "displayName": "Plate Step",
+        "canonical": "#141b2c",
+        "purpose": "Scrollbar tracks inside the dark command panel.",
+        "tonalRamp": [
+          "#0a0f1b",
+          "#0d1220",
+          "#101626",
+          "#141b2c",
+          "#3e4452",
+          "#646974",
+          "#8e929a",
+          "#bdbfc4"
+        ]
+      },
+      "screen-black": {
+        "role": "neutral",
+        "displayName": "Screen Black",
+        "canonical": "#050812",
+        "purpose": "Letterbox background behind framed screenshots before paint.",
+        "tonalRamp": [
+          "#050812",
+          "#050812",
+          "#050812",
+          "#050812",
+          "#32343d",
+          "#5a5c63",
+          "#87888d",
+          "#b9babd"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Hero headline only, three explicit lines."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section headings; each heading speaks alone."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Plate captions, step titles, note headings, ledger row names."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Paragraphs, steps, limits, notes; max 62ch for ledes."
+      },
+      "label": {
+        "displayName": "Technical Label",
+        "purpose": "Rail links, buttons, frame bars, captions, tags; never below 11px."
+      },
+      "lyric": {
+        "displayName": "Lyric Specimen",
+        "purpose": "Montserrat lyric specimen strip only."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "spline-spring",
+        "value": "k = 130, c = 23 (critical damping), dt clamped to 0.032s",
+        "purpose": "Damped redraw of control points and frame around the hero curve."
+      },
+      {
+        "name": "shot-crossfade",
+        "value": "0.42s ease; outgoing shot fades over the incoming shot",
+        "purpose": "Hero frame swaps between Home dark, Fullscreen, and Lyrics screens."
+      },
+      {
+        "name": "ui-hover",
+        "value": "0.16s ease",
+        "purpose": "Button, link, and control-point hover and copy feedback."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "prefers-reduced-motion: reduce -> instant swap, scroll-behavior auto",
+        "purpose": "No spring, no crossfade animation, no smooth scroll."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "stack-hero",
+        "value": "1099px"
+      },
+      {
+        "name": "stack-sections",
+        "value": "1023px"
+      },
+      {
+        "name": "stack-footer",
+        "value": "860px"
+      },
+      {
+        "name": "compact-rail",
+        "value": "760px"
+      },
+      {
+        "name": "compact-type",
+        "value": "640px"
+      },
+      {
+        "name": "narrow-phone",
+        "value": "400px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Solid cobalt action with ink text, a 1.5px ink border, and a 9px bottom-right cut corner. Used for Download Spline and the rail Download action (small variant: 38px tall, 8px cut).",
+      "html": "<a class=\"ds-btn-primary\" href=\"#\">Download Spline</a>",
+      "css": ".ds-btn-primary{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:10px;height:48px;padding:0 20px;border:1.5px solid #101522;background:#3157ff;color:#101522;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:13px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease}.ds-btn-primary::after{content:\"\";position:absolute;right:-1.5px;bottom:-1.5px;width:9px;height:9px;background:linear-gradient(to bottom right,transparent calc(50% - .8px),#101522 calc(50% - .8px) calc(50% + .8px),#e7ecf5 calc(50% + .8px));pointer-events:none}.ds-btn-primary:hover{background:#2b50e8}.ds-btn-primary:active{background:#2548dc}.ds-btn-primary:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+    },
+    {
+      "name": "Ink Button",
+      "kind": "button",
+      "refersTo": "button-ink",
+      "description": "Inverted action on the cobalt download slab: ink fill, cobalt text, cobalt cut-corner notch.",
+      "html": "<a class=\"ds-btn-ink\" href=\"#\">Download spline.zip</a>",
+      "css": ".ds-btn-ink{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:12px;height:54px;padding:0 24px;border:1.5px solid #101522;background:#101522;color:#3157ff;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:14px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease}.ds-btn-ink::after{content:\"\";position:absolute;right:-1.5px;bottom:-1.5px;width:9px;height:9px;background:linear-gradient(to bottom right,transparent calc(50% - .8px),#101522 calc(50% - .8px) calc(50% + .8px),#3157ff calc(50% + .8px));pointer-events:none}.ds-btn-ink:hover{background:#182033;color:#f2f5fb}.ds-btn-ink:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+    },
+    {
+      "name": "Light Footer Button",
+      "kind": "button",
+      "refersTo": "button-light",
+      "description": "Transparent outlined action on the dark footer. Turns cobalt on hover.",
+      "html": "<a class=\"ds-btn-light\" href=\"#\">Install steps</a>",
+      "css": ".ds-btn-light{position:relative;display:inline-flex;align-items:center;justify-content:center;height:48px;padding:0 20px;border:1.5px solid #eef2fb;background:transparent;color:#eef2fb;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:13px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease,color .16s ease,border-color .16s ease}.ds-btn-light:hover{background:#3157ff;color:#101522;border-color:#3157ff}.ds-btn-light:focus-visible{outline:2px solid #3157ff;outline-offset:4px}"
+    },
+    {
+      "name": "Control Point",
+      "kind": "custom",
+      "refersTo": "control-point",
+      "description": "Numbered 30px dot on the plotted spline with a paper knock-out ring and an attached uppercase name tag. Active state fills cobalt and adds an outer ink ring; tag inverts.",
+      "html": "<button class=\"ds-cp\" type=\"button\" aria-pressed=\"true\"><span class=\"ds-cp-dot\">2</span><span class=\"ds-cp-name\">Fullscreen</span></button>",
+      "css": ".ds-cp{position:relative;display:inline-block;width:34px;height:34px;padding:0;border:0;background:none;color:#101522;font:inherit;text-align:left;cursor:pointer}.ds-cp-dot{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#3157ff;border:1.5px solid #101522;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 780,\"wdth\" 100;font-size:12.5px;line-height:1;box-shadow:0 0 0 5px #e7ecf5,0 0 0 7px #101522}.ds-cp-name{position:absolute;left:38px;top:50%;transform:translateY(-50%);padding:4px 6px;border:1px solid #101522;background:#101522;color:#3157ff;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 100;font-size:11px;line-height:1;letter-spacing:.09em;text-transform:uppercase;white-space:nowrap}.ds-cp:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+    },
+    {
+      "name": "Frame Plate",
+      "kind": "card",
+      "refersTo": "frame-bar",
+      "description": "Dark cut-corner media plate with a 1.5px clipped edge, a 34px bar with a cobalt pip and coordinate note, a 16:10 screen, and a caption strip. No padding: media bleeds to the clipped edge by design.",
+      "html": "<figure class=\"ds-frame\"><div class=\"ds-frame-inner\"><div class=\"ds-frame-bar\"><span class=\"ds-frame-state\"><i></i>Fig. 02 \u2014 Fullscreen player</span><span class=\"ds-frame-coord\">1440 \u00d7 900</span></div><div class=\"ds-frame-screen\" role=\"img\" aria-label=\"Product screenshot\"></div><figcaption class=\"ds-frame-cap\"><span>Screens from the Spline fixture harness.</span><span>Demo data, not a live Spotify session</span></figcaption></div></figure>",
+      "css": ".ds-frame{--cut:16px;position:relative;isolation:isolate;margin:0;color:#eef2fb}.ds-frame::before{content:\"\";position:absolute;inset:-1.5px;z-index:-1;background:#3f4a63;clip-path:polygon(calc(var(--cut) + 1px) 0,100% 0,100% calc(100% - var(--cut) - 1px),calc(100% - var(--cut) - 1px) 100%,0 100%,0 calc(var(--cut) + 1px))}.ds-frame-inner{position:relative;background:#0b101d;clip-path:polygon(var(--cut) 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%,0 var(--cut));overflow:hidden}.ds-frame-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;height:34px;padding:0 14px;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 640,\"wdth\" 100;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#e8eefc;white-space:nowrap}.ds-frame-state{display:inline-flex;align-items:center;gap:8px}.ds-frame-state i{width:7px;height:7px;background:#3157ff}.ds-frame-coord{color:#a8b4cb;font-variant-numeric:tabular-nums}.ds-frame-screen{aspect-ratio:16/10;background:#050812;border-block:1px solid rgba(238,241,232,.1)}.ds-frame-cap{display:flex;justify-content:space-between;gap:12px;padding:9px 14px 10px;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 560,\"wdth\" 100;font-size:11px;line-height:1.35;letter-spacing:.07em;text-transform:uppercase;color:#a8b4cb}"
+    },
+    {
+      "name": "Title Block",
+      "kind": "card",
+      "refersTo": "note-panel",
+      "description": "Paper-high package fact sheet with an ink header bar, key/value rows, and a selectable SHA-256 block with copy action.",
+      "html": "<div class=\"ds-titleblock\"><div class=\"ds-tb-head\"><span>Spline / Package</span><span>v0.1.0</span></div><div class=\"ds-tb-row\"><span>File</span><b>spline.zip</b></div><div class=\"ds-tb-row\"><span>Size</span><b>606,790 bytes (0.58 MB)</b></div><div class=\"ds-tb-row\"><span>SHA-256</span><b>141c684a\u20269aa1</b></div></div>",
+      "css": ".ds-titleblock{--cut:14px;background:#f2f5fb;border:1.5px solid #101522;clip-path:polygon(0 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%);color:#101522}.ds-tb-head{display:flex;justify-content:space-between;gap:12px;padding:11px 16px;background:#101522;color:#f2f5fb;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 102;font-size:11px;letter-spacing:.12em;text-transform:uppercase}.ds-tb-row{display:grid;grid-template-columns:86px 1fr;gap:12px;padding:11px 16px;border-top:1px solid rgba(21,24,21,.28);font-family:\"Roboto Flex\",sans-serif;font-size:14px;line-height:1.5}.ds-tb-row span{font-size:11px;letter-spacing:.11em;text-transform:uppercase;color:#4d5a70}.ds-tb-row b{font-variation-settings:\"wght\" 580,\"wdth\" 100}"
+    },
+    {
+      "name": "Copy Button",
+      "kind": "button",
+      "refersTo": "copy-button",
+      "description": "Square outlined button that copies the SHA-256 or the install commands. Flips to ink with cobalt text and a check icon for 1.9s after a successful copy.",
+      "html": "<button class=\"ds-copy is-done\" type=\"button\"><span>Copied</span></button>",
+      "css": ".ds-copy{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px;border:1.5px solid #101522;background:transparent;color:#101522;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 100;font-weight:660;font-size:11px;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;transition:background-color .16s ease,color .16s ease}.ds-copy:hover{background:#3157ff}.ds-copy.is-done{background:#101522;color:#3157ff}.ds-copy:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+    },
+    {
+      "name": "Note Panel",
+      "kind": "card",
+      "refersTo": "note-panel",
+      "description": "Plain paper-high panel with a 1px ink border for script help, rollback steps, and the verification note. No side stripes, no shadow.",
+      "html": "<div class=\"ds-note\"><h3>From a repository checkout</h3><p>Run node scripts/install-local.mjs to copy the theme and extension, set config, and apply.</p></div>",
+      "css": ".ds-note{padding:20px 22px 22px;background:#f2f5fb;border:1px solid #101522;color:#2b3446;font-family:\"system UI\",system-ui,sans-serif;font-size:15.5px;line-height:1.55}.ds-note h3{margin:0 0 8px;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 720,\"wdth\" 104;font-weight:720;font-size:1.1rem;line-height:1.15;color:#101522}.ds-note p{margin:0}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Spline Drafting Table",
+    "overview": "Spline's public site is a live drafting sheet. A pale plotter-paper ground carries a fine 1 px measurement grid, and navy ink draws the sheet furniture: a top rail, a plotted spline curve, control-point handles, a title block, and cut-corner plates. A screenshot of the real interface sits on the sheet inside a dark cut-corner frame, pinned to the active control point, so the product is shown as a measured figure rather than a floating mockup.\n\nThe world comes from the tool the product name promises: a spline drawn through points. The visitor moves through three real interface states (Home dark, Fullscreen, Lyrics) by choosing one of three numbered control points on the curve. One cobalt signal carries the live state, the primary actions, and the download slab. Tiny ember registration marks act as printer's marks, never as decoration. The tone is technical, plain, and confident: it shows the interface, states the package facts, gives the install path, and names the host limits without hedging.",
+    "keyCharacteristics": [
+      "Pale plotter-paper ground (#e7ecf5) with a 24 px minor and 120 px major 1 px measurement grid.",
+      "Navy ink type and rules; cobalt as the single live signal; ember only in tiny registration marks.",
+      "Hard square geometry with cut corners on the mark, frames, slab, title block, and markdraw plate. No rounded cards and no blur shadows.",
+      "Three pinned local faces: Roboto Flex for display and technical labels, system UI for reading text, Montserrat only for lyric specimens.",
+      "One authored motion: a damped spring that redraws a centripetal Catmull-Rom spline and moves the pinned frame; reduced motion swaps instantly.",
+      "Real fixture-harness screenshots, labeled \"Screens from the Spline fixture harness.\" and \"Demo data, not a live Spotify session.\""
+    ],
+    "rules": [
+      {
+        "name": "The One Signal Rule",
+        "body": "Cobalt marks the live state and the primary action only: the active control point, the live curve segment, the download slab, and download buttons. It never decorates a passive section.",
+        "section": "colors"
+      },
+      {
+        "name": "The Registration Rule",
+        "body": "Ember stays inside marks of 16 px or smaller: corner brackets, the frame pin, ledger squares, and the verification mark. It never sets type and never fills a region.",
+        "section": "colors"
+      },
+      {
+        "name": "The Dark Plate Rule",
+        "body": "Dark ground appears only inside framed product plates, the terminal panel, frame bars, and the footer. It never becomes the page background.",
+        "section": "colors"
+      },
+      {
+        "name": "The Three-Voice Rule",
+        "body": "Roboto Flex draws display and technical labels; system UI sets reading text; Montserrat appears only on lyric specimens. These three faces are fixed by the project brief. Do not add a fourth face and do not substitute a system display face.",
+        "section": "typography"
+      },
+      {
+        "name": "The Label Floor Rule",
+        "body": "Functional labels, captions, and coordinates never go below 11 px, including on mobile. Numerals in data (coordinates, sizes, SHA-256, step numbers) use tabular figures.",
+        "section": "typography"
+      },
+      {
+        "name": "The Plain Heading Rule",
+        "body": "Headings speak alone. No kicker, eyebrow, or uppercase label sits above an h2. Section notes sit at the end of the heading row on desktop and are hidden on small screens.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Sheet Rule",
+        "body": "No blurred shadows, no glass, no backdrop blur, no gradient fills on UI surfaces (the only gradients are the 1 px grid hairlines and the tiny cut-corner notch on buttons). Depth is layering, never lighting.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep the ground on Blueprint Paper with the 1 px measurement grid; it is the sheet the whole page lives on.",
+      "Do reserve cobalt for the active state and the primary action, and keep ember inside marks of 16 px or smaller.",
+      "Do use the cut-corner geometry (opposite corners: top-left and bottom-right) on the mark, frames, slab, and markdraw plate, and keep every hairline at 1 px or 1.5 px.",
+      "Do label every screenshot \"Screens from the Spline fixture harness.\" and mark fixture data as demo data.",
+      "Do state package facts exactly: version 0.1.0, 606,790 bytes, SHA-256 141c684a2165336b2e5cbdbcb7e377d45f163abaed2d2a00ce0148bba8b59aa1, and the real install commands.",
+      "Do keep functional labels at 11 px or larger and keep focus rings visible on paper, cobalt, and dark plates.",
+      "Do switch instantly when prefers-reduced-motion: reduce is set: no spring, no crossfade animation, no smooth scroll."
+    ],
+    "donts": [
+      "Don't add blurred shadows, glass panels, backdrop blur, gradient text, or rounded cards.",
+      "Don't put a kicker, eyebrow, or uppercase label above a section heading.",
+      "Don't use a dark page background or a neon-on-black treatment; dark belongs to framed plates and the footer only.",
+      "Don't mix in a fourth typeface or use monospace as decoration; technical values use tabular Roboto Flex.",
+      "Don't invent testimonials, user counts, benchmarks, or capabilities; state the host-only limits as they are.",
+      "Don't draw fake EQ, speed, pitch, reverb, or key-lock controls.",
+      "Don't ship a raster without provenance; site/assets/shots/provenance.json records how each screenshot was captured."
+    ]
+  }
+}

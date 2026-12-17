@@ -1,0 +1,11 @@
+{
+  "lyrics": {
+    "syncType": "LINE_SYNCED",
+    "provider": "spotify",
+    "lines": [
+      { "startTimeMs": "1000", "words": "First line" },
+      { "startTimeMs": "4000", "words": "Second line" },
+      { "startTimeMs": "8500", "words": "Third line" }
+    ]
+  }
+}
