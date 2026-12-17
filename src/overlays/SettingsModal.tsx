@@ -12,7 +12,7 @@ type TabId = 'account' | 'appearance' | 'playback' | 'shortcuts' | 'about';
 
 const TABS: { id: TabId; label: string; icon: keyof typeof Icons; group: string; keywords: string }[] = [
   { id: 'account', label: 'Account', icon: 'user', group: 'General', keywords: 'profile email account spotify identity followers plan' },
-  { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'General', keywords: 'theme dark light accent color sidebar language popup morph cover glow motion reduced search animation' },
+  { id: 'appearance', label: 'Appearance', icon: 'palette', group: 'General', keywords: 'theme dark light accent color sidebar language popup morph motion reduced search animation' },
   { id: 'playback', label: 'Playback', icon: 'play', group: 'General', keywords: 'autoplay double click context pause device action' },
   { id: 'shortcuts', label: 'Shortcuts', icon: 'keyboard', group: 'Support', keywords: 'keyboard keys hotkeys recorder reset search queue play pause next previous seek like mute back' },
   { id: 'about', label: 'About', icon: 'info', group: 'Support', keywords: 'version updates links build spotify spicetify' }
@@ -97,7 +97,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
   const tabRowKeywords: Record<TabId, string> = useMemo(() => ({
     account: 'profile account type followers plan spotify account open account read only',
-    appearance: 'theme mode dark light system accent color hue sidebar show sidebar pinned only cover glow popup morph search animation morph slide reduced motion',
+    appearance: 'theme mode dark light system accent color hue sidebar show sidebar pinned only popup morph search animation morph slide reduced motion',
     playback: 'autoplay double click action context default context audio output device',
     shortcuts: SHORTCUT_ACTIONS.map((a) => `${a.label} ${a.desc} ${settings.shortcuts[a.id] || ''}`).join(' ') + ' reset all keyboard shortcut',
     about: 'version build client check time updates links spotify spicetify open source'
@@ -384,11 +384,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               {showRow('sidebar pinned only') && (
                 <SettingsRow title="Pinned only" desc="Show only pinned covers in the rail.">
                   <Toggle label="Pinned only" checked={settings.sidebarPinnedOnly} onChange={(v) => updateSettings({ sidebarPinnedOnly: v })} />
-                </SettingsRow>
-              )}
-              {showRow('cover glow backdrop') && (
-                <SettingsRow title="Cover glow" desc="Show a blurred cover backdrop behind pages.">
-                  <Toggle label="Cover glow" checked={settings.coverGlow} onChange={(v) => updateSettings({ coverGlow: v })} />
                 </SettingsRow>
               )}
               {showRow('popup morph search') && (

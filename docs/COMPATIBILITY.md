@@ -35,7 +35,7 @@ Spicetify changes the installed Spotify client files and injects a theme, extens
 - Site source: `site/`.
 - Static site assets: `site/index.html`, `site/styles.css`, `site/app.js`, and `site/favicon.svg`.
 - Site visuals: Spline lockup and real harness screenshots.
-- Download package: `site/download/spline.zip`, 606,825 bytes, SHA-256 `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`.
+- Download package: `site/download/spline.zip`, 606,153 bytes, SHA-256 `7686f9a7ecc9385c1130b3c37538671971e8f23081c24ab645ca88ce4608c5bf`.
 - Package contents: `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
 - Installer for macOS and Linux: `curl -fsSL https://spline.ennio.vip/install.sh | sh`.
 - Installer for Windows PowerShell: `irm https://spline.ennio.vip/install.ps1 | iex`.
@@ -181,7 +181,7 @@ The disabled state persists under `spline:disabled:v1` in local storage until th
 - Search animation defaults to `slide`. Stored settings from older builds migrate from the old default `morph` to `slide` unless the user explicitly chose an animation in Settings. Source: `src/stores/app.ts`, `src/app/context.tsx`, `src/app/SearchOverlay.tsx`.
 - Home shelves use real Spotify data. If a shelf cannot be fetched, omit it. Do not show a heading for a fake empty shelf.
 - Jump back in merges Web API and Platform recents, keeps the highest-resolution duplicate, and resolves low-resolution-only covers through internal Platform or GraphQL track metadata with in-flight dedupe, batching, and a session cache. It does not add Web API cover requests. Source: `src/spicetify/home.ts`.
-- Cover URLs come from Spotify image CDNs. Placeholder and missing covers (`UNKNOWN_COVER`) never render as page backdrops on any scene. Page cover backdrops fill the full page height on home, artist, and collection scenes and fade only near the bottom. The My Blend accent layer also fills the page height with the ribbon backdrop anchored at the top. For canvas color extraction, fall back to a neutral color when reads fail. Source: `src/effects/PageCoverBackdrop.tsx`, `src/scenes/HomeScene.tsx`, `src/ui/tokens.css`, `src/model/normalize.ts`, `src/effects/colorExtract.ts`.
+- Cover URLs come from Spotify image CDNs. Placeholder and missing covers (`UNKNOWN_COVER`) fall back to neutral placeholder art. Pages use their plain surface with no cover-image backdrop. The My Blend accent layer fills the page height on Home with the ribbon backdrop anchored at the top. For canvas color extraction, fall back to a neutral color when reads fail. Source: `src/scenes/HomeScene.tsx`, `src/ui/tokens.css`, `src/model/normalize.ts`, `src/effects/colorExtract.ts`.
 - All app UI icons use Phosphor Icons through `src/ui/icons.tsx` and `src/ui/playerMorphIcons.tsx`. Player control swaps keep the spring transition with Framer Motion. The logo uses the Spotify mark; non-icon illustrations stay local.
 
 ### 6.5 Window controls

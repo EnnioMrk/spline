@@ -20,8 +20,8 @@ Spline is a Spicetify theme and one extension. It draws a smooth, complete music
 - Hosting: Cloudflare Worker.
 - Download package: `site/download/spline.zip`.
 - Package contents: `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
-- Package size: `606,825` bytes.
-- SHA-256: `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`.
+- Package size: `606,153` bytes.
+- SHA-256: `7686f9a7ecc9385c1130b3c37538671971e8f23081c24ab645ca88ce4608c5bf`.
 - The site uses the Spline/Spotify mark and real harness screenshots.
 
 ## One-command install
@@ -37,7 +37,7 @@ The installers check for the Spicetify CLI and install the official Spicetify CL
 
 The extension waits for delayed Spicetify APIs to initialize. It waits for `Spicetify.Platform`, `CosmosAsync`, and `Player`, and it treats optional APIs such as `Spicetify.Queue` as optional. It uses compatibility fallbacks through `Platform.PlayerAPI`, `Platform.PlaybackAPI`, `Platform.QueueAPI`, and `Player.origin._queue`. On a boot failure, it writes the exact missing API list to `window.__spline` and the console.
 
-The header and fullscreen player include working window controls. On macOS the middle button toggles native fullscreen with the Fullscreen API, and the icon and label follow the fullscreen state. Other platforms use Spotify's desktop window-state transport when available. Artist pages prefer internal Platform or GraphQL data with session caching, dedupe, and bounded 429 retry. Search animation defaults to slide and preserves an explicit Morph choice. Jump back in resolves high-resolution covers through cached internal batching. Page cover backdrops fill the full page height and fade only near the bottom. All app UI icons use Phosphor Icons; brand marks and illustrations stay local.
+The header and fullscreen player include working window controls. On macOS the middle button toggles native fullscreen with the Fullscreen API, and the icon and label follow the fullscreen state. Other platforms use Spotify's desktop window-state transport when available. Artist pages prefer internal Platform or GraphQL data with session caching, dedupe, and bounded 429 retry. Search animation defaults to slide and preserves an explicit Morph choice. Jump back in resolves high-resolution covers through cached internal batching. All app UI icons use Phosphor Icons; brand marks and illustrations stay local.
 
 ## Host limits
 

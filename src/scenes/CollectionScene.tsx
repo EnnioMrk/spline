@@ -8,8 +8,6 @@ import {
   Avatar, Button, Cover, DropdownMenu, EmptyState, IconButton, Input, ListPanel, ScrollArea, Skeleton, Tooltip
 } from '../ui/primitives';
 import { TrackRow, TrackListSkeleton, useAsync, LikesArt } from './shared';
-import { PageCoverBackdrop } from '../effects/PageCoverBackdrop';
-import { pickBackdropCover } from '../model/normalize';
 import { useBannerColors } from '../effects/colorExtract';
 import { formatDuration } from '../model/normalize';
 import type { AlbumDetails, PlaylistDetails, Track } from '../model/types';
@@ -135,7 +133,6 @@ export function CollectionScene({ kind, id }: { kind: 'liked' | 'playlist' | 'al
   const sortItems = SORT_OPTIONS.filter((o) => o.id !== 'popularity' || hasPopularity);
   const title = details?.name || '';
   const cover = !isAlbum && isLiked ? '' : details?.cover || '';
-  const backdropCover = pickBackdropCover(cover);
   const bannerColors = useBannerColors(cover || undefined);
   const editable = Boolean(!isAlbum && playlistDetails?.editable);
   const contextUri = details?.uri || (isLiked ? 'spotify:collection:tracks' : '');
@@ -329,7 +326,6 @@ export function CollectionScene({ kind, id }: { kind: 'liked' | 'playlist' | 'al
 
   return (
     <div className="sp-page sp-collection-page" ref={scrollWrapRef}>
-      <PageCoverBackdrop cover={backdropCover} visible={Boolean(backdropCover)} variant="page" intensity={0.38} />
       <AnimatePresence>
         {stickyVisible ? (
           <motion.div

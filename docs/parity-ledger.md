@@ -24,7 +24,7 @@ This ledger records the structural source status for each ID in [INVENTORY.md](I
 - The site provides one-command installers: `curl -fsSL https://spline.ennio.vip/install.sh | sh` for macOS and Linux, and `irm https://spline.ennio.vip/install.ps1 | iex` for Windows PowerShell. Uninstall commands are on the site and in `INSTALL.md`.
 - The installers install the official Spicetify CLI automatically when it is missing, find it at `$HOME/.spicetify/spicetify` or `PATH` on macOS and Linux and at `%LOCALAPPDATA%\spicetify\spicetify.exe` or `PATH` on Windows, and run `spicetify spotify-updates block` after Spotify is closed. Uninstall leaves Spotify automatic updates blocked; docs give `spicetify spotify-updates unblock` and the Linux package-manager note.
 - All app UI icons use Phosphor Icons (`@phosphor-icons/react`) through `src/ui/icons.tsx` and `src/ui/playerMorphIcons.tsx`. Brand marks and non-icon illustrations remain local. Fixture regression: icon source audit passes in `test/regressions.test.ts`.
-- The download package `site/download/spline.zip` is 606,825 bytes with SHA-256 `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`.
+- The download package `site/download/spline.zip` is 606,153 bytes with SHA-256 `7686f9a7ecc9385c1130b3c37538671971e8f23081c24ab645ca88ce4608c5bf`.
 - The extension waits for delayed Spicetify APIs to initialize. It treats optional APIs such as `Spicetify.Queue` as optional. It uses compatibility fallbacks through `Platform.PlayerAPI`, `Platform.PlaybackAPI`, `Platform.QueueAPI`, and `Player.origin._queue`. Boot failures write the exact missing API list to `window.__spline` and the console.
 - Live Spotify and Spicetify runtime remain untested here. Fixture tests do not replace live runtime checks or visual and motion evidence.
 - Public GitHub repository: `https://github.com/EnnioMrk/spline` (branch `main`).
@@ -46,7 +46,7 @@ This ledger records the structural source status for each ID in [INVENTORY.md](I
 | SHELL-11 | Match | Implemented in source, `src/app/AppFrame.tsx` | Pending | Run visual check. |
 | SHELL-12 | Match | Implemented in source, `src/app/AppFrame.tsx` | Pending | Run motion check. |
 | SHELL-13 | Match | Implemented in source, `src/ui/primitives/ScrollArea.tsx`; wrapper height no longer overridden inline | Fixture regression: scroll container CSS check in `test/regressions.test.ts` passes; live check pending | Run interaction check. |
-| SHELL-14 | Adapt | Implemented in source, `src/effects/PageCoverBackdrop.tsx`, `src/scenes/HomeScene.tsx`, and `src/ui/tokens.css`; full-page height, bottom-only fades, placeholder covers excluded | Fixture regression: placeholder backdrop guard and full-page backdrop CSS checks pass in `test/regressions.test.ts`; visual harness check confirmed; live check pending | `UNKNOWN_COVER` and missing covers never render as page backdrops. Backdrops fill the full page height and fade only near the bottom. |
+| SHELL-14 | Drop | Removed. Pages use their plain surface with no cover-image backdrop | Fixture regression: page backdrop removal check passes in `test/regressions.test.ts`; browser check confirmed | No cover-image backdrop on any page. |
 | SHELL-15 | Match | Implemented in source, `src/overlays/primitives-overlays.tsx` | Pending | Run motion and pointer check. |
 | SHELL-16 | Match | Implemented in source, `DropdownMenu` in `primitives-overlays` | Pending | Run visual and motion check. |
 | SHELL-17 | Match | Implemented in source, `src/app/actions.tsx` and `ContextMenuHost` | Pending | Run interaction check. |
@@ -90,7 +90,7 @@ This ledger records the structural source status for each ID in [INVENTORY.md](I
 
 | ID | Class | Source status | Evidence | Gap note |
 | --- | --- | --- | --- | --- |
-| HOME-01 | Adapt | Implemented in source, `src/scenes/HomeScene.tsx` and `src/ui/tokens.css`; cover backdrop and My Blend ribbon layer fill the page height | Fixture regression: full-page backdrop CSS check passes in `test/regressions.test.ts`; live check pending | Run visual check. Full-page backdrop and bottom-only fade fill the page height. |
+| HOME-01 | Adapt | Implemented in source, `src/scenes/HomeScene.tsx` and `src/ui/tokens.css`; the My Blend ribbon layer fills the page height over a plain surface | Fixture regression: full-page My Blend CSS check passes in `test/regressions.test.ts`; live check pending | Run visual check. Full-page My Blend backdrop and bottom-only fade fill the page height. |
 | HOME-02 | Adapt | Implemented in source, `HomeScene` and `src/spicetify/home.ts` with Platform fallbacks | Fixture regressions: Platform source choices pass in `test/regressions.test.ts`; live check pending | Hero starts Spotify artist, liked, or playlist context. No external taste engine. |
 | HOME-03 | Match | Implemented in source, `src/effects/PrismRibbons.tsx` | Pending | Run frame and state check. |
 | HOME-04 | Match | Implemented in source, `HomeScene` | Pending | Run motion check. |
@@ -166,7 +166,7 @@ This ledger records the structural source status for each ID in [INVENTORY.md](I
 | SET-04 | Adapt | Implemented in source, `SettingsModal` account tab | Pending | Read-only Spotify identity. No edits, devices, or deletion. |
 | SET-05 | Adapt | Partial in source, `SettingsModal` playback tab | Pending | Shows only Spotify-backed options. No audio output or device-change control unless an adapter supports it. |
 | SET-06 | Adapt | Implemented in source, `SettingsModal` shortcuts tab and `GlobalKeys` | Pending | In-window shortcuts only. Run recorder conflict check. |
-| SET-07 | Adapt | Implemented in source, `SettingsModal` appearance tab and `src/stores/app.ts` | Fixture regression: search animation default and migration checks pass in `test/regressions.test.ts`; live check pending | Theme, accent, hue, language, sidebar options, cover glow, popup morph, search animation with slide default, reduced motion exist. |
+| SET-07 | Adapt | Implemented in source, `SettingsModal` appearance tab and `src/stores/app.ts` | Fixture regression: search animation default and migration checks pass in `test/regressions.test.ts`; live check pending | Theme, accent, hue, language, sidebar options, popup morph, search animation with slide default, reduced motion exist. |
 | SET-08 | Drop | Not rendered | N/A in renderer | Host-only overlay settings. |
 | SET-09 | Drop | Not rendered | N/A in renderer | Host-only Discord Rich Presence. |
 | SET-10 | Drop | Not rendered | N/A in renderer | No YouTube account or playback. |
@@ -208,7 +208,7 @@ Verification evidence is pending for all state families. Use the harness and liv
 
 | State family | Required cases |
 | --- | --- |
-| Theme | Dark system, light system, explicit dark, explicit light, cover glow on and off |
+| Theme | Dark system, light system, explicit dark, explicit light |
 | Viewport | 1100 x 705, 1200 x 780, 1920 x 1080, narrow and wide aspect, 125% and 150% OS scale |
 | Playback | Idle, loading, playing, paused, buffering, local track, unavailable track, explicit track, long duration |
 | Player controls | Shuffle off/on, repeat off/all/one, volume 0/low/high, liked/unliked, seeking, muted |

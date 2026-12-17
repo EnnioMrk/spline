@@ -346,7 +346,6 @@ export function MiniPlayer() {
   const queueOpen = useApp((s) => s.queueOpen);
   const setQueueOpen = useApp((s) => s.setQueueOpen);
   const setFullscreenOpen = useApp((s) => s.setFullscreenOpen);
-  const settings = useApp((s) => s.settings);
   const theme = useApp((s) => s.settings.themeMode);
   const isLight = theme === 'light';
   const track = player.track;
@@ -357,7 +356,7 @@ export function MiniPlayer() {
   const isPlaying = !player.paused;
   const isLoading = player.loading;
   const durationMs = player.durationMs > 0 ? player.durationMs : track.durationMs;
-  const glassy = settings.coverGlow && (route.name === 'home' || route.name === 'playlist' || route.name === 'liked' || route.name === 'album' || route.name === 'artist');
+  const glassy = route.name === 'home' || route.name === 'playlist' || route.name === 'liked' || route.name === 'album' || route.name === 'artist';
   const artist = track.artists?.[0];
 
   const openMenu = (e: React.MouseEvent) => {

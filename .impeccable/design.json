@@ -479,7 +479,7 @@
       "kind": "card",
       "refersTo": "note-panel",
       "description": "Paper-high package fact sheet with an ink header bar, key/value rows, and a selectable SHA-256 block with copy action.",
-      "html": "<div class=\"ds-titleblock\"><div class=\"ds-tb-head\"><span>Spline / Package</span><span>v0.1.0</span></div><div class=\"ds-tb-row\"><span>File</span><b>spline.zip</b></div><div class=\"ds-tb-row\"><span>Size</span><b>606,825 bytes (0.58 MB)</b></div><div class=\"ds-tb-row\"><span>SHA-256</span><b>c42b843f\u2026a635</b></div></div>",
+      "html": "<div class=\"ds-titleblock\"><div class=\"ds-tb-head\"><span>Spline / Package</span><span>v0.1.0</span></div><div class=\"ds-tb-row\"><span>File</span><b>spline.zip</b></div><div class=\"ds-tb-row\"><span>Size</span><b>606,153 bytes (0.58 MB)</b></div><div class=\"ds-tb-row\"><span>SHA-256</span><b>7686f9a7\u2026c5bf</b></div></div>",
       "css": ".ds-titleblock{--cut:14px;background:#f2f5fb;border:1.5px solid #101522;clip-path:polygon(0 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%);color:#101522}.ds-tb-head{display:flex;justify-content:space-between;gap:12px;padding:11px 16px;background:#101522;color:#f2f5fb;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 102;font-size:11px;letter-spacing:.12em;text-transform:uppercase}.ds-tb-row{display:grid;grid-template-columns:86px 1fr;gap:12px;padding:11px 16px;border-top:1px solid rgba(21,24,21,.28);font-family:\"Roboto Flex\",sans-serif;font-size:14px;line-height:1.5}.ds-tb-row span{font-size:11px;letter-spacing:.11em;text-transform:uppercase;color:#4d5a70}.ds-tb-row b{font-variation-settings:\"wght\" 580,\"wdth\" 100}"
     },
     {
@@ -552,7 +552,7 @@
       "Do reserve cobalt for the active state and the primary action, and keep ember inside marks of 16 px or smaller.",
       "Do use the cut-corner geometry (opposite corners: top-left and bottom-right) on the mark, frames, slab, and markdraw plate, and keep every hairline at 1 px or 1.5 px.",
       "Do label every screenshot \"Screens from the Spline fixture harness.\" and mark fixture data as demo data.",
-      "Do state package facts exactly: version 0.1.0, 606,825 bytes, SHA-256 c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635, and the real install commands.",
+      "Do state package facts exactly: version 0.1.0, 606,153 bytes, SHA-256 7686f9a7ecc9385c1130b3c37538671971e8f23081c24ab645ca88ce4608c5bf, and the real install commands.",
       "Do keep functional labels at 11 px or larger and keep focus rings visible on paper, cobalt, and dark plates.",
       "Do switch instantly when prefers-reduced-motion: reduce is set: no spring, no crossfade animation, no smooth scroll."
     ],

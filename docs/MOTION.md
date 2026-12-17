@@ -47,7 +47,6 @@ Popup morph is critically damped (`damping = 2 * sqrt(stiffness * mass)`). It mu
 | M-SHELL-06 | Fullscreen overlay | TranslateY 100% -> 0, exit reverse | 280 ms Calm |
 | M-SHELL-07 | Fullscreen shell hide | Shell becomes hidden after overlay entry completes | After 280 ms |
 | M-SHELL-08 | Header hide in fullscreen | Opacity 1 -> 0 | 220 ms `ease-out` |
-| M-SHELL-09 | Cover backdrop crossfade | Layer opacity 0 -> 0.38 or 0.55; old layer out | 380 ms `ease-out` |
 | M-SHELL-10 | Boot reveal | Native hidden by theme; Spline fades with shell | No extra intro animation |
 
 ### 3.2 Rail and icon controls
@@ -170,7 +169,6 @@ Popup morph is critically damped (`damping = 2 * sqrt(stiffness * mass)`). It mu
 | PrismRibbons | Canvas prism ribbons: six orbit paths with travelling bright heads, layered glow strokes, harmonic contour wobble; 24 fps idle, 60 fps active or hovered; DPR cap 2 | Pause when not visible, window hidden, unfocused, or reduced motion. Draw once when reduced motion. |
 | CoverVeil | WebGL separable Gaussian blur into FBO albums, then an original swirl-and-ripple veil pass with cover crossfade, prism bands, tint, vignette, and grain. Render at 0.5 scale, DPR cap 2, 30 fps cap. | Stop on fullscreen close. Suspend when window hidden or offscreen. Re-size after 300 ms settle. |
 | Lyrics canvas | RAF-driven line layout, word fill, scroll spring, active index. Draw only dirty regions when possible. | Stop on fullscreen close or hidden. Return to active line after 6 s free scroll. |
-| PageCoverBackdrop | Static images after crossfade. No continuous loop. | None. |
 | Equalizer bars / mascot / Lottie | Not rendered in this build. These belong to dropped or host-only surfaces. | — |
 | Skeleton | CSS `skeleton-breathe` 2.4 s and `skeleton-sweep` 2.2 s; Tailwind `animate-pulse` 2 s where used. | Disabled under reduced motion. |
 | Spinners | Tailwind `animate-spin`; search spinner 1.5 px border; button spinners 2 px. | Under reduced motion, keep a static progress mark or slowed indicator. |

@@ -15,7 +15,6 @@ export interface Settings {
   sidebarShow: boolean;
   sidebarPinnedOnly: boolean;
   popupMorph: boolean;
-  coverGlow: boolean;
   reduceMotion: boolean;
   searchMode: 'morph' | 'slide';
   searchModeExplicit?: boolean;
@@ -37,7 +36,6 @@ export const DEFAULT_SETTINGS: Settings = {
   sidebarShow: true,
   sidebarPinnedOnly: false,
   popupMorph: true,
-  coverGlow: true,
   reduceMotion: false,
   searchMode: 'slide',
   searchModeExplicit: false,

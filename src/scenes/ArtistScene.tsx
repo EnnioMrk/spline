@@ -6,8 +6,7 @@ import { useApp } from '../stores/app';
 import { Icons } from '../ui/icons';
 import { Avatar, Button, Cover, IconButton, ListPanel, ScrollArea, ScrollableRow, SectionHeading, Skeleton, Tooltip, EmptyState } from '../ui/primitives';
 import { MediaCard, TrackRow, useAsync } from './shared';
-import { PageCoverBackdrop } from '../effects/PageCoverBackdrop';
-import { formatCount, pickBackdropCover } from '../model/normalize';
+import { formatCount } from '../model/normalize';
 import { EASING, MOTIONS } from '../ui/motion';
 
 export function ArtistScene({ id }: { id: string }) {
@@ -97,7 +96,6 @@ export function ArtistScene({ id }: { id: string }) {
 
   return (
     <div className="sp-page sp-artist-page">
-      <PageCoverBackdrop cover={pickBackdropCover(artist.cover, artist.avatar)} visible variant="page" intensity={0.38} />
       <ScrollArea className="sp-artist-scroll" scrollKey={`artist-${id}`}>
         <div className="sp-artist-scroll-inner">
           <section className="sp-artist-banner" style={{ '--sp-artist-art': `url("${artist.cover}")` } as CSSProperties}>

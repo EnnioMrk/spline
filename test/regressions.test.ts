@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { assertNoSpotifyError, cosmosGet, spotifyErrorInfo } from '../src/spicetify/fetch';
 import { createHomeAdapter } from '../src/spicetify/home';
@@ -13,7 +13,7 @@ import { createWindowAdapter } from '../src/spicetify/window';
 import { windowControlLabel, windowControlShowsRestore } from '../src/app/windowControlState';
 import { playUri as hostPlayUri } from '../src/spicetify/compat';
 import { isEditableTarget } from '../src/app/GlobalKeys';
-import { normalizeUser, UNKNOWN_COVER, isPlaceholderCover, pickBackdropCover } from '../src/model/normalize';
+import { normalizeUser, UNKNOWN_COVER, isPlaceholderCover } from '../src/model/normalize';
 import { DEFAULT_SETTINGS, migrateSettings } from '../src/stores/app';
 import searchFixture from './fixtures/search.json';
 
@@ -584,37 +584,37 @@ describe('release regression fixes', () => {
     expect(albumCalls).toBeGreaterThan(1);
   });
 
-  it('placeholder covers never become a page backdrop on any scene', () => {
+  it('pages render no blurred cover backdrop and expose no cover-glow setting', () => {
     expect(isPlaceholderCover(UNKNOWN_COVER)).toBe(true);
     expect(isPlaceholderCover('')).toBe(true);
     expect(isPlaceholderCover('https://i.scdn.co/real')).toBe(false);
-    expect(pickBackdropCover(UNKNOWN_COVER, 'https://i.scdn.co/real')).toBe('https://i.scdn.co/real');
-    expect(pickBackdropCover(UNKNOWN_COVER)).toBe('');
-    const backdrop = sourceFile('../src/effects/PageCoverBackdrop.tsx');
-    const home = sourceFile('../src/scenes/HomeScene.tsx');
-    const artist = sourceFile('../src/scenes/ArtistScene.tsx');
-    const collection = sourceFile('../src/scenes/CollectionScene.tsx');
-    expect(backdrop).toContain('isPlaceholderCover');
-    expect(backdrop).toContain('!coverGlow || !safeCover || !layers.length');
-    expect(home).toContain('pickBackdropCover');
-    expect(artist).toContain('pickBackdropCover');
-    expect(collection).toContain('pickBackdropCover');
+    expect(existsSync(fileURLToPath(new URL('../src/effects/PageCoverBackdrop.tsx', import.meta.url)))).toBe(false);
+    const css = sourceFile('../src/ui/tokens.css');
+    expect(css).not.toContain('sp-cover-backdrop');
+    expect(css).not.toContain('sp-backdrop-layer');
+    expect(css).not.toContain('sp-backdrop-smeared');
+    expect(css).not.toContain('sp-backdrop-blur');
+    expect(css).not.toContain('sp-backdrop-top');
+    for (const file of ['../src/scenes/HomeScene.tsx', '../src/scenes/ArtistScene.tsx', '../src/scenes/CollectionScene.tsx']) {
+      expect(sourceFile(file)).not.toContain('PageCoverBackdrop');
+      expect(sourceFile(file)).not.toContain('pickBackdropCover');
+    }
+    expect(sourceFile('../src/overlays/SettingsModal.tsx')).not.toMatch(/cover glow/i);
+    expect(sourceFile('../src/stores/app.ts')).not.toContain('coverGlow');
+    const player = sourceFile('../src/app/MiniPlayer.tsx');
+    expect(player).not.toContain('coverGlow');
+    expect(player).toContain("route.name === 'home'");
   });
 
-  it('cover backdrops and the My Blend layer fill the full page height and fade only near the bottom', () => {
+  it('the My Blend layer fills the full page height and fades only near the bottom', () => {
     const css = sourceFile('../src/ui/tokens.css');
     const home = sourceFile('../src/scenes/HomeScene.tsx');
-    expect(css).toMatch(/\.sp-cover-backdrop\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0/);
-    expect(css).toMatch(/\.sp-cover-backdrop-page\s*\{[^}]*height:\s*100%/);
-    expect(css).toMatch(/\.sp-home-page\s*>\s*\.sp-cover-backdrop\s*\{[^}]*height:\s*100%/);
     expect(css).not.toContain('height: 520px');
-    for (const layer of ['sp-backdrop-smeared', 'sp-backdrop-blur', 'sp-backdrop-top']) {
-      expect(css).toMatch(new RegExp(`\\.${layer}\\s*\\{[^}]*mask-image:\\s*linear-gradient\\(to bottom, black 0%, black \\d+%, transparent 100%\\)`));
-    }
     expect(css).not.toContain('transparent 86%');
     expect(css).not.toContain('transparent 64%');
     expect(css).not.toContain('transparent 55%');
     expect(css).toMatch(/\.sp-blend-backdrop\s*\{[^}]*height:\s*100%/);
+    expect(home).toContain('<BlendBackdrop />');
     expect(home).toContain('transparent 100%');
     expect(home).not.toContain('rgba(0,0,0,0.2) 70%');
   });

@@ -10,8 +10,7 @@ import { useAsync, MediaCard, GenrePlaceholderArt } from './shared';
 import { DailyMixCover } from '../effects/DailyMixCover';
 import { Play, Pause, SlidersHorizontal } from '@phosphor-icons/react';
 import PrismRibbons from '../effects/PrismRibbons';
-import { PageCoverBackdrop } from '../effects/PageCoverBackdrop';
-import { formatCount, pickBackdropCover } from '../model/normalize';
+import { formatCount } from '../model/normalize';
 import type { SearchItem } from '../model/types';
 import { BLEND_BACKDROP_URL } from '../assets';
 
@@ -116,7 +115,6 @@ export function HomeScene({ active }: { active: boolean }) {
   }, [blendStarted, player.track, player.loading]);
 
   const playerActive = Boolean(player.track) && !player.paused;
-  const cover = pickBackdropCover(data?.mixes[0]?.cover, player.track?.cover);
 
   const openItemMenu = (item: SearchItem, x: number, y: number) => {
     actions.openSearchItemMenu(item, { x, y });
@@ -151,7 +149,6 @@ export function HomeScene({ active }: { active: boolean }) {
 
   return (
     <div className="sp-page sp-home-page">
-      <PageCoverBackdrop cover={cover} visible={Boolean(cover)} variant="page" intensity={0.55} />
       <BlendBackdrop />
       <AnimatePresence>
         {skeletonVisible && (

@@ -120,7 +120,6 @@
     "fullscreen": 280,
     "fullscreenShellHide": 280,
     "headerHide": 220,
-    "backdropCrossfade": 380,
     "navPress": 150,
     "navHover": 150,
     "coverPress": 100,
@@ -254,10 +253,6 @@
     },
     "headerHide": {
       "duration": 220,
-      "ease": "easeOut"
-    },
-    "backdropCrossfade": {
-      "duration": 380,
       "ease": "easeOut"
     },
     "navPress": {

@@ -30,13 +30,6 @@ export function isPlaceholderCover(cover?: string | null): boolean {
   return false;
 }
 
-export function pickBackdropCover(...covers: Array<string | null | undefined>): string {
-  for (const cover of covers) {
-    if (cover && !isPlaceholderCover(cover)) return cover;
-  }
-  return '';
-}
-
 export function str(...values: any[]): string {
   for (const v of values) {
     if (typeof v === 'string' && v.length) return v;

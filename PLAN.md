@@ -66,7 +66,7 @@ Spotify renderer
         ├── AppFrame: header, rail, page panel, mini player, drawers
         ├── Scene router: home, library, liked, playlist, album, artist, local, fullscreen player
         ├── Overlay layer: dialogs, popovers, context menus, tooltips, toasts
-        ├── Effects: PrismRibbons canvas, CoverVeil WebGL layer, lyrics canvas, cover backdrop
+        ├── Effects: PrismRibbons canvas, CoverVeil WebGL layer, lyrics canvas
         └── Adapters: normalized Spotify data, playback clock, settings
 ```
 
@@ -115,7 +115,7 @@ Detailed API notes and probes are in [COMPATIBILITY.md](docs/COMPATIBILITY.md). 
 | Home feed | `src/spicetify/home.ts` | High | Use Spotify playlists, recent items, top items, and saved albums. Jump back in keeps high-resolution covers and resolves low-res covers through cached internal batching. |
 | Window controls | `src/spicetify/window.ts`, `src/app/WindowControls.tsx`, `src/app/windowControlState.ts`, `src/model/adapter.ts` | Low | On macOS toggle native fullscreen through the HTML Fullscreen API with webkit fallbacks and track fullscreenchange and resize. On other platforms use Spotify desktop window-state transport. Close fallback posts shutdown then closes the window. Probe every optional API. |
 | Lyrics | `src/spicetify/lyrics.ts`, `src/spicetify/appleMusic.ts`, `src/spicetify/lrclib.ts`, `src/spicetify/netease.ts`, `src/spicetify/lyricsOvh.ts` | High | Fetch Apple Music, LRCLIB, NetEase, Lyrics.ovh, and Spotify. List every source that returns lyrics. Use word fill when word timing exists. |
-| Cover art and colors | `src/effects/colorExtract.ts`, `src/effects/PageCoverBackdrop.tsx` | Low | Preload the next cover. Use a neutral cover when extraction fails. Never use placeholder covers as a page backdrop. Cover backdrops fill the page height and fade only near the bottom. |
+| Cover art and colors | `src/effects/colorExtract.ts` | Low | Preload the next cover. Use a neutral cover when extraction fails. |
 | App icons | `src/ui/icons.tsx`, `src/ui/playerMorphIcons.tsx` | Low | Use `@phosphor-icons/react` for all app UI icons. Use the Spotify logo mark and keep original illustrations local. |
 | Local files | `src/spicetify/library.ts`, `src/spicetify/playlists.ts`, `src/scenes/LocalFilesScene.tsx` | Medium | Show local data when the Platform API returns it. |
 | User and profile | `src/spicetify/user.ts` | Medium | Read-only Spotify profile, top artists, and top tracks. |
@@ -133,7 +133,7 @@ Full requirements and IDs are in [docs/INVENTORY.md](docs/INVENTORY.md). Per-ID 
 | Surface | Source | Status |
 | --- | --- | --- |
 | Theme boot and native hiding | `theme/`, `src/host/` | Present in source. Live check pending. |
-| App frame, header history, rail, page panel, scrollbar, backdrop | `src/app/AppFrame.tsx`, `src/ui/primitives/ScrollArea.tsx`, `src/effects/PageCoverBackdrop.tsx` | Present in source. Verification pending. |
+| App frame, header history, rail, page panel, scrollbar | `src/app/AppFrame.tsx`, `src/ui/primitives/ScrollArea.tsx` | Present in source. Verification pending. |
 | Mini player, cover, text swap, transport, volume, timeline | `src/app/MiniPlayer.tsx`, `src/ui/playerMorphIcons.tsx` | Present in source. Verification pending. |
 | EQ, speed, and pitch controls | Host limit | Absent by design. No fake DSP. |
 | Queue drawer, rows, remove, undo, drag reorder | `src/app/QueueDrawer.tsx` | Present in source. Reorder and undo depend on runtime probes. |
@@ -157,7 +157,7 @@ Spline uses its own tokens, motion values, and original art. Roboto Flex and Mon
 - **Icons:** `src/ui/icons.tsx` and `src/ui/playerMorphIcons.tsx` use `@phosphor-icons/react`. The logo uses the Spotify mark. Non-icon illustrations and covers are original Spline assets. The public site uses the Spline lockup.
 - **Primitives and overlays:** `src/ui/primitives/` and `src/overlays/` implement the shared controls, dialogs, menus, tooltips, and toasts.
 - **Motion:** [docs/MOTION.md](docs/MOTION.md) lists the shared curves, springs, and every animation family. `src/ui/motion.ts` is the single motion module. `docs/motion-audit.json` is the generated token audit. `test/motion.test.ts` checks token values when run separately.
-- **Effects:** `src/effects/` contains the prism-ribbon hero canvas, the CoverVeil WebGL veil engine, the lyrics canvas, Daily Mix mosaic art, original color extraction, and the cover backdrop. Placeholder covers never render as a page backdrop. Page and My Blend backdrops fill the full page height.
+- **Effects:** `src/effects/` contains the prism-ribbon hero canvas, the CoverVeil WebGL veil engine, the lyrics canvas, Daily Mix mosaic art, and original color extraction. The My Blend backdrop fills the full page height on Home.
 
 ## 8. Repository layout
 
@@ -197,7 +197,7 @@ src/
     DialogHost.tsx SettingsModal.tsx ProfileModal.tsx primitives-overlays.tsx
   effects/
     PrismRibbons.tsx CoverVeil.tsx veilEngine.ts LyricsCanvas.tsx
-    PageCoverBackdrop.tsx DailyMixCover.tsx colorExtract.ts
+    DailyMixCover.tsx colorExtract.ts
   harness/
     main.tsx fakeAdapters.ts fixtures.ts
   assets/
@@ -232,11 +232,11 @@ The project exists as a local implementation and a public site:
   - Windows PowerShell: `irm https://spline.ennio.vip/install.ps1 | iex`
 - Uninstall commands are on the site and in `INSTALL.md`.
 - The installers check for the Spicetify CLI and install the official CLI automatically when missing, find it at `$HOME/.spicetify/spicetify` or `PATH` on macOS and Linux and at `%LOCALAPPDATA%\spicetify\spicetify.exe` or `PATH` on Windows, and run `spicetify spotify-updates block` after Spotify is closed. Uninstall leaves automatic updates blocked and documents `spicetify spotify-updates unblock`.
-- The site offers `site/download/spline.zip` (606,825 bytes; SHA-256 `c42b843f1c6c9c85e08dd0fbbe1c2b2122da1fda82f13e8201b363613de1a635`) with `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
+- The site offers `site/download/spline.zip` (606,153 bytes; SHA-256 `7686f9a7ecc9385c1130b3c37538671971e8f23081c24ab645ca88ce4608c5bf`) with `theme/color.ini`, `theme/user.css`, `extensions/spline.js`, `install.sh`, `install.ps1`, `manifest.json`, and `INSTALL.md`.
 - The site uses the new Spline logo and real harness screenshots.
 - The extension waits for delayed Spicetify APIs. It waits for `Spicetify.Platform`, `CosmosAsync`, and `Player`. It treats optional APIs such as `Spicetify.Queue` as optional and uses compatibility fallbacks through `Platform.PlayerAPI`, `Platform.PlaybackAPI`, `Platform.QueueAPI`, and `Player.origin._queue`.
 - Boot failures write the exact missing API list to `window.__spline` and the console.
-- The current automated test suite reports 11 files and 106 tests passing.
+- The current automated test suite reports 11 files and 107 tests passing.
 - Live Spotify and Spicetify runtime remain untested here.
 - Public GitHub repository: `https://github.com/EnnioMrk/spline` (branch `main`).
 
@@ -268,7 +268,7 @@ The implementation is structurally complete for many in-window surfaces. These i
 
 ### 10.3 Behavior and integration
 
-- Adapter tests use recorded API fixtures. The current suite reports 11 files and 106 tests passing. Run it separately after changes.
+- Adapter tests use recorded API fixtures. The current suite reports 11 files and 107 tests passing. Run it separately after changes.
 - Harness tests use fake adapters for search, play, like, add to queue, reorder, remove, undo, create playlist, add to playlist, edit details, open artist, open album, fullscreen, settings persistence.
 - Live smoke tests need a real Spotify and Spicetify session. Run them on the target OS and Spotify build. Live runtime remains untested here.
 

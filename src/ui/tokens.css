@@ -214,16 +214,6 @@ body { margin: 0; background: #090c14; overflow: hidden; height: 100vh; }
 .sp-route-page { position: absolute; inset: 0; }
 .sp-page { position: absolute; inset: 0; overflow: hidden; background: var(--sp-surface); color: var(--sp-text); border-radius: 14px; }
 
-/* ---------- Cover backdrop ---------- */
-.sp-cover-backdrop { position: absolute; inset: 0; pointer-events: none; z-index: 0; transition: opacity 380ms ease-out; overflow: hidden; }
-.sp-cover-backdrop-page { top: 0; height: 100%; }
-.sp-backdrop-layer { position: absolute; inset: 0; opacity: 0; background-size: cover; background-position: center; transition: opacity 380ms ease-out; }
-.sp-backdrop-layer.is-current { opacity: 1; }
-.sp-backdrop-layer.is-old { opacity: 0; }
-.sp-backdrop-smeared { position: absolute; inset: 0; background-size: cover; background-position: center; filter: blur(16px) brightness(0.85) saturate(1.25); transform: scale(1.15); -webkit-mask-image: linear-gradient(to bottom, black 0%, black 72%, transparent 100%); mask-image: linear-gradient(to bottom, black 0%, black 72%, transparent 100%); }
-.sp-backdrop-blur { position: absolute; inset: -40px; background-size: cover; background-position: center; filter: blur(60px) brightness(0.8) saturate(1.3); transform: scale(1.25); -webkit-mask-image: linear-gradient(to bottom, black 0%, black 80%, transparent 100%); mask-image: linear-gradient(to bottom, black 0%, black 80%, transparent 100%); }
-.sp-backdrop-top { position: absolute; inset: 0; background-size: cover; background-position: center; filter: blur(20px) brightness(0.9); -webkit-mask-image: linear-gradient(to bottom, black 0%, black 68%, transparent 100%); mask-image: linear-gradient(to bottom, black 0%, black 68%, transparent 100%); }
-
 /* ---------- Primitives ---------- */
 .sp-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 18px 8px; padding-top: 8px; border-radius: var(--sp-radius-control); border: 1px solid transparent; font-size: 13.5px; font-weight: 400; letter-spacing: 0; white-space: nowrap; transition: background-color 150ms ease-out, border-color 150ms ease-out, opacity 150ms ease-out, transform 150ms ease-out; }
 .sp-btn:active:not(:disabled) { transform: scale(0.96); }
@@ -560,14 +550,11 @@ body { margin: 0; background: #090c14; overflow: hidden; height: 100vh; }
 .sp-home-scroll { position: absolute; inset: 0; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
 .sp-home-scroll::-webkit-scrollbar { display: none; }
 .sp-home-inner { position: relative; z-index: 1; padding: 10px 0 16px; min-height: 100%; }
-.sp-home-page > .sp-cover-backdrop { position: absolute; height: 100%; }
 .sp-blend-backdrop { pointer-events: none; position: absolute; left: 0; right: 0; top: 0; height: 100%; overflow: hidden; z-index: 0; user-select: none; }
 .sp-blend-backdrop-blur { width: 100%; height: 100%; transform: scale(1.06); filter: blur(18px); opacity: 0.55; }
 .sp-app:not(.sp-theme-light) .sp-blend-backdrop-blur { filter: blur(22px); opacity: 0.5; }
 .sp-blend-backdrop-shape { width: 100%; height: 100%; background: var(--sp-accent-text); transition: background-color 300ms; }
 .sp-app:not(.sp-theme-light) .sp-blend-backdrop-shape { background: var(--sp-accent); }
-.sp-home-page > .sp-cover-backdrop .sp-backdrop-smeared { transform: scale(1.06); filter: blur(20px) brightness(0.88) saturate(1.25); }
-.sp-home-page > .sp-cover-backdrop .sp-backdrop-top { filter: blur(18px) brightness(0.9); }
 .sp-home-content { position: relative; z-index: 1; }
 .sp-home-hero { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 24px 24px 14px; margin-bottom: 0; min-height: 0; }
 .sp-home-hero-copy { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
