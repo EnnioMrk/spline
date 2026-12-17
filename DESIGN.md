@@ -144,7 +144,7 @@ components:
 
 Spline's public site is a live drafting sheet. A pale blueprint paper ground carries a fine 1 px measurement grid, and deep navy ink draws the sheet furniture: a top rail, a plotted spline curve, control-point handles, a title block, and cut-corner plates. A screenshot of the real interface sits on the sheet inside a dark cut-corner frame, pinned to the active control point, so the product is shown as a measured figure rather than a floating mockup.
 
-The world comes from the tool the product name promises: a spline drawn through points. The visitor moves through three real interface states (Home dark, Fullscreen, Lyrics) by choosing one of three numbered control points on the curve. One cobalt signal carries the live state, the primary actions, and the download slab. Tiny ember registration marks act as printer's marks, never as decoration. The tone is technical, plain, and confident: it shows the interface, states the package facts, gives the install path, and names the host limits without hedging.
+The world comes from the tool the product name promises: a spline drawn through points. The visitor moves through three real interface states (Home dark, Fullscreen, Lyrics) by choosing one of three numbered control points on the curve. One cobalt signal carries the live state, the primary install action, and the download slab. Tiny ember registration marks act as printer's marks, never as decoration. The tone is technical, plain, and confident: it shows the interface, states the package facts, gives the install path, and names the host limits without hedging.
 
 **Key Characteristics:**
 - Pale blueprint paper ground (#e7ecf5) with a 24 px minor and 120 px major 1 px measurement grid.
@@ -159,7 +159,7 @@ The world comes from the tool the product name promises: a spline drawn through 
 The palette is a restrained press sheet: two neutrals (pale blueprint paper and navy ink), one live signal (cobalt), and one tiny registration accent (ember).
 
 ### Primary
-- **Live Cobalt** (`{colors.signal}`): The single live signal. Fills the active control point, the primary download buttons, and the download slab field. It never appears as a passive decoration.
+- **Live Cobalt** (`{colors.signal}`): The single live signal. Fills the active control point, the primary install buttons, and the download slab field. It never appears as a passive decoration.
 - **Signal Deep** (`{colors.signal-deep}`): The drawn curve segment from the Spotify node to the active control point, hover shifts on primary buttons, and the active-state marker beside "LIVE" pips.
 
 ### Secondary
@@ -187,7 +187,7 @@ The palette is a restrained press sheet: two neutrals (pale blueprint paper and 
 - **Screen Black** (`{colors.screen-black}`): Letterbox background behind framed screenshots before paint.
 
 ### Named Rules
-**The One Signal Rule.** Cobalt marks the live state and the primary action only: the active control point, the live curve segment, the download slab, and download buttons. It never decorates a passive section.
+**The One Signal Rule.** Cobalt marks the live state and the primary action only: the active control point, the live curve segment, the download slab, and the primary install buttons. It never decorates a passive section.
 
 **The Registration Rule.** Ember stays inside marks of 16 px or smaller: corner brackets, the frame pin, ledger squares, and the verification mark. It never sets type and never fills a region.
 
@@ -219,7 +219,7 @@ The palette is a restrained press sheet: two neutrals (pale blueprint paper and 
 
 ## Layout
 
-The sheet is capped at 1440 px with side padding `clamp(20px, 3.9vw, 56px)`. A 64 px sticky rail carries the lockup at left and the Download button at right. The body ground is a 24 px minor / 120 px major grid aligned to the viewport origin.
+The sheet is capped at 1440 px with side padding `clamp(20px, 3.9vw, 56px)`. A 64 px sticky rail carries the lockup at left and the Install button at right. The body ground is a 24 px minor / 120 px major grid aligned to the viewport origin.
 
 - **Hero (1100 px and wider):** One drafting sheet, `calc(100svh - 64px)` tall with a 880 px cap. The plot layer fills the sheet; the copy block sits lower-left; the frame sits at 52–56% of the sheet width and 29–32% of its height so it never crosses the headline. A vertical margin annotation runs down the left edge.
 - **Hero (below 1100 px):** Copy stacks above the plot. The plot becomes a measured stage with height `min(100vw - 2*pad - 8px, 560px) * 0.625 + 290px` so the centered frame always fits under the curve.

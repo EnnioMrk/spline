@@ -438,8 +438,8 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Solid cobalt action with ink text, a 1.5px ink border, and a 9px bottom-right cut corner. Used for Download Spline and the rail Download action (small variant: 38px tall, 8px cut).",
-      "html": "<a class=\"ds-btn-primary\" href=\"#\">Download Spline</a>",
+      "description": "Solid cobalt action with ink text, a 1.5px ink border, and a 9px bottom-right cut corner. Used for the one-command install actions (hero, rail, footer) and the download slab (small rail variant: 38px tall, 8px cut).",
+      "html": "<a class=\"ds-btn-primary\" href=\"#\">One-command install</a>",
       "css": ".ds-btn-primary{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:10px;height:48px;padding:0 20px;border:1.5px solid #101522;background:#3157ff;color:#101522;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:13px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease}.ds-btn-primary::after{content:\"\";position:absolute;right:-1.5px;bottom:-1.5px;width:9px;height:9px;background:linear-gradient(to bottom right,transparent calc(50% - .8px),#101522 calc(50% - .8px) calc(50% + .8px),#e7ecf5 calc(50% + .8px));pointer-events:none}.ds-btn-primary:hover{background:#2b50e8}.ds-btn-primary:active{background:#2548dc}.ds-btn-primary:focus-visible{outline:2px solid #101522;outline-offset:4px}"
     },
     {
@@ -479,7 +479,7 @@
       "kind": "card",
       "refersTo": "note-panel",
       "description": "Paper-high package fact sheet with an ink header bar, key/value rows, and a selectable SHA-256 block with copy action.",
-      "html": "<div class=\"ds-titleblock\"><div class=\"ds-tb-head\"><span>Spline / Package</span><span>v0.1.0</span></div><div class=\"ds-tb-row\"><span>File</span><b>spline.zip</b></div><div class=\"ds-tb-row\"><span>Size</span><b>606,825 bytes (0.58 MB)</b></div><div class=\"ds-tb-row\"><span>SHA-256</span><b>c42b843f\u20269aa1</b></div></div>",
+      "html": "<div class=\"ds-titleblock\"><div class=\"ds-tb-head\"><span>Spline / Package</span><span>v0.1.0</span></div><div class=\"ds-tb-row\"><span>File</span><b>spline.zip</b></div><div class=\"ds-tb-row\"><span>Size</span><b>606,825 bytes (0.58 MB)</b></div><div class=\"ds-tb-row\"><span>SHA-256</span><b>c42b843f\u2026a635</b></div></div>",
       "css": ".ds-titleblock{--cut:14px;background:#f2f5fb;border:1.5px solid #101522;clip-path:polygon(0 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%);color:#101522}.ds-tb-head{display:flex;justify-content:space-between;gap:12px;padding:11px 16px;background:#101522;color:#f2f5fb;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 102;font-size:11px;letter-spacing:.12em;text-transform:uppercase}.ds-tb-row{display:grid;grid-template-columns:86px 1fr;gap:12px;padding:11px 16px;border-top:1px solid rgba(21,24,21,.28);font-family:\"Roboto Flex\",sans-serif;font-size:14px;line-height:1.5}.ds-tb-row span{font-size:11px;letter-spacing:.11em;text-transform:uppercase;color:#4d5a70}.ds-tb-row b{font-variation-settings:\"wght\" 580,\"wdth\" 100}"
     },
     {
@@ -513,7 +513,7 @@
     "rules": [
       {
         "name": "The One Signal Rule",
-        "body": "Cobalt marks the live state and the primary action only: the active control point, the live curve segment, the download slab, and download buttons. It never decorates a passive section.",
+        "body": "Cobalt marks the live state and the primary action only: the active control point, the live curve segment, the download slab, and the primary install buttons. It never decorates a passive section.",
         "section": "colors"
       },
       {
