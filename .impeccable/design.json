@@ -216,7 +216,7 @@
         "role": "neutral",
         "displayName": "On-Signal Ink",
         "canonical": "#f4f7ff",
-        "purpose": "Light text on the cobalt slab.",
+        "purpose": "Light ink on cobalt: primary buttons, skip link, active control points, selected OS tabs, and download slab text.",
         "tonalRamp": [
           "#595c65",
           "#888b94",
@@ -438,33 +438,33 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Solid cobalt action with ink text, a 1.5px ink border, and a 9px bottom-right cut corner. Used for the one-command install actions (hero, rail, footer) and the download slab (small rail variant: 38px tall, 8px cut).",
+      "description": "Solid cobalt action with light ink text, a 1.5px ink border, and a 9px bottom-right cut corner. Used for the one-command install actions (hero, rail, footer) and the download slab (small rail variant: 38px tall, 8px cut).",
       "html": "<a class=\"ds-btn-primary\" href=\"#\">One-command install</a>",
-      "css": ".ds-btn-primary{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:10px;height:48px;padding:0 20px;border:1.5px solid #101522;background:#3157ff;color:#101522;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:13px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease}.ds-btn-primary::after{content:\"\";position:absolute;right:-1.5px;bottom:-1.5px;width:9px;height:9px;background:linear-gradient(to bottom right,transparent calc(50% - .8px),#101522 calc(50% - .8px) calc(50% + .8px),#e7ecf5 calc(50% + .8px));pointer-events:none}.ds-btn-primary:hover{background:#2b50e8}.ds-btn-primary:active{background:#2548dc}.ds-btn-primary:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+      "css": ".ds-btn-primary{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:10px;height:48px;padding:0 20px;border:1.5px solid #101522;background:#3157ff;color:#f4f7ff;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:13px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease}.ds-btn-primary::after{content:\"\";position:absolute;right:-1.5px;bottom:-1.5px;width:9px;height:9px;background:linear-gradient(to bottom right,transparent calc(50% - .8px),#101522 calc(50% - .8px) calc(50% + .8px),#e7ecf5 calc(50% + .8px));pointer-events:none}.ds-btn-primary:hover{background:#2b50e8}.ds-btn-primary:active{background:#2548dc}.ds-btn-primary:focus-visible{outline:2px solid #101522;outline-offset:4px}"
     },
     {
       "name": "Ink Button",
       "kind": "button",
       "refersTo": "button-ink",
-      "description": "Inverted action on the cobalt download slab: ink fill, cobalt text, cobalt cut-corner notch.",
+      "description": "Inverted action on the cobalt download slab: ink fill, light ink text, cobalt cut-corner notch.",
       "html": "<a class=\"ds-btn-ink\" href=\"#\">Download spline.zip</a>",
-      "css": ".ds-btn-ink{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:12px;height:54px;padding:0 24px;border:1.5px solid #101522;background:#101522;color:#3157ff;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:14px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease}.ds-btn-ink::after{content:\"\";position:absolute;right:-1.5px;bottom:-1.5px;width:9px;height:9px;background:linear-gradient(to bottom right,transparent calc(50% - .8px),#101522 calc(50% - .8px) calc(50% + .8px),#3157ff calc(50% + .8px));pointer-events:none}.ds-btn-ink:hover{background:#182033;color:#f2f5fb}.ds-btn-ink:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+      "css": ".ds-btn-ink{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:12px;height:54px;padding:0 24px;border:1.5px solid #101522;background:#101522;color:#f4f7ff;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:14px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease}.ds-btn-ink::after{content:\"\";position:absolute;right:-1.5px;bottom:-1.5px;width:9px;height:9px;background:linear-gradient(to bottom right,transparent calc(50% - .8px),#101522 calc(50% - .8px) calc(50% + .8px),#3157ff calc(50% + .8px));pointer-events:none}.ds-btn-ink:hover{background:#182033;color:#f2f5fb}.ds-btn-ink:focus-visible{outline:2px solid #101522;outline-offset:4px}"
     },
     {
       "name": "Light Footer Button",
       "kind": "button",
       "refersTo": "button-light",
-      "description": "Transparent outlined action on the dark footer. Turns cobalt on hover.",
+      "description": "Transparent outlined action on the dark footer. Turns light cobalt with ink text on hover.",
       "html": "<a class=\"ds-btn-light\" href=\"#\">Install steps</a>",
-      "css": ".ds-btn-light{position:relative;display:inline-flex;align-items:center;justify-content:center;height:48px;padding:0 20px;border:1.5px solid #eef2fb;background:transparent;color:#eef2fb;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:13px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease,color .16s ease,border-color .16s ease}.ds-btn-light:hover{background:#3157ff;color:#101522;border-color:#3157ff}.ds-btn-light:focus-visible{outline:2px solid #3157ff;outline-offset:4px}"
+      "css": ".ds-btn-light{position:relative;display:inline-flex;align-items:center;justify-content:center;height:48px;padding:0 20px;border:1.5px solid #eef2fb;background:transparent;color:#eef2fb;font-family:\"Roboto Flex\",\"system UI\",sans-serif;font-variation-settings:\"wght\" 700,\"wdth\" 104;font-weight:700;font-size:13px;line-height:1;letter-spacing:.075em;text-transform:uppercase;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .16s ease,color .16s ease,border-color .16s ease}.ds-btn-light:hover{background:#9dbbff;color:#101522;border-color:#9dbbff}.ds-btn-light:focus-visible{outline:2px solid #9dbbff;outline-offset:4px}"
     },
     {
       "name": "Control Point",
       "kind": "custom",
       "refersTo": "control-point",
-      "description": "Numbered 30px dot on the plotted spline with a paper knock-out ring and an attached uppercase name tag. Active state fills cobalt and adds an outer ink ring; tag inverts.",
+      "description": "Numbered 30px dot centered in a 44px hit box on the plotted spline with a paper knock-out ring and an attached uppercase name tag. Active and hovered states fill cobalt with light ink numerals; active adds an outer ink ring and inverts the tag to ink with light ink text.",
       "html": "<button class=\"ds-cp\" type=\"button\" aria-pressed=\"true\"><span class=\"ds-cp-dot\">2</span><span class=\"ds-cp-name\">Fullscreen</span></button>",
-      "css": ".ds-cp{position:relative;display:inline-block;width:34px;height:34px;padding:0;border:0;background:none;color:#101522;font:inherit;text-align:left;cursor:pointer}.ds-cp-dot{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#3157ff;border:1.5px solid #101522;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 780,\"wdth\" 100;font-size:12.5px;line-height:1;box-shadow:0 0 0 5px #e7ecf5,0 0 0 7px #101522}.ds-cp-name{position:absolute;left:38px;top:50%;transform:translateY(-50%);padding:4px 6px;border:1px solid #101522;background:#101522;color:#3157ff;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 100;font-size:11px;line-height:1;letter-spacing:.09em;text-transform:uppercase;white-space:nowrap}.ds-cp:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+      "css": ".ds-cp{position:relative;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;background:none;color:#101522;font:inherit;text-align:center;cursor:pointer}.ds-cp-dot{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#3157ff;color:#f4f7ff;border:1.5px solid #101522;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 780,\"wdth\" 100;font-size:12.5px;line-height:1;box-shadow:0 0 0 5px #e7ecf5,0 0 0 7px #101522}.ds-cp-name{position:absolute;left:45px;top:50%;transform:translateY(-50%);padding:4px 6px;border:1px solid #101522;background:#101522;color:#f4f7ff;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 100;font-size:11px;line-height:1;letter-spacing:.09em;text-transform:uppercase;white-space:nowrap}.ds-cp:focus-visible{outline:2px solid #101522;outline-offset:4px}"
     },
     {
       "name": "Frame Plate",
@@ -486,9 +486,17 @@
       "name": "Copy Button",
       "kind": "button",
       "refersTo": "copy-button",
-      "description": "Square outlined button that copies the SHA-256 or the install commands. Flips to ink with cobalt text and a check icon for 1.9s after a successful copy.",
+      "description": "Square outlined button that copies the SHA-256 or the install commands. On success it flips to ink with light ink text and a check icon for 1.9s.",
       "html": "<button class=\"ds-copy is-done\" type=\"button\"><span>Copied</span></button>",
-      "css": ".ds-copy{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px;border:1.5px solid #101522;background:transparent;color:#101522;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 100;font-weight:660;font-size:11px;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;transition:background-color .16s ease,color .16s ease}.ds-copy:hover{background:#3157ff}.ds-copy.is-done{background:#101522;color:#3157ff}.ds-copy:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+      "css": ".ds-copy{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px;border:1.5px solid #101522;background:transparent;color:#101522;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 100;font-weight:660;font-size:11px;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;transition:background-color .16s ease,color .16s ease}.ds-copy:hover{background:#3157ff;color:#f4f7ff}.ds-copy.is-done{background:#101522;color:#f4f7ff}.ds-copy:focus-visible{outline:2px solid #101522;outline-offset:4px}"
+    },
+    {
+      "name": "Command Bar Copy Button",
+      "kind": "button",
+      "refersTo": "copy-button-plate",
+      "description": "Compact 26px copy button inside dark frame bars: transparent with a 36% on-dark border and light ink text. Hover and copied states fill cobalt with light ink text; focus uses a light cobalt ring.",
+      "html": "<button class=\"ds-copy-plate is-done\" type=\"button\"><span>Copied</span></button>",
+      "css": ".ds-copy-plate{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 8px;border:1.5px solid rgba(238,242,251,.36);background:transparent;color:#eef2fb;font-family:\"Roboto Flex\",sans-serif;font-variation-settings:\"wght\" 660,\"wdth\" 100;font-weight:660;font-size:11px;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;transition:background-color .16s ease,color .16s ease}.ds-copy-plate:hover{background:#3157ff;color:#f4f7ff;border-color:#3157ff}.ds-copy-plate.is-done{background:#3157ff;color:#f4f7ff;border-color:#3157ff}.ds-copy-plate:focus-visible{outline:2px solid #9dbbff;outline-offset:1px}"
     },
     {
       "name": "Note Panel",

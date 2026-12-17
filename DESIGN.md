@@ -83,14 +83,14 @@ spacing:
 components:
   button-primary:
     backgroundColor: "{colors.signal}"
-    textColor: "{colors.ink}"
+    textColor: "{colors.signal-ink}"
     typography: "{typography.label}"
     rounded: "{rounded.cut-sm}"
     padding: "0 20px"
     height: "48px"
   button-primary-hover:
     backgroundColor: "{colors.signal-hover}"
-    textColor: "{colors.ink}"
+    textColor: "{colors.signal-ink}"
     typography: "{typography.label}"
     rounded: "{rounded.cut-sm}"
     padding: "0 20px"
@@ -117,7 +117,7 @@ components:
     size: "30px"
   control-point-active:
     backgroundColor: "{colors.signal}"
-    textColor: "{colors.ink}"
+    textColor: "{colors.signal-ink}"
     typography: "{typography.label}"
     rounded: "{rounded.dot}"
     size: "30px"
@@ -128,6 +128,13 @@ components:
     rounded: "{rounded.square}"
     padding: "0 11px"
     height: "32px"
+  copy-button-plate:
+    backgroundColor: "transparent"
+    textColor: "{colors.on-plate}"
+    typography: "{typography.label}"
+    rounded: "{rounded.square}"
+    padding: "0 8px"
+    height: "26px"
   note-panel:
     backgroundColor: "{colors.paper-high}"
     textColor: "{colors.ink}"
@@ -171,12 +178,12 @@ The palette is a restrained press sheet: two neutrals (pale blueprint paper and 
 - **Paper Deep** (`{colors.paper-deep}`): Scrollbar track and quiet tonal steps.
 - **Navy Ink** (`{colors.ink}`): Display type, body headings, 1.5 px section rails, primary outlines, dark buttons, and footer ground.
 - **Secondary Ink** (`{colors.ink-secondary}`): Body paragraphs on paper.
-- **Tertiary Ink** (`{colors.ink-tertiary}`): Technical annotations, captions, spec keys, and meta lines. It holds at least 5.1:1 on paper and on cobalt.
+- **Tertiary Ink** (`{colors.ink-tertiary}`): Technical annotations, captions, spec keys, and meta lines. It holds at least 5.8:1 on paper. Never use it on cobalt.
 - **Plate Dark** (`{colors.plate}`): Frame interiors, terminal panel, and footer ground.
 - **Plate Edge** (`{colors.plate-line}`): The 1.5 px clipped edge drawn behind every cut-corner frame.
 - **On-Dark Ink** (`{colors.on-plate}`): Text on dark plates and footer actions.
 - **On-Dark Muted** (`{colors.on-plate-muted}`): Frame coordinates, captions, and footer legal text.
-- **On-Signal Ink** (`{colors.signal-ink}`): Paragraph and note text inside the cobalt download slab. Light ink for text on cobalt.
+- **On-Signal Ink** (`{colors.signal-ink}`): Light ink for text on cobalt: primary button labels, the skip link, active control-point labels, selected OS tabs, and heading, paragraph, and note text inside the download slab.
 - **Frame Bar Ink** (`{colors.frame-bar-ink}`): Bright bar labels inside dark frames.
 - **Footer Text** (`{colors.footer-text}`): Footer brand paragraph.
 - **Footer Legal** (`{colors.footer-legal}`): Footer bottom links and legal text.
@@ -221,7 +228,7 @@ The palette is a restrained press sheet: two neutrals (pale blueprint paper and 
 
 The sheet is capped at 1440 px with side padding `clamp(20px, 3.9vw, 56px)`. A 64 px sticky rail carries the lockup at left and the Install button at right. The body ground is a 24 px minor / 120 px major grid aligned to the viewport origin.
 
-- **Hero (1100 px and wider):** One drafting sheet, `calc(100svh - 64px)` tall with a 880 px cap. The plot layer fills the sheet; the copy block sits lower-left; the frame sits at 52–56% of the sheet width and 29–32% of its height so it never crosses the headline. A vertical margin annotation runs down the left edge.
+- **Hero (1100 px and wider):** One drafting sheet, `calc(100svh - 64px)` tall with a 880 px cap. The plot layer is capped at 1440 px and centered on the sheet; the copy block aligns with the capped sheet left edge; the frame sits at 52–56% of the plot width and 29–32% of its height so it never crosses the headline. A vertical margin annotation runs down the capped sheet left margin.
 - **Hero (below 1100 px):** Copy stacks above the plot. The plot becomes a measured stage with height `min(100vw - 2*pad - 8px, 560px) * 0.625 + 290px` so the centered frame always fits under the curve.
 - **Interface plates:** Twelve-column editorial grid on desktop: rows alternate an 8-column plate with a 3-column note (10–12) and a 3-column note (1–3) with an 8-column plate (5–12). Below 1024 px they stack in a single column with the text under the figure.
 - **Download slab:** Two columns inside the cobalt field: lead copy and action at left, title block with file facts and SHA-256 at right. Single column below 1024 px.
@@ -244,19 +251,19 @@ Every container is a hard square or a square with chamfered (cut) corners. Circl
 
 - **Cut corners:** The Spotify mark tile is a 48 px circle with three curved arcs. Frames cut top-left and bottom-right Frames cut the same opposite corners: 16 px on the hero frame, 18 px on plate frames, 14 px on the command panel. The download slab cuts 22 px, the title block 14 px on its bottom-right, and the markdraw plate 20 px. Buttons cut a 9 px bottom-right corner with a hairline diagonal; the copy button stays square.
 - **Rules:** Section rails are 1.5 px ink; the rail bottom is 1.5 px; hairline separators are 1 px ink at 28–35% alpha; dark plates use 1 px `on-dark` rules at 10–20% alpha.
-- **Control points:** 30 px dots inside a 34 px hit box with a 1.5 px ink border and a 5 px paper knock-out ring. Active points add a second ink ring at 7 px and turn cobalt; their name tag inverts to ink with cobalt text.
+- **Control points:** 30 px dots centered in a 44 px hit box with a 1.5 px ink border and a 5 px paper knock-out ring. Active and hovered points turn cobalt with light ink numerals; active points add a second ink ring at 7 px and their name tag inverts to ink with light ink text.
 - **Frames:** A frame is a bar (34 px) with a cobalt "LIVE" pip, a coordinate readout, the 16:10 screen, and a caption strip. No padding inside the plate; the media bleeds to the clipped edge by design.
 
 ## Components
 
 ### Buttons
 - **Shape:** Hard square with a 9 px bottom-right cut corner and a 1.5 px ink border (8 px cut on the small rail button).
-- **Primary:** Cobalt fill, ink text in Roboto Flex 700 (0.075em tracking), 48 px tall (54 px large, 38 px small), 20 px side padding (24 px large, 14 px small); an authored 1.8 px stroke icon leads or trails.
-- **Hover / Focus / Active:** Hover shifts the fill to Cobalt Hover; active drops to Signal Deep. Focus-visible uses a 2 px ink outline at 4 px offset (cobalt on the dark footer). On the cobalt slab, the ink button inverts to ink fill with cobalt text; on the footer, the light button is transparent with on-dark border and turns cobalt on hover.
+- **Primary:** Cobalt fill, light ink (`{colors.signal-ink}`) in Roboto Flex 700 (0.075em tracking), 48 px tall (54 px large, 38 px small), 20 px side padding (24 px large, 14 px small); an authored 1.8 px stroke icon leads or trails.
+- **Hover / Focus / Active:** Hover shifts the fill to Cobalt Hover; active drops to Signal Deep. Label text stays light ink (`{colors.signal-ink}`). Focus-visible uses a 2 px ink outline at 4 px offset (light cobalt on the dark footer). On the cobalt slab, the ink button inverts to ink fill with light ink text; on the footer, the light button is transparent with an on-dark border and turns light cobalt with ink text on hover.
 - **Rail button:** Small primary button, 38 px tall, always visible in the sticky rail.
 
 ### Control Points
-- **Style:** Numbered 1–3 dots sitting on the plotted spline. Inactive: paper-high fill, ink numeral, ink border. Active: cobalt fill with double ink ring; name tag inverted.
+- **Style:** Numbered 1–3 dots sitting on the plotted spline. Inactive: paper-high fill, ink numeral, ink border. Active: cobalt fill with light ink numeral and double ink ring; name tag inverted to ink with light ink text. Hover and active states use `{colors.signal-ink}` on cobalt.
 - **Behavior:** Click, tap, or drag between points; arrow keys, Home, and End move selection and focus. Dragging along the curve hit-stroke scrubs between points. A damped spring (k = 130, c = 23) moves the points and frame; reduced motion snaps.
 
 ### Frame / Plate
@@ -271,7 +278,7 @@ Every container is a hard square or a square with chamfered (cut) corners. Circl
 - **Notes:** Paper-high panels with a 1 px ink border, 20–22 px padding, a 1.1rem Roboto Flex title, and 15.5 px body. The verification note uses a 1.5 px border and a ember registration mark in its top-right corner. No side stripes.
 
 ### Copy Buttons
-- **Style:** Square, transparent, 1.5 px ink border (32 px tall for the title block; 26 px and 36% on-dark border inside the command bar). On success the label becomes "Copied", the background flips to ink with cobalt text, and the copy icon swaps to a check for 1.9 s.
+- **Style:** Square, transparent, 1.5 px ink border (32 px tall for the title block; 26 px and 36% on-dark border with light ink inside the command bar). On success the label becomes "Copied", the background flips to ink (signal on the command bar) with light ink text, and the copy icon swaps to a check for 1.9 s. Focus-visible uses a light cobalt ring inside dark frames.
 
 ### Ledger (Limits)
 - **Style:** Table with 11 px uppercase column keys over a 1.5 px rule. Row names are Roboto Flex 720 at 1.08–1.35rem preceded by a 9 px ember square. Body cells are 16.5 px system UI in secondary ink, capped near 68ch. On mobile rows become stacked blocks.
