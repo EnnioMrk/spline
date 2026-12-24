@@ -29,47 +29,66 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 ## Features
 
 - **Spotify connection** — OAuth 2.0 Authorization Code with PKCE, local
-  loopback callback (`http://127.0.0.1:8989/login`), token refresh, sign
-  out, and a signed-out sign-in gate. The OAuth token is stored in
+  loopback callback (`http://127.0.0.1:8989/login`), token refresh, sign out,
+  and a signed-out sign-in gate. Optional web cookie (`sp_dc`) can be pasted in
+  Settings > Account > Advanced account (masked field, stored only in the
+  secret store, cleared on sign-out) to unlock user-scoped internal features.
+  The OAuth token and cookie are stored in
   `$XDG_CONFIG_HOME/spline/secure-store.json` (or
   `~/.config/spline/secure-store.json`), mode 0600. Override the path with
   `SPLINE_SPOTIFY_STORE`.
-- **Home** — greeting, mix cards from the first three owned playlists,
-  recently played, saved albums, and playlists.
+- **Home and Browse** — Home greeting, mix cards from the first three owned
+  playlists, recently played, saved albums, and playlists. Browse rail entry
+  with categories, new releases, category pages with shelves, paging, and
+  Load more.
 - **Search** — overlay with 9 filters: All, Songs, Artists, Albums, Playlists,
-  Users, Shows, Episodes, Audiobooks. Search history, paging with Load more,
-  and actions on results.
-- **Library** — 6 tabs: All, Playlists, Albums, Artists, Shows, Audiobooks;
-  grid and list views, search, counts, context menus, and empty/error states.
-- **Playlists** — create, edit, reorder, remove tracks, upload a cover (JPEG
-  up to 256 KiB), set public or private visibility, import tracks from a
+  Users, Shows, Episodes, Audiobooks. The Users filter uses Spotify's internal
+  user search. Search history, paging, and actions on results.
+- **Library and playlists** — 6 tabs (All, Playlists, Albums, Artists, Shows,
+  Audiobooks) with grid/list views, search, counts, context menus, and
+  empty/error states. Create, edit, reorder, remove tracks, upload a cover
+  (JPEG up to 256 KiB), set public or private visibility, import tracks from a
   Spotify link or URI, and remove playlists from the library.
-- **Catalog pages** — albums, artists, shows with episode lists and played or
-  resume state, and audiobooks with chapters and playback speed.
-- **Playback** — native in-app streaming with the librespot fork from
-  `spotify-player` (device name default `Spline`), Spotify Connect transfer
-  and device list, player bar, queue drawer, fullscreen player with synced and
-  word-timed lyrics from 4 providers (LRCLIB, Lyrics.ovh, NetEase, Apple Music
-  / Lyrical), shuffle, repeat, like, volume, and mute. Set
+- **Catalog, radio, and credits** — albums, artists (related artists "Fans also
+  like" and Start radio), shows/episodes with played and resume state, and
+  audiobooks with chapters and speed control. Track radio, playlist
+  recommendations shelf, credits dialog, public users/profiles with
+  Follow/Unfollow and a followed-users list.
+- **Friends, Blend, and Now Playing** — the optional sp_dc cookie unlocks the
+  Friend Activity drawer tab (listening activity, 60 s polling, hide/show;
+  memory only), the Blend create/join/leave dialog, and account plan details.
+  The Now Playing side panel shows About the artist, Credits, Next in queue, On
+  tour, Merch, and related videos/extras. Private session has no supported API
+  (documented note only); Jam is not implemented.
+- **Playback and lyrics** — native in-app streaming with the librespot fork
+  from `spotify-player` (device name default `Spline`), Spotify Connect
+  transfer and device list, player bar, queue drawer with remove, reorder,
+  undo, and clear while the integrated engine is active, autoplay toggle
+  (queue-end radio fallback; native context with sp_dc), fullscreen player with
+  synced and word-timed lyrics from 4 providers (LRCLIB, Lyrics.ovh, NetEase,
+  Apple Music / Lyrical), shuffle, repeat, like, volume, and mute. Set
   `SPLINE_SPOTIFY_STREAMING=0` to use Web API remote control only.
+- **Audio controls, cache, and offline state** — real 6-band equalizer (60,
+  150, 400, 1000, 2400, 15000 Hz; ±12 dB; enable toggle; reset flat),
+  normalize volume, gapless playback, playback speed (0.5x to 3.5x), Fade
+  in/out 0-12 s (fade-through-silence envelope), pause on device change,
+  encrypted audio cache info/prefetch/clear, offline state, and audio cache
+  folder. Settings persist. No offline streaming or downloads.
 - **Local files** — folder picker, recursive scan with tags and duration,
   found track list, Play all, per-track play, and real local audio output
   (symphonia decode + rodio/cpal) with play/pause, seek, volume, and progress.
-- **Audio controls** — real 6-band equalizer (60, 150, 400, 1000, 2400,
-  15000 Hz; ±12 dB; enable toggle; reset flat), normalize volume, gapless
-  playback, playback speed (0.5x to 3.5x), audio cache folder, and pause on
-  device change. Settings persist.
+  Local files are the only offline-playable content.
 - **Desktop integration** — OS media controls (MPRIS on Linux, SMTC on
-  Windows, Now Playing on macOS), desktop notifications, system tray,
-  global media hotkeys, always-on-top miniplayer, Discord Rich Presence, and
+  Windows, Now Playing on macOS), desktop notifications, system tray, global
+  media hotkeys, always-on-top miniplayer, Discord Rich Presence, and
   single-instance forwarding. All degrade without errors when unavailable;
   set `SPLINE_DISABLE_NATIVE=1` to disable them.
 - **Themes** — dark and light themes parsed from `theme/color.ini` at runtime
-  (embedded fallback when no file is found), wgpu prism ribbon, Phosphor
-  icons, Roboto Flex display type, and Montserrat lyric type.
+  (embedded fallback when no file is found), wgpu prism ribbon and fullscreen
+  veil shaders, Phosphor icons, Roboto Flex display type, and Montserrat lyric
+  type.
 - **Demo mode** — `--demo`, `SPLINE_DEMO=1`, or `SPLINE_BACKEND=mock` runs the
-  complete UI on a bundled demo library (51 tracks, 6 artists, 8 albums, 4
-  playlists, shows, audiobooks, lyrics) with no account or network.
+  complete UI on a bundled demo library with no account or network.
 
 ## Platform support
 
@@ -91,6 +110,11 @@ or the website <https://spline.ennio.vip/>.
 
 - **macOS / Linux:** extract the `.tar.gz` and run `spline`.
 - **Windows:** extract the `.zip` and run `spline.exe`.
+- The website serves direct downloads from
+  `https://spline.ennio.vip/download/`:
+  `spline-macos-universal.tar.gz`, `spline-windows-x64.zip`, and
+  `spline-linux-x64.tar.gz`. The GitHub release is the secondary Release notes
+  link and holds the same CI assets.
 - The builds are unsigned. macOS Gatekeeper and Windows SmartScreen can ask
   you to confirm the first launch. See [`site/INSTALL.md`](site/INSTALL.md).
 - Spline opens on a sign-in gate. Choose Connect Spotify. The browser opens
@@ -147,7 +171,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 146 tests.
+The test suite has 204 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -167,9 +191,9 @@ cd app
 bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
-The current set has 116 PNGs in
-[`app/docs/screenshots/`](app/docs/screenshots/) (114 recaptured from the
-final release binary plus 2 harness PNGs).
+The current set has 158 PNGs in
+[`app/docs/screenshots/`](app/docs/screenshots/) (156 recaptured from the
+v0.2.0 release binary plus 2 harness PNGs).
 
 ### CI workflows
 
@@ -213,38 +237,64 @@ self-hosted proxies. See [`app/docs/BACKEND.md`](app/docs/BACKEND.md).
 
 ## Honest limits
 
-- The public Spotify Web API does not offer these features, so Spline does not
-  show them: crossfade, offline downloads, friends feed, Jam, Browse/new
-  releases/categories, radio/recommendations, credits, and real deletion of an
-  owned playlist (remove deletes it from your library only).
-- Search "All" requests tracks, artists, albums, playlists, shows, episodes,
-  and audiobooks. The public Spotify Web API does not accept a user search
-  type; the Users filter shows a partial-result warning. Search results page
+- **Unofficial internal endpoints:** Browse/new releases/categories, radio and
+  playlist recommendations, related artists, credits, user search/profiles,
+  and the Now Playing panel use Spotify's internal web-player persisted queries
+  with an anonymous token. They are not part of the public Web API and can
+  change with web-player builds or be blocked on some networks. Errors show
+  inline with Retry. Live anonymous probes passed for several endpoints; edge
+  shapes can still differ.
+- **Optional sp_dc cookie:** unlocks Friend Activity, follow/unfollow and
+  followed users, Blend create/join/leave, account plan details, and native
+  autoplay context. Those user-token production paths are untested without a
+  real cookie. The cookie is stored only in Spline's secret store
+  (`spotify.web.sp_dc`), masked in the UI, never shown or logged again, and
+  cleared on sign-out. Treat it like a password; never share it. Private
+  session has no supported API and shows a documented note (no fake toggle).
+  Jam is not implemented. Blend changes your Spotify account.
+- **Fade in/out:** Fade in/out 0-12 s is a fade-through-silence envelope in the
+  DSP chain, not an overlapping crossfade. Audible timing and gapless boundary
+  behavior were not tested on real audio hardware. Toggling autoplay stops the
+  running engine so the next play uses the new value; queue-end autoplay is
+  implemented but live playback is untested.
+- **Cache and offline:** No offline streaming or downloads. The encrypted
+  librespot audio cache speeds up replay and can be prefetched for Liked Songs
+  (up to 20 tracks queued; needs the running engine and a cache folder), but
+  playback still needs network audio keys for every track. Local files are the
+  only offline-playable content. Clear cache removes encrypted files and keeps
+  the folder; live cache warming is untested.
+- **Queue edits:** Remove, reorder, undo, and clear work while the integrated
+  engine is active through a local queue overlay plus a best-effort Connect
+  `set_queue` push. Live acceptance and cross-client sync are untested; the
+  remote-only mode (`SPLINE_SPOTIFY_STREAMING=0`) returns unsupported. The
+  queue is not persisted across engine restarts. Play next is append-only on
+  the public Web API.
+- **Search:** "All" requests tracks, artists, albums, playlists, shows,
+  episodes, and audiobooks. The Users filter uses the internal user search and
+  can fail if that endpoint rotates or is blocked. Public Web API search pages
   by 10.
-- Play next is append-only on the public Web API. Selecting Play next adds the
-  track to the end of the queue.
-- In-app streaming needs Spotify Premium. Login, Web API writes, and librespot
-  audio were not tested live in the build sandbox (no Spotify credentials and
-  no audio device).
-- Local playback plays one file at a time. Next/previous show an error for
-  local files. Local playback has play/pause, seek, volume, and progress, but
-  does not apply the EQ, speed, or normalization chain.
-- Playback speed changes pitch. Pitch correction is not applied.
-- The audio cache folder is for the integrated librespot player. It is not an
-  offline download store.
-- Gapless applies to supported decoded tracks. Crossfade is not implemented.
-- On Linux, global shortcuts need X11 (the crate does not support Wayland).
-  Tray needs a StatusNotifierItem host and a D-Bus session. Media controls
-  need a working session bus. Linux also needs ALSA and the system libraries
-  above.
-- Discord Rich Presence needs the Discord desktop app and
-  `SPLINE_DISCORD_CLIENT_ID`.
-- Settings language is a preference; UI labels translate only in part.
-- Android files are unverified.
-- The direct-download builds are unsigned.
+- **Playlist delete:** the public Spotify Web API has no true delete for an
+  owned playlist. Delete removes it from your library only.
+- **Live Spotify paths:** live login, Web API writes, librespot audio, queue
+  mutations, cache prefetch, audible fade/autoplay, and native integrations
+  were not tested in the build sandbox (no Spotify credentials or audio
+  device). macOS and Windows runtime paths were not run here; the Android path
+  is unverified. In-app streaming and playback control need Spotify Premium.
+  Builds are unsigned.
+- **Local playback:** one file at a time. Next/previous show an error for local
+  files. Local playback has play/pause, seek, volume, and progress, but does
+  not apply the EQ, speed, normalize, or fade chain. Playback speed changes
+  pitch (no pitch correction). Gapless applies to supported decoded tracks.
+- **Platform and native details:** on Linux, global shortcuts need X11 (no
+  Wayland), tray needs a StatusNotifierItem host and a D-Bus session, and
+  media controls need a working session bus; Linux also needs ALSA and the
+  system libraries above. Discord Rich Presence needs the Discord desktop app
+  and `SPLINE_DISCORD_CLIENT_ID`. Settings language is a preference and UI
+  labels translate only in part (body copy stays English).
 
 See [`app/README.md`](app/README.md) for detailed behavior and
 [`app/docs/BACKEND.md`](app/docs/BACKEND.md) for endpoints and error handling.
+Internal endpoint notes are in [`app/docs/INTERNAL-API.md`](app/docs/INTERNAL-API.md).
 
 ## Website (`site/`)
 
@@ -305,13 +355,15 @@ theme/                Runtime theme (color.ini) and legacy Spicetify user.css
 - [`app/docs/ARCHITECTURE.md`](app/docs/ARCHITECTURE.md) — workspace, data
   flow, component map, shell geometry, theme loading
 - [`app/docs/BACKEND.md`](app/docs/BACKEND.md) — real backend, OAuth, Web API
-  endpoints, streaming, DSP, local scan
+  endpoints, streaming, queue, autoplay, cache, fade, DSP, local scan
+- [`app/docs/INTERNAL-API.md`](app/docs/INTERNAL-API.md) — internal web-player
+  endpoints, anonymous/user tokens, optional sp_dc cookie, risks and limits
 - [`app/docs/PARITY.md`](app/docs/PARITY.md),
   [`app/docs/PARITY-FINAL.md`](app/docs/PARITY-FINAL.md), and
   [`app/docs/PARITY-AUDIT.md`](app/docs/PARITY-AUDIT.md) — feature parity
   notes
 - [`app/docs/ANDROID.md`](app/docs/ANDROID.md) — unverified Android notes
-- [`app/docs/screenshots/`](app/docs/screenshots/) — 116 current screenshots
+- [`app/docs/screenshots/`](app/docs/screenshots/) — 158 current screenshots
 
 ## License and third-party notices
 

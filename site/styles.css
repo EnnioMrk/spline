@@ -380,6 +380,36 @@ code {
 }
 .copy__meta span + span::before { content: "·"; margin-right: 8px; }
 
+.dl-alt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 0 0 14px;
+  font-family: var(--font-display);
+  font-variation-settings: "wght" 600;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.dl-alt__label { color: var(--ink-3); }
+.dl-alt a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  padding: 4px 0;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+.dl-alt a:hover { background: var(--ink); color: var(--signal-ink); }
+.download .dl-alt { margin: 14px 0 0; color: var(--signal-ink); }
+.download .dl-alt__label { color: var(--signal-ink); }
+.download .dl-alt a { color: var(--signal-ink); }
+.download .dl-alt a:hover { background: var(--signal-ink); color: var(--signal); }
+.titleblock dd a.file { text-decoration: none; }
+.titleblock dd a.file:hover { background: var(--signal); color: var(--signal-ink); }
+
 .frame {
   --cut: 16px;
   --edge: var(--plate-line);

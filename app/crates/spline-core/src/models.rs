@@ -637,11 +637,14 @@ pub const PLAYBACK_SPEED_MIN: f64 = 0.5;
 /// Maximum playback speed.
 pub const PLAYBACK_SPEED_MAX: f64 = 3.5;
 
+/// Maximum crossfade fade time in milliseconds (12 s).
+pub const CROSSFADE_MAX_MS: u32 = 12_000;
+
 /// Audio engine settings applied by the integrated player DSP chain.
 ///
-/// Crossfade is intentionally absent: the librespot player renders one track
-/// at a time and does not expose overlapping streams, so it cannot be applied
-/// without a fake switch.
+/// Crossfade is a fade-out/fade-in envelope (fade through silence) rendered by
+/// the DSP sink. True overlapping crossfade is not available in librespot's
+/// single-player output path.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioSettings {
@@ -655,6 +658,12 @@ pub struct AudioSettings {
     pub gapless: bool,
     #[serde(default = "default_speed")]
     pub playback_speed: f64,
+    /// Fade-out/fade-in time in milliseconds (0..=12000, 0 disables).
+    #[serde(default)]
+    pub crossfade_ms: u32,
+    /// Continue with autoplay tracks when the queue and context end.
+    #[serde(default = "default_true")]
+    pub autoplay: bool,
 }
 
 fn default_eq_bands() -> Vec<f64> {
@@ -673,6 +682,8 @@ impl Default for AudioSettings {
             normalize_volume: false,
             gapless: true,
             playback_speed: 1.0,
+            crossfade_ms: 0,
+            autoplay: true,
         }
     }
 }
@@ -696,12 +707,15 @@ impl AudioSettings {
         } else {
             1.0
         };
+        let crossfade_ms = self.crossfade_ms.min(CROSSFADE_MAX_MS);
         Self {
             eq_enabled: self.eq_enabled,
             eq_bands_db: bands,
             normalize_volume: self.normalize_volume,
             gapless: self.gapless,
             playback_speed: speed,
+            crossfade_ms,
+            autoplay: self.autoplay,
         }
     }
 }
@@ -713,4 +727,436 @@ pub struct SpotifyRef {
     /// One of `playlist`, `album`, or `track`.
     pub kind: String,
     pub id: String,
+}
+
+// ---------------------------------------------------------------------------
+// Internal web-player API models (strand s16)
+// ---------------------------------------------------------------------------
+
+/// Status of the unofficial web-player token used by internal API calls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WebTokenStatus {
+    /// No web token is available (network error or no token yet).
+    #[default]
+    Missing,
+    /// Only the anonymous web-player token is available.
+    Anonymous,
+    /// A user web token is available from the stored `sp_dc` cookie.
+    User {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+/// One category card from `browseAll` (for example Music, New Releases, a genre).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseCategory {
+    pub id: String,
+    pub uri: String,
+    pub title: String,
+    #[serde(default)]
+    pub cover: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
+}
+
+/// One card in a browse shelf. Carries the typed model when Spotify returned one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseCard {
+    pub id: String,
+    pub uri: String,
+    /// `playlist`, `album`, `artist`, `track`, `user`, `category`, or `link`.
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub cover: String,
+    #[serde(default)]
+    pub round: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<Playlist>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<Album>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<Artist>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<Track>,
+}
+
+/// A browse shelf / section with its cards and paging offset.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseSection {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+    pub items: Vec<BrowseCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u32>,
+}
+
+/// Result of `browseAll`: the category grid plus the raw sections.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseAll {
+    pub categories: Vec<BrowseCategory>,
+    pub sections: Vec<BrowseSection>,
+}
+
+/// Result of `browsePage`: header plus shelves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowsePage {
+    pub uri: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_image: Option<String>,
+    pub sections: Vec<BrowseSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u32>,
+}
+
+/// One credit contributor from `queryTrackCreditsGroupedModal`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditContributor {
+    pub name: String,
+    pub role: String,
+    pub role_group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub has_ai_attribution: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
+/// Contributors grouped by role group (Artist, Composition & Lyrics, ...).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditGroup {
+    pub name: String,
+    pub contributors: Vec<CreditContributor>,
+}
+
+/// Grouped track credits with the reported sources.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackCredits {
+    #[serde(default)]
+    pub track_uri: String,
+    pub groups: Vec<CreditGroup>,
+    #[serde(default)]
+    pub contributors: Vec<CreditContributor>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+/// Public Spotify user profile from `user-profile-view/v3/profile`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    pub id: String,
+    pub uri: String,
+    pub username: String,
+    pub name: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following: Option<u64>,
+    #[serde(default)]
+    pub public_playlists: Vec<Playlist>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_public_playlists: Option<u32>,
+}
+
+/// One city in artist listener stats.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistCity {
+    pub city: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listeners: Option<u64>,
+}
+
+/// A concert row from artist goods or supplemental track data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Concert {
+    pub title: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub city: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<ArtistRef>,
+}
+
+/// A merchandise row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MerchItem {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// A related music video row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelatedVideo {
+    #[serde(default)]
+    pub uri: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+}
+
+/// One external link from an artist bio panel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalLink {
+    pub name: String,
+    pub url: String,
+}
+
+/// Artist-side data for the Now Playing panel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistPanel {
+    pub artist: Artist,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly_listeners: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_rank: Option<u32>,
+    #[serde(default)]
+    pub top_cities: Vec<ArtistCity>,
+    #[serde(default)]
+    pub external_links: Vec<ExternalLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
+}
+
+/// Data for the Now Playing side panel for one track and artist.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NpvPanel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<ArtistPanel>,
+    #[serde(default)]
+    pub credits: TrackCredits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    #[serde(default)]
+    pub concerts: Vec<Concert>,
+    #[serde(default)]
+    pub merch: Vec<MerchItem>,
+    #[serde(default)]
+    pub related_videos: Vec<RelatedVideo>,
+}
+
+/// One friend's listening activity row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendActivity {
+    pub username: String,
+    pub user_uri: String,
+    pub user_name: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub track_uri: String,
+    #[serde(default)]
+    pub track_name: String,
+    #[serde(default)]
+    pub artist_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_name: Option<String>,
+    #[serde(default)]
+    pub is_playing: bool,
+    #[serde(default)]
+    pub timestamp_ms: u64,
+}
+
+/// Hidden state for one friend in the listening activity list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendHiddenState {
+    /// Raw server state (`VISIBLE_CAN_HIDE`, `HIDDEN_CAN_UNHIDE`, `NOT_ELIGIBLE`, ...).
+    pub state: String,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub can_hide: bool,
+    #[serde(default)]
+    pub can_unhide: bool,
+}
+
+/// Account info for the Settings / Account panel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountInfo {
+    pub id: String,
+    pub uri: String,
+    pub username: String,
+    pub name: String,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub following: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_premium: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+/// One member of a Blend.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlendMember {
+    pub username: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
+/// A Blend invitation or joined Blend.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlendInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_type: Option<String>,
+    #[serde(default)]
+    pub members: Vec<BlendMember>,
+    #[serde(default)]
+    pub joined: bool,
+}
+
+/// Result of `autoplay_context`: tracks to append when the queue ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoplayPlan {
+    /// `context-resolve` for the native user-token path or `radio` for the anonymous fallback.
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist_uri: Option<String>,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Encrypted audio cache summary. The cache speeds up replay only; it is not
+/// offline playback because track keys still need a network connection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheInfo {
+    pub path: String,
+    #[serde(default)]
+    pub exists: bool,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub files: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Result of a prefetch request for the encrypted audio cache.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefetchReport {
+    pub requested: u32,
+    #[serde(default)]
+    pub accepted: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Connection / offline state for the playback panel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineState {
+    pub offline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_connected: Option<bool>,
+    #[serde(default)]
+    pub can_play_streaming: bool,
+    #[serde(default)]
+    pub can_play_local: bool,
 }

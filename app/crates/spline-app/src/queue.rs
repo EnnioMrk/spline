@@ -123,12 +123,11 @@ impl SplineApp {
                         let r = self.backend.set_repeat(mode);
                         let _ = self.act(r, "Could not change repeat");
                     }
-                    _ => self.push_toast(
-                        "Clear queue is not supported",
-                        "Spotify Web API cannot clear the active device queue.",
-                        None,
-                        None,
-                    ),
+                    _ => {
+                        if !self.queue_clear_pending {
+                            self.queue_clear_pending = true;
+                        }
+                    }
                 }
             }
         }
@@ -463,8 +462,14 @@ impl SplineApp {
                         .floor() as isize;
                     let to = rel.clamp(0, rows.len() as isize - 1) as usize;
                     if to != from && snap.queue.can_reorder {
-                        if let Err(e) = self.backend.queue_reorder(from, to) {
-                            self.push_toast("Could not reorder queue", e, None, None);
+                        match self.backend.queue_reorder(from, to) {
+                            Ok(_) => {}
+                            Err(e) if crate::backend_worker::is_loading_error(&e) => {
+                                self.queue_reorder_pending = Some((from, to));
+                            }
+                            Err(e) => {
+                                self.push_toast("Could not reorder queue", e, None, None);
+                            }
                         }
                     }
                 }

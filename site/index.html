@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spline — a standalone native Rust Spotify desktop client</title>
-<meta name="description" content="Spline is a standalone native Rust Spotify desktop client for macOS, Windows, and Linux. Connect your Spotify account with browser OAuth, browse Home, search, and your library, manage playlists, stream with librespot, play local files, and shape audio with a 6-band EQ. Also a legacy Spicetify theme.">
+<meta name="description" content="Spline is a standalone native Rust Spotify desktop client for macOS, Windows, and Linux. Connect with browser OAuth, stream with librespot, browse, search, manage playlists, play local files, and use a 6-band EQ, queue edits, autoplay, Fade in/out, and an encrypted cache. Internal discovery endpoints and optional sp_dc user features are documented with limits. Also a legacy Spicetify theme.">
 <meta name="theme-color" content="#e7ecf5">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Spline — a standalone native Rust Spotify desktop client">
-<meta property="og:description" content="A native Rust Spotify desktop client for macOS, Windows, and Linux: browser OAuth, librespot streaming, local files, 6-band EQ, synced lyrics, and desktop integrations.">
+<meta property="og:description" content="A native Rust Spotify desktop client for macOS, Windows, and Linux: librespot streaming, Browse, radio, credits, Now Playing, queue edits, autoplay, Fade in/out, local files, 6-band EQ, and desktop integrations.">
 <meta property="og:url" content="https://spline.ennio.vip/">
 <meta property="og:image" content="https://spline.ennio.vip/assets/shots/app-home-dark.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -41,9 +41,9 @@
       <a href="#install">Start</a>
       <a href="#spicetify">Spicetify</a>
     </nav>
-    <a class="btn btn--sm btn--primary rail__dl" href="#download">
+    <a class="btn btn--sm btn--primary rail__dl" href="download/spline-macos-universal.tar.gz" download data-download-main="rail" aria-label="Download Spline for macOS">
       <span>Download</span>
-      <svg class="ico" aria-hidden="true"><use href="#i-arrow-down"/></svg>
+      <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
     </a>
   </div>
 </header>
@@ -56,22 +56,23 @@
 
     <div class="hero__copy">
       <h1 id="hero-title">A smoother<br> Spotify, built<br> for your desktop.</h1>
-      <p class="copy__lede">Spline is a standalone native Rust Spotify desktop client for macOS, Windows, and Linux. It connects to your Spotify account through browser OAuth with PKCE and draws a native egui interface on wgpu. <a class="text-link" href="https://github.com/aome510/spotify-player">spotify-player</a> is the reference for the player backend. In-app streaming runs on librespot; Web API remote control works with an active Spotify Connect device.</p>
+      <p class="copy__lede">Spline is a standalone native Rust Spotify desktop client for macOS, Windows, and Linux. It connects through browser OAuth with PKCE and draws a native egui interface on wgpu. It streams with librespot, plays local files, and adds Browse, radio, credits, a Now Playing panel, queue edits, autoplay, Fade in/out, and an encrypted cache. Optional web-session features such as Friend Activity, follow, and Blend use a pasted sp_dc cookie; internal endpoints are unofficial and can change.</p>
       <div class="copy__actions">
-        <a class="btn btn--primary btn--lg" href="https://github.com/EnnioMrk/spline/releases/latest">
+        <a class="btn btn--primary btn--lg" href="download/spline-macos-universal.tar.gz" download data-download-main="hero" aria-label="Download Spline for macOS">
           <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
-          <span>Download for macOS</span>
+          <span class="js-dl-label">Download for macOS</span>
         </a>
         <a class="btn btn--outline btn--lg" href="https://github.com/EnnioMrk/spline/releases/latest">
-          <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
-          <span>Download for Windows</span>
-        </a>
-        <a class="btn btn--outline btn--lg" href="https://github.com/EnnioMrk/spline/releases/latest">
-          <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
-          <span>Download for Linux</span>
+          <span>Release notes</span>
         </a>
       </div>
-      <p class="copy__meta"><span>Latest release on GitHub</span><span>macOS universal · Windows x64 · Linux x64</span><span>Version 0.1.2</span></p>
+      <p class="dl-alt" aria-label="Direct downloads for all platforms">
+        <span class="dl-alt__label">Direct files:</span>
+        <a href="download/spline-macos-universal.tar.gz" download>macOS universal</a>
+        <a href="download/spline-windows-x64.zip" download>Windows x64</a>
+        <a href="download/spline-linux-x64.tar.gz" download>Linux x64</a>
+      </p>
+      <p class="copy__meta"><span>Direct download from spline.ennio.vip</span><span>macOS universal · Windows x64 · Linux x64</span><span>Version 0.2.0</span></p>
     </div>
 
     <a class="hero__cue" href="#interface">
@@ -90,17 +91,19 @@
 
       <div class="interface__lead">
         <div>
-          <p class="lede">Spline is a native desktop app in one Rust process. The shell draws a 56px library rail, a header with window controls, a page panel, and a 66px player bar. Every screen is drawn with eframe/egui on wgpu, and the prism ribbon is a wgpu shader.</p>
-          <p class="lede">Connect your Spotify account to load your profile, Home shelves, library, playlists, shows, audiobooks, and devices. Sign-in uses OAuth PKCE with a local loopback callback. In-app streaming uses librespot and needs Spotify Premium; with <code>SPLINE_SPOTIFY_STREAMING=0</code>, playback controls target another active Spotify Connect device.</p>
+          <p class="lede">Spline is a native desktop app in one Rust process. The shell draws a 56px library rail, a header with window controls, a page panel, and a 66px player bar. Every screen is drawn with eframe/egui on wgpu, and the prism ribbon and fullscreen veil are wgpu shaders.</p>
+          <p class="lede">Connect your Spotify account to load your profile, Home shelves, Browse, library, playlists, shows, audiobooks, and devices. In-app streaming uses librespot and needs Spotify Premium; with <code>SPLINE_SPOTIFY_STREAMING=0</code>, playback controls target another active Spotify Connect device. An optional sp_dc cookie in Settings &gt; Account &gt; Advanced account unlocks Friend Activity, follow, Blend, and account plan details.</p>
         </div>
         <dl class="spec">
           <div><dt>Built with</dt><dd>Rust · eframe/egui · wgpu</dd></div>
           <div><dt>Reference</dt><dd>spotify-player</dd></div>
           <div><dt>Platforms</dt><dd>macOS universal · Windows x64 · Linux x64 · Android (optional, unverified)</dd></div>
-          <div><dt>Playback</dt><dd>librespot native player · Spotify Connect</dd></div>
-          <div><dt>Audio</dt><dd>6-band EQ · normalize · gapless · speed</dd></div>
+          <div><dt>Playback</dt><dd>librespot native player · Spotify Connect · queue edits · autoplay</dd></div>
+          <div><dt>Discovery</dt><dd>Browse · radio · related artists · credits · Now Playing</dd></div>
+          <div><dt>Audio</dt><dd>6-band EQ · normalize · gapless · Fade in/out</dd></div>
+          <div><dt>Account</dt><dd>OAuth PKCE · optional sp_dc cookie (user features)</dd></div>
           <div><dt>Theme</dt><dd>Dark and light from <code>theme/color.ini</code></dd></div>
-          <div><dt>Status</dt><dd>v0.1.2 · native desktop app + Spicetify option</dd></div>
+          <div><dt>Status</dt><dd>v0.2.0 · native desktop app + Spicetify option</dd></div>
         </dl>
       </div>
 
@@ -114,7 +117,7 @@
                   <span class="frame__coord">1440 × 900</span>
                 </div>
                 <div class="frame__screen">
-                  <img src="assets/shots/app-home-dark.png" width="1440" height="900" decoding="async" alt="Native Rust Spline desktop app Home in the dark theme: the library rail on the left, the My Blend heading with mix cards and shelves in the center, and the player bar at the bottom.">
+                  <img src="assets/shots/app-home-dark.png" width="1440" height="900" decoding="async" alt="Native Rust Spline desktop app Home in the dark theme: the library rail with Home, Browse, Search, Library, and Settings; the My Blend heading with mix cards and shelves; and the player bar with fade and EQ controls.">
                 </div>
                 <figcaption class="frame__cap"><span>Spline native app, bundled demo library.</span><span>Real screenshot · not a live Spotify session</span></figcaption>
               </div>
@@ -122,14 +125,14 @@
           </figure>
           <div class="plate__text">
             <h3>Home, dark.</h3>
-            <p>Home shows your greeting, mix cards from your playlists, recently played tracks, saved albums, and playlists. The frameless window holds a library rail, a header with history and window controls, and a player bar with seek, shuffle, repeat, like, volume, and mute.</p>
+            <p>Home shows your greeting, mix cards from your playlists, recently played tracks, saved albums, and playlists. The library rail adds Browse and Search next to Home, Library, and Settings; the player bar holds seek, shuffle, repeat, like, volume, mute, fade, and queue controls.</p>
           </div>
         </article>
 
         <article class="plate-row plate-row--b">
           <div class="plate__text">
             <h3>Playlists, search, and the queue.</h3>
-            <p>Playlist pages keep the cover, track list, and current track in one panel. Create, edit, reorder, upload a cover, set visibility, import tracks from a Spotify link, or remove a playlist from the library. Search opens with 9 filters, and the queue drawer sits on the right.</p>
+            <p>Playlist pages keep the cover, track list, Recommended shelf, and current track in one panel. Create, edit, reorder, upload a cover, set visibility, import tracks from a Spotify link, or remove a playlist from the library. Search opens with 9 filters, and the queue drawer supports remove, reorder, undo, and clear while the integrated engine runs.</p>
           </div>
           <figure class="plate__figure">
             <div class="frame frame--plate">
@@ -164,7 +167,7 @@
           </figure>
           <div class="plate__text">
             <h3>Light, by day.</h3>
-            <p>Spline reads <code>theme/color.ini</code> at runtime and switches between the dark and light palettes live from Settings. The same cobalt signal and blueprint grid hold across every page and dialog.</p>
+            <p>Spline reads <code>theme/color.ini</code> at runtime and switches between the dark and light palettes live from Settings. The same cobalt signal and blueprint grid hold across every page, drawer, and dialog.</p>
           </div>
         </article>
 
@@ -193,28 +196,28 @@
       <h3 class="subhead" id="features-title">What is inside</h3>
       <div class="feature-grid" aria-label="Feature list">
         <article class="feature">
-          <h4>Home, Search, and Library</h4>
-          <p>Home mixes and shelves. Search with All, Songs, Artists, Albums, Playlists, Users, Shows, Episodes, and Audiobooks, plus history and Load more. Library tabs for All, Playlists, Albums, Artists, Shows, and Audiobooks with grid and list views.</p>
+          <h4>Home, Browse, Search, and Library</h4>
+          <p>Home mixes and shelves. Browse categories, new releases, and category pages with Load more. Search with All, Songs, Artists, Albums, Playlists, Users, Shows, Episodes, and Audiobooks, plus history and paging. Library tabs for All, Playlists, Albums, Artists, Shows, and Audiobooks in grid or list view.</p>
         </article>
         <article class="feature">
-          <h4>Playlists and catalog</h4>
-          <p>Create, edit, reorder, upload a cover, set public or private visibility, import tracks, and remove playlists from the library. Album, artist, show, episode, and audiobook pages with chapters, played state, and resume points.</p>
+          <h4>Playlists, catalog, radio, and credits</h4>
+          <p>Playlist create, edit, reorder, cover upload, visibility, link import, and remove from library. Album, artist, show, and audiobook pages with chapters, played state, and resume points. Track radio, playlist recommendations, related artists, a track credits dialog, and public user profiles with Follow/Unfollow.</p>
         </article>
         <article class="feature">
-          <h4>Playback and queue</h4>
-          <p>librespot in-app streaming, Spotify Connect device list and transfer, player bar, queue drawer, and the fullscreen player with synced lyrics from 4 providers. Controls cover play, pause, seek, next, previous, shuffle, repeat, like, volume, and mute.</p>
+          <h4>Friends, Blend, and Now Playing</h4>
+          <p>The optional sp_dc cookie unlocks Friend Activity (60 s polling, hide/show), Blend create/join/leave, and account plan details. The Now Playing side panel shows About the artist, Credits, Next in queue, On tour, Merch, and related videos. Private session is documented as unavailable; Jam is not implemented.</p>
         </article>
         <article class="feature">
-          <h4>Local files</h4>
-          <p>Pick a folder and scan it recursively for tagged audio files. Local playback runs through symphonia and rodio/cpal with play/pause, seek, volume, and progress, and switches cleanly to and from the Spotify player.</p>
+          <h4>Playback, queue, autoplay, and lyrics</h4>
+          <p>librespot streaming, Spotify Connect devices and transfer, player bar, queue drawer with remove, reorder, undo, and clear while the integrated engine runs, autoplay toggle, and fullscreen synced lyrics from 4 providers. Set <code>SPLINE_SPOTIFY_STREAMING=0</code> for remote control only.</p>
         </article>
         <article class="feature">
-          <h4>Audio controls</h4>
-          <p>Real 6-band equalizer at 60, 150, 400, 1000, 2400, and 15000 Hz with ±12 dB per band, normalize volume, gapless playback, 0.5x to 3.5x speed, audio cache folder, and pause on device change. Settings persist.</p>
+          <h4>Fade, audio controls, cache, and local files</h4>
+          <p>6-band equalizer, normalize, gapless, speed 0.5x-3.5x, Fade in/out 0-12 s, encrypted cache info, Clear cache, prefetch for Liked Songs, offline state, and local folder scan and playback. Fade is fade-through-silence, not overlapping crossfade. No offline streaming or downloads.</p>
         </article>
         <article class="feature">
-          <h4>Desktop integration</h4>
-          <p>OS media controls, media keys, tray menu, track-change notifications, global hotkeys, always-on-top miniplayer, Discord Rich Presence, single-instance forwarding, and live dark and light themes.</p>
+          <h4>Desktop integration and themes</h4>
+          <p>OS media controls, media keys, tray menu, notifications, global hotkeys, always-on-top miniplayer, Discord Rich Presence, single-instance forwarding, and live dark and light themes from <code>theme/color.ini</code>.</p>
         </article>
       </div>
 
@@ -267,7 +270,7 @@
                 <span class="frame__coord">1440 × 900</span>
               </div>
               <div class="frame__screen">
-                <img src="assets/shots/app-settings-playback-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Spline Settings Playback panel with a 6-band equalizer, normalize volume, gapless playback, playback speed slider, and audio cache folder row.">
+                <img src="assets/shots/app-settings-playback-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Spline Settings Playback panel with a 6-band equalizer, normalize volume, gapless playback, autoplay, and playback speed controls.">
               </div>
               <figcaption class="frame__cap"><span>6-band EQ and playback settings.</span><span>Real screenshot</span></figcaption>
             </div>
@@ -324,6 +327,110 @@
               <figcaption class="frame__cap"><span>Sign-in gate, mock signed-out state.</span><span>Real screenshot</span></figcaption>
             </div>
           </figure>
+
+          <figure class="frame frame--plate">
+            <div class="frame__inner">
+              <div class="frame__bar">
+                <span class="frame__state"><i class="pip" aria-hidden="true"></i>Fig. 13 — Browse</span>
+                <span class="frame__coord">1440 × 900</span>
+              </div>
+              <div class="frame__screen">
+                <img src="assets/shots/app-browse-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Browse page in Spline: Music and New Releases cards, Made for you shelf with playlist covers, and a New releases shelf on the dark theme.">
+              </div>
+              <figcaption class="frame__cap"><span>Browse categories, shelves, and new releases.</span><span>Real screenshot</span></figcaption>
+            </div>
+          </figure>
+
+          <figure class="frame frame--plate">
+            <div class="frame__inner">
+              <div class="frame__bar">
+                <span class="frame__state"><i class="pip" aria-hidden="true"></i>Fig. 14 — Now Playing</span>
+                <span class="frame__coord">1440 × 900</span>
+              </div>
+              <div class="frame__screen">
+                <img src="assets/shots/app-nowplaying-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Now Playing side panel in Spline with About the artist, monthly listeners, followers, world rank, top cities, credits, and Next in queue.">
+              </div>
+              <figcaption class="frame__cap"><span>Now Playing side panel.</span><span>Real screenshot</span></figcaption>
+            </div>
+          </figure>
+
+          <figure class="frame frame--plate">
+            <div class="frame__inner">
+              <div class="frame__bar">
+                <span class="frame__state"><i class="pip" aria-hidden="true"></i>Fig. 15 — Friend Activity</span>
+                <span class="frame__coord">1440 × 900</span>
+              </div>
+              <div class="frame__screen">
+                <img src="assets/shots/app-friends-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Friend Activity side panel in Spline listing three friends with current track, artist, album, playing or paused state, and relative time.">
+              </div>
+              <figcaption class="frame__cap"><span>Friend Activity (optional sp_dc cookie).</span><span>Real screenshot</span></figcaption>
+            </div>
+          </figure>
+
+          <figure class="frame frame--plate">
+            <div class="frame__inner">
+              <div class="frame__bar">
+                <span class="frame__state"><i class="pip" aria-hidden="true"></i>Fig. 16 — Fade in/out and autoplay</span>
+                <span class="frame__coord">1440 × 900</span>
+              </div>
+              <div class="frame__screen">
+                <img src="assets/shots/app-settings-crossfade-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Spline Settings Playback scrolled to Normalize volume, Gapless playback, Autoplay, Playback speed, Fade in/out 0 to 12 seconds, Audio cache folder, and Pause on device change.">
+              </div>
+              <figcaption class="frame__cap"><span>Autoplay and Fade in/out (fade through silence).</span><span>Real screenshot</span></figcaption>
+            </div>
+          </figure>
+
+          <figure class="frame frame--plate">
+            <div class="frame__inner">
+              <div class="frame__bar">
+                <span class="frame__state"><i class="pip" aria-hidden="true"></i>Fig. 17 — Credits</span>
+                <span class="frame__coord">1440 × 900</span>
+              </div>
+              <div class="frame__screen">
+                <img src="assets/shots/app-credits-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Credits dialog in Spline for the track Soft Signal with Artist, Composition and lyrics, Production and engineering, and Performers groups.">
+              </div>
+              <figcaption class="frame__cap"><span>Track credits dialog.</span><span>Real screenshot</span></figcaption>
+            </div>
+          </figure>
+
+          <figure class="frame frame--plate">
+            <div class="frame__inner">
+              <div class="frame__bar">
+                <span class="frame__state"><i class="pip" aria-hidden="true"></i>Fig. 18 — User profile</span>
+                <span class="frame__coord">1440 × 900</span>
+              </div>
+              <div class="frame__screen">
+                <img src="assets/shots/app-user-profile-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Public user profile page in Spline for Maya Chen with followers, Following button, Open in Spotify, Copy link, and a public playlist.">
+              </div>
+              <figcaption class="frame__cap"><span>Public user profile and follow state.</span><span>Real screenshot</span></figcaption>
+            </div>
+          </figure>
+
+          <figure class="frame frame--plate">
+            <div class="frame__inner">
+              <div class="frame__bar">
+                <span class="frame__state"><i class="pip" aria-hidden="true"></i>Fig. 19 — Blend</span>
+                <span class="frame__coord">1440 × 900</span>
+              </div>
+              <div class="frame__screen">
+                <img src="assets/shots/app-blend-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Blend dialog in Spline with Create a Blend and Join a Blend sections, an invite link field, and a note that it needs a signed-in web session sp_dc cookie.">
+              </div>
+              <figcaption class="frame__cap"><span>Blend create and join (optional sp_dc cookie).</span><span>Real screenshot</span></figcaption>
+            </div>
+          </figure>
+
+          <figure class="frame frame--plate">
+            <div class="frame__inner">
+              <div class="frame__bar">
+                <span class="frame__state"><i class="pip" aria-hidden="true"></i>Fig. 20 — Storage and offline</span>
+                <span class="frame__coord">1440 × 900</span>
+              </div>
+              <div class="frame__screen">
+                <img src="assets/shots/app-settings-storage-dark.png" width="1440" height="900" loading="lazy" decoding="async" alt="Spline Settings Playback storage and offline card with encrypted audio cache usage, Keep Liked Songs cached, Clear cache, Choose folder, and an offline downloads note.">
+              </div>
+              <figcaption class="frame__cap"><span>Encrypted cache and offline state (no offline streaming).</span><span>Real screenshot</span></figcaption>
+            </div>
+          </figure>
         </div>
       </div>
 
@@ -343,33 +450,33 @@
       <div class="download__slab">
         <div class="download__lead">
           <h2 id="download-title">Download Spline for your desktop.</h2>
-          <p>Spline is one standalone native Rust app per platform. GitHub Actions builds each release from the Spline repository: macOS universal, Windows x64, and Linux x64. Android is an optional, unverified workflow job. The download needs no account, email, or sign-up.</p>
+          <p>Spline is one standalone native Rust app per platform. The v0.2.0 builds are served directly from spline.ennio.vip: macOS universal, Windows x64, and Linux x64. Android is an optional, unverified workflow job. No account, email, or sign-up is needed to download.</p>
           <div class="download__actions">
-            <a class="btn btn--ink btn--lg" href="https://github.com/EnnioMrk/spline/releases/latest">
+            <a class="btn btn--ink btn--lg" href="download/spline-macos-universal.tar.gz" download data-download-main="download" aria-label="Download Spline for macOS">
               <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
-              <span>Download for macOS</span>
-            </a>
-            <a class="btn btn--paper btn--lg" href="https://github.com/EnnioMrk/spline/releases/latest">
-              <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
-              <span>Download for Windows</span>
-            </a>
-            <a class="btn btn--paper btn--lg" href="https://github.com/EnnioMrk/spline/releases/latest">
-              <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
-              <span>Download for Linux</span>
+              <span class="js-dl-label">Download for macOS</span>
             </a>
           </div>
-          <p class="download__note">Latest release · macOS · Windows · Linux · Android (optional, unverified)</p>
-          <p class="download__sub"><a class="link-ink" href="https://github.com/EnnioMrk/spline/releases/latest">Release notes and files on GitHub</a></p>
+          <p class="dl-alt dl-alt--light" aria-label="Direct downloads for all platforms">
+            <span class="dl-alt__label">Direct files:</span>
+            <a href="download/spline-macos-universal.tar.gz" download>macOS universal</a>
+            <a href="download/spline-windows-x64.zip" download>Windows x64</a>
+            <a href="download/spline-linux-x64.tar.gz" download>Linux x64</a>
+          </p>
+          <p class="download__note">Direct download · macOS universal · Windows x64 · Linux x64 · v0.2.0</p>
+          <p class="download__sub"><a class="link-ink" href="https://github.com/EnnioMrk/spline/releases/latest">Release notes on GitHub</a></p>
         </div>
 
         <div class="titleblock">
-          <div class="titleblock__head"><span>Spline / Client</span><span>Version 0.1.2</span></div>
+          <div class="titleblock__head"><span>Spline / Client</span><span>Version 0.2.0</span></div>
           <dl>
-            <div><dt>macOS</dt><dd><span class="file">spline-universal-apple-darwin.tar.gz</span><br><span class="meta">Universal build for Apple silicon and Intel · contains spline</span></dd></div>
-            <div><dt>Windows</dt><dd><span class="file">spline-x86_64-pc-windows-msvc.zip</span><br><span class="meta">x64 build · contains spline.exe</span></dd></div>
-            <div><dt>Linux</dt><dd><span class="file">spline-x86_64-unknown-linux-gnu.tar.gz</span><br><span class="meta">x64 build · contains spline</span></dd></div>
+            <div><dt>macOS</dt><dd><a class="file" href="download/spline-macos-universal.tar.gz" download>download/spline-macos-universal.tar.gz</a><br><span class="meta">Universal build (Apple silicon + Intel) · <span data-file-size="download/spline-macos-universal.tar.gz">size checked on load</span></span></dd></div>
+            <div><dt>Windows</dt><dd><a class="file" href="download/spline-windows-x64.zip" download>download/spline-windows-x64.zip</a><br><span class="meta">x64 build with <code>spline.exe</code> · <span data-file-size="download/spline-windows-x64.zip">size checked on load</span></span></dd></div>
+            <div><dt>Linux</dt><dd><a class="file" href="download/spline-linux-x64.tar.gz" download>download/spline-linux-x64.tar.gz</a><br><span class="meta">x64 build with <code>spline</code> · <span data-file-size="download/spline-linux-x64.tar.gz">size checked on load</span></span></dd></div>
+            <div><dt>SHA-256</dt><dd><a class="file" href="download/SHA256SUMS" download>download/SHA256SUMS</a><br><span class="meta">Checksums for the three v0.2.0 builds</span></dd></div>
             <div><dt>Android</dt><dd><span class="file">Optional workflow job</span><br><span class="meta">Gated by the ENABLE_ANDROID variable · unverified</span></dd></div>
-            <div><dt>Install notes</dt><dd><a href="INSTALL.md">INSTALL.md</a> · requirements, OAuth setup, troubleshooting, tested scope</dd></div>
+            <div><dt>Release notes</dt><dd><a href="https://github.com/EnnioMrk/spline/releases/latest">EnnioMrk/spline releases</a><br><span class="meta">Changes and source notes (secondary)</span></dd></div>
+            <div><dt>Install notes</dt><dd><a href="INSTALL.md">INSTALL.md</a> · requirements, OAuth setup, sp_dc steps, troubleshooting, tested scope</dd></div>
             <div><dt>Source</dt><dd><a href="https://github.com/EnnioMrk/spline">EnnioMrk/spline</a> · native Rust · spotify-player reference</dd></div>
             <div><dt>Spicetify</dt><dd>Legacy theme + extension, 0.1.0, below</dd></div>
           </dl>
@@ -386,14 +493,14 @@
         <h2 id="install-title">Connect Spotify and play.</h2>
         <p class="sec-ref" aria-hidden="true">Spline / Start</p>
       </div>
-      <p class="lede lede--narrow">Spline opens on a sign-in gate. Connect your Spotify account in the browser, then the app loads your profile, Home, library, and playlists. In-app streaming uses librespot and needs Spotify Premium. With <code>SPLINE_SPOTIFY_STREAMING=0</code>, playback controls target another active Spotify Connect device.</p>
+      <p class="lede lede--narrow">Spline opens on a sign-in gate. Connect your Spotify account in the browser, then the app loads your profile, Home, Browse, library, and playlists. In-app streaming uses librespot and needs Spotify Premium. With <code>SPLINE_SPOTIFY_STREAMING=0</code>, playback controls target another active Spotify Connect device. Optional user-scoped features use a pasted sp_dc web cookie in Settings &gt; Account &gt; Advanced account.</p>
 
       <ol class="flow">
         <li class="flow__step">
           <span class="step__num" aria-hidden="true">1</span>
           <div class="flow__body">
             <h3>Download and launch Spline.</h3>
-            <p>Pick the file for macOS, Windows, or Linux from the <a class="text-link" href="https://github.com/EnnioMrk/spline/releases/latest">latest release</a>. On macOS and Linux, extract the archive and run <code>spline</code>. On Windows, extract the zip and run <code>spline.exe</code>. The builds are unsigned, so macOS Gatekeeper and Windows SmartScreen can ask you to confirm the first launch. Linux needs ALSA, D-Bus, GTK 3, librsvg, X11/Wayland, and XCB libraries; the <a class="text-link" href="INSTALL.md">install notes</a> list the package commands.</p>
+            <p>Use the platform button above (the page selects your OS and downloads directly from spline.ennio.vip), or pick a file from the direct links. On macOS and Linux, extract the archive and run <code>spline</code>. On Windows, extract the zip and run <code>spline.exe</code>. The builds are unsigned, so macOS Gatekeeper and Windows SmartScreen can ask you to confirm the first launch. Linux needs ALSA, D-Bus, GTK 3, librsvg, X11/Wayland, and XCB libraries; the <a class="text-link" href="INSTALL.md">install notes</a> list the package commands and checksums.</p>
           </div>
         </li>
         <li class="flow__step">
@@ -407,7 +514,7 @@
           <span class="step__num" aria-hidden="true">3</span>
           <div class="flow__body">
             <h3>Browse, manage, and play.</h3>
-            <p>Use Home, Search, Library, playlists, albums, artists, shows, and audiobooks. Play in the app or transfer to a Connect device. Open the queue, the fullscreen lyrics player, and Settings &gt; Playback for the 6-band EQ, normalize, gapless, and speed. Local Files scans a folder and plays audio from disk. For a no-account tour, run <code>spline --demo</code> or set <code>SPLINE_BACKEND=mock</code>.</p>
+            <p>Use Home, Browse, Search, Library, playlists, albums, artists, shows, audiobooks, radio, credits, and the Now Playing panel. Open the queue to remove, reorder, undo, or clear while the integrated engine runs; set autoplay and Fade in/out in Settings &gt; Playback. Storage and offline shows encrypted cache tools; local files are the only offline-playable content. For user features, paste an optional sp_dc cookie in Settings &gt; Account &gt; Advanced account. For a no-account tour, run <code>spline --demo</code> or set <code>SPLINE_BACKEND=mock</code>.</p>
           </div>
         </li>
       </ol>
@@ -415,14 +522,14 @@
       <div class="install__notes">
         <div class="note">
           <h3>Build notes</h3>
-          <p>macOS, Windows, and Linux downloads are built by GitHub Actions from the <a class="text-link" href="https://github.com/EnnioMrk/spline">Spline repository</a>. Each release also runs a headless Linux startup smoke test with the mock backend. The Android job is optional and unverified; it is gated by the <code>ENABLE_ANDROID</code> repository variable.</p>
-          <p>Full requirements, Spotify Developer app steps, troubleshooting, uninstall paths, and what was tested are in <a class="text-link" href="INSTALL.md">INSTALL.md</a>. Report a problem at <a class="text-link" href="https://github.com/EnnioMrk/spline/issues">EnnioMrk/spline issues</a>.</p>
+          <p>macOS, Windows, and Linux builds are made by GitHub Actions from the <a class="text-link" href="https://github.com/EnnioMrk/spline">Spline repository</a> and served as direct files on this site. Each release also runs a headless Linux startup smoke test with the mock backend. The Android job is optional and unverified; it is gated by the <code>ENABLE_ANDROID</code> repository variable.</p>
+          <p>Full requirements, Spotify Developer app steps, optional sp_dc steps, checksums, troubleshooting, uninstall paths, and tested scope are in <a class="text-link" href="INSTALL.md">INSTALL.md</a>. Report a problem at <a class="text-link" href="https://github.com/EnnioMrk/spline/issues">EnnioMrk/spline issues</a>.</p>
         </div>
         <div class="note note--verify">
           <svg class="reg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.2" fill="none" stroke="currentColor" stroke-width="1"/><path d="M8 1v14M1 8h14" stroke="currentColor" stroke-width="1"/></svg>
           <h3>What you need and limits</h3>
-          <p>A Spotify account and Premium for in-app streaming or playback control. macOS, Windows, or Linux; Linux needs ALSA, D-Bus, GTK 3, librsvg, xkbcommon, Wayland/X11, and XCB libraries.</p>
-          <p>Spline has no crossfade and no offline downloads. Features that need Spotify API endpoints that are not public are absent. Live login and audio playback need your own Spotify credentials and an audio device; see <a class="text-link" href="INSTALL.md">INSTALL.md</a> for the tested scope. Spline is a separate app from the Spotify desktop client and is not affiliated with Spotify AB.</p>
+          <p>Spotify Premium is needed for in-app streaming and playback control. Browse, radio, related artists, credits, user search/profiles, and the Now Playing panel use Spotify's internal web-player endpoints with an anonymous token; they are unofficial, can change, and show Retry errors when unavailable. The optional sp_dc cookie unlocks Friend Activity, follow, Blend, and account plan details; treat it like a password and never share it. Blend changes your Spotify account. Private session is unavailable and Jam is not implemented.</p>
+          <p>Fade in/out is a fade-through-silence envelope (0-12 s), not overlapping crossfade. Offline streaming and downloads are not available: the encrypted cache speeds replay and prefetched Liked Songs still need network keys; local files are the only offline-playable content. Queue edits need the integrated engine. Live login, queue and cache mutations, and audio were not tested in this sandbox; see <a class="text-link" href="INSTALL.md">INSTALL.md</a> for the tested scope. Spline is a separate app from the Spotify desktop client and is not affiliated with Spotify AB.</p>
         </div>
       </div>
     </div>
@@ -480,8 +587,8 @@
         <p>A standalone native Rust Spotify desktop client for macOS, Windows, and Linux, drawn in Spline's cobalt drafting palette with egui on wgpu. spotify-player is the reference. Also available as a legacy Spicetify theme for the official Spotify window.</p>
       </div>
       <div class="footer__cta">
-        <a class="btn btn--primary" href="#download">
-          <svg class="ico" aria-hidden="true"><use href="#i-arrow-down"/></svg>
+        <a class="btn btn--primary" href="download/spline-macos-universal.tar.gz" download data-download-main="footer" aria-label="Download Spline for macOS">
+          <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
           <span>Download Spline</span>
         </a>
         <a class="btn btn--light" href="#spicetify">
@@ -491,7 +598,7 @@
       </div>
     </div>
     <div class="footer__bottom">
-      <p>spline.ennio.vip · Static files only. No trackers, cookies, or external requests. <a href="INSTALL.md">Install notes</a> · <a href="https://github.com/EnnioMrk/spline">Source</a></p>
+      <p>spline.ennio.vip · Static files only. No trackers, cookies, or external requests. <a href="INSTALL.md">Install notes</a> · <a href="https://github.com/EnnioMrk/spline/releases/latest">Release notes</a> · <a href="https://github.com/EnnioMrk/spline">Source</a></p>
       <p>Spline is an independent project. Spotify is a trademark of Spotify AB. Spline is not affiliated with Spotify AB.</p>
       <a class="footer__top-link" href="#top">Back to top <svg class="ico" aria-hidden="true"><use href="#i-arrow-up"/></svg></a>
     </div>

@@ -1,0 +1,1294 @@
+//! Offline tests for the internal web-player API layer: fixture parsing,
+//! TOTP/token flow against a local HTTP server, cookie handling, caches, and
+//! mock fixtures. No external network is used.
+
+mod support;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use spline_core::backend::real::RealBackend;
+use spline_core::backend::Backend;
+use spline_core::models::*;
+use spline_core::spotify::auth::TOKEN_STORE_KEY;
+use spline_core::spotify::error::SpotifyError;
+use spline_core::spotify::internal::{
+    derive_totp_key, extract_main_bundle_url, parse_bundle_secrets, totp_code, InternalClient,
+    InternalEndpoints, WebToken, WEB_COOKIE_KEY,
+};
+use spline_core::spotify::internal_api::*;
+use spline_core::spotify::internal_pq::{
+    lookup_operation, persisted_query_body, PERSISTED_QUERIES,
+};
+use spline_core::storage::{MemorySecretStore, SecretStore};
+
+use support::{test_config, valid_token, Request, Response, TestServer};
+
+fn fixture(name: &str) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("internal")
+        .join(name);
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("read fixture {}: {err}", path.display()));
+    serde_json::from_str(&raw).unwrap_or_else(|err| panic!("parse fixture {name}: {err}"))
+}
+
+fn temp_cache_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "spline-internal-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+// ---------------------------------------------------------------------------
+// Fixture parsing tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn browse_all_fixture_maps_categories_and_sections() {
+    let value = fixture("browse_all.json");
+    let all = map_browse_all(&value);
+    assert!(
+        all.categories.len() >= 40,
+        "categories: {}",
+        all.categories.len()
+    );
+    let music = all
+        .categories
+        .iter()
+        .find(|c| c.title == "Music")
+        .expect("Music category");
+    assert_eq!(music.uri, "spotify:page:0JQ5DAqbMKFSi39LMRT0Cy");
+    assert!(music.cover.contains("scdn.co"));
+    assert_eq!(music.background_color.as_deref(), Some("#e8115b"));
+    let new_releases = all
+        .categories
+        .iter()
+        .find(|c| c.title == "New Releases")
+        .expect("New Releases category");
+    assert_eq!(new_releases.id, "0JQ5DAqbMKFz6FAsUtgAab");
+    assert_ne!(all.sections.len(), 0);
+    let grid = all
+        .sections
+        .iter()
+        .find(|s| s.kind == "BrowseGridSectionData")
+        .expect("grid section");
+    assert_eq!(grid.title, "Browse all");
+    assert!(grid.items.len() >= 40);
+}
+
+#[test]
+fn browse_page_fixture_maps_header_and_shelves() {
+    let value = fixture("browse_page_music.json");
+    let page = map_browse_page(&value, "spotify:page:0JQ5DAqbMKFSi39LMRT0Cy");
+    assert_eq!(page.title, "Music");
+    assert_eq!(page.color.as_deref(), Some("#DC148C"));
+    assert!(
+        page.sections.len() >= 6,
+        "sections: {}",
+        page.sections.len()
+    );
+    let discover = &page.sections[0];
+    assert_eq!(discover.title, "Discover new music");
+    assert_ne!(discover.items.len(), 0);
+    let playlist_card = &discover.items[0];
+    assert_eq!(playlist_card.kind, "playlist");
+    assert_eq!(playlist_card.title, "New Music Friday France");
+    assert!(playlist_card.cover.contains("scdn.co"));
+    let playlist = playlist_card.playlist.as_ref().expect("playlist model");
+    assert_eq!(playlist.id, "37i9dQZF1DX742okrrpwah");
+    assert_eq!(playlist.owner.name, "Spotify");
+
+    let release_shelf = page
+        .sections
+        .iter()
+        .find(|s| s.title == "Hand-picked new releases")
+        .expect("album shelf");
+    let album_card = release_shelf
+        .items
+        .iter()
+        .find(|c| c.kind == "album")
+        .expect("album card");
+    assert_eq!(album_card.title, "Grand Theft Auto VI: Original Score");
+    assert!(album_card
+        .album
+        .as_ref()
+        .is_some_and(|a| !a.artists.is_empty()));
+}
+
+#[test]
+fn browse_section_fixture_maps_items_with_hint_uri() {
+    let value = fixture("browse_section_discover.json");
+    let section = map_browse_section(&value, "spotify:section:0JQ5IMCbQBLzwPB4c0tWSP");
+    assert_eq!(section.title, "Discover new music");
+    assert_eq!(
+        section.uri.as_deref(),
+        Some("spotify:section:0JQ5IMCbQBLzwPB4c0tWSP")
+    );
+    assert_eq!(section.items.len(), 2);
+    assert!(section.items.iter().all(|c| c.kind == "playlist"));
+    assert!(section.total.is_some());
+}
+
+#[test]
+fn related_artists_fixture_maps_artist_models() {
+    let value = fixture("artist_related.json");
+    let artists = map_related_artists(&value);
+    assert!(artists.len() >= 5);
+    let shins = artists
+        .iter()
+        .find(|a| a.name == "The Shins")
+        .expect("The Shins");
+    assert_eq!(shins.id, "4LG4Bs1Gadht7TCrMytQUO");
+    assert_eq!(shins.uri, "spotify:artist:4LG4Bs1Gadht7TCrMytQUO");
+    assert!(shins.avatar.contains("scdn.co"));
+}
+
+#[test]
+fn track_credits_fixture_groups_roles_and_sources() {
+    let value = fixture("track_credits.json");
+    let credits = map_track_credits(&value, "spotify:track:4cOdK2wGLETKBW3PvgPWqT");
+    assert_eq!(credits.contributors.len(), 17);
+    let groups: Vec<&str> = credits.groups.iter().map(|g| g.name.as_str()).collect();
+    assert!(groups.contains(&"Artist"));
+    assert!(groups.contains(&"Composition & Lyrics"));
+    assert!(groups.contains(&"Production & Engineering"));
+    assert!(groups.contains(&"Performers"));
+    let artist_group = credits.groups.iter().find(|g| g.name == "Artist").unwrap();
+    assert_eq!(artist_group.contributors[0].name, "Rick Astley");
+    assert_eq!(
+        artist_group.contributors[0].uri.as_deref(),
+        Some("spotify:artist:0gxyHStUsqpMadRV0Di1Qt")
+    );
+    assert!(credits.sources.iter().any(|s| s.contains("BMG")));
+    let total: usize = credits.groups.iter().map(|g| g.contributors.len()).sum();
+    assert_eq!(total, credits.contributors.len());
+    assert!(!credits.contributors[0].has_ai_attribution);
+}
+
+#[test]
+fn search_users_fixture_maps_user_refs() {
+    let value = fixture("search_users.json");
+    let users = map_search_users(&value);
+    assert!(users.len() >= 2);
+    let spotify = &users[0];
+    assert_eq!(spotify.id, "spotify");
+    assert_eq!(spotify.uri, "spotify:user:spotify");
+    assert_eq!(spotify.name, "Spotify");
+    assert!(spotify.avatar.contains("scdn.co"));
+    let item = search_user_item(spotify);
+    assert_eq!(item.kind, "user");
+    assert_eq!(item.subtitle, "@spotify");
+    assert!(item.round);
+}
+
+#[test]
+fn profile_fixture_maps_counts_and_public_playlists() {
+    let value = fixture("profile_spotify.json");
+    let profile = map_user_profile(&value);
+    assert_eq!(profile.id, "spotify");
+    assert_eq!(profile.uri, "spotify:user:spotify");
+    assert_eq!(profile.username, "spotify");
+    assert_eq!(profile.name, "Spotify");
+    assert_eq!(profile.followers, Some(12_147_065));
+    assert_eq!(profile.following, Some(327));
+    assert!(profile.avatar.contains("scdn.co"));
+    assert_ne!(profile.public_playlists.len(), 0);
+    let first = &profile.public_playlists[0];
+    assert_eq!(first.uri, "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M");
+    assert_eq!(first.name, "Today’s Top Hits");
+    assert_eq!(first.owner.name, "Spotify");
+    assert!(profile.total_public_playlists.is_some());
+}
+
+#[test]
+fn npv_fixtures_map_artist_bio_stats_concerts_credits_and_preview() {
+    let npv = fixture("npv_artist.json");
+    let about = fixture("artist_about.json");
+    let supplemental = fixture("npv_supplemental.json");
+    let preview = fixture("track_preview.json");
+    let canvas = fixture("canvas.json");
+    let panel = map_npv_panel(
+        "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+        Some(&npv),
+        Some(&about),
+        Some(&supplemental),
+        Some(&canvas),
+        Some(&preview),
+        None,
+    );
+    let artist = panel.artist.as_ref().expect("artist panel");
+    assert_eq!(artist.artist.name, "Band of Horses");
+    assert_eq!(artist.monthly_listeners, Some(3_340_402));
+    assert_eq!(artist.followers, Some(1_107_802));
+    assert_eq!(artist.world_rank, None, "worldRank 0 means unranked");
+    assert_eq!(artist.top_cities.len(), 5);
+    assert_eq!(artist.top_cities[0].city, "London");
+    assert!(artist
+        .bio
+        .as_deref()
+        .is_some_and(|b| b.contains("Band of Horses")));
+    assert!(artist.external_links.iter().any(|l| l.name == "INSTAGRAM"));
+    assert_eq!(artist.verified, Some(true));
+    assert!(artist.header_image.is_some());
+    assert!(panel.concerts.iter().any(|c| c.city == "Columbia"));
+    assert!(panel
+        .concerts
+        .iter()
+        .any(|c| c.title.contains("Zermatt Unplugged")));
+    assert!(panel
+        .credits
+        .contributors
+        .iter()
+        .any(|c| c.name == "Rick Astley"));
+    assert_eq!(
+        panel.preview_url.as_deref(),
+        Some("https://p.scdn.co/mp3-preview/40a780b231e5ed130483bec7917b6c9a4f8a4708")
+    );
+    assert_eq!(panel.canvas_url, None);
+    assert_eq!(panel.merch.len(), 0);
+}
+
+#[test]
+fn npv_map_parses_documented_merch_and_related_video_shapes() {
+    let npv = json!({
+        "data": {
+            "artistUnion": {
+                "id": "a1",
+                "uri": "spotify:artist:a1",
+                "profile": {"name": "Test Artist", "externalLinks": {"items": [{"name": "SITE", "url": "https://example.com"}]}},
+                "stats": {"followers": 10, "monthlyListeners": 20, "worldRank": 5, "topCities": {"items": []}},
+                "goods": {"concerts": {"items": []}}
+            },
+            "trackUnion": {
+                "canvas": {"url": "https://i.scdn.co/canvas.mp4"},
+                "creditsTrait": {"contributors": {"items": []}, "sources": {"items": []}},
+                "merch": {"items": [{
+                    "uri": "https://shop.example.com/item",
+                    "nameV2": "Tour Tee",
+                    "price": "€28.00",
+                    "url": "https://shop.example.com/item",
+                    "image": {"sources": [{"height": 300, "url": "https://i.scdn.co/tee.jpg"}]}
+                }], "totalCount": 1},
+                "relatedVideos": {"items": [{
+                    "uri": "spotify:video:v1",
+                    "trackOfVideo": {"data": {
+                        "uri": "spotify:track:t1",
+                        "name": "Official Video",
+                        "artists": {"items": [{"profile": {"name": "Test Artist"}}]},
+                        "albumOfTrack": {"coverArt": {"sources": [{"height": 300, "url": "https://i.scdn.co/v.jpg"}]}}
+                    }}
+                }], "totalCount": 1}
+            }
+        }
+    });
+    let panel = map_npv_panel("spotify:track:t1", Some(&npv), None, None, None, None, None);
+    assert_eq!(panel.merch.len(), 1);
+    assert_eq!(panel.merch[0].name, "Tour Tee");
+    assert_eq!(panel.merch[0].price.as_deref(), Some("€28.00"));
+    assert_eq!(
+        panel.merch[0].image.as_deref(),
+        Some("https://i.scdn.co/tee.jpg")
+    );
+    assert_eq!(panel.related_videos.len(), 1);
+    assert_eq!(panel.related_videos[0].title, "Official Video");
+    assert_eq!(
+        panel.related_videos[0].artist.as_deref(),
+        Some("Test Artist")
+    );
+    assert_eq!(
+        panel.canvas_url.as_deref(),
+        Some("https://i.scdn.co/canvas.mp4")
+    );
+    assert_eq!(panel.artist.as_ref().unwrap().world_rank, Some(5));
+}
+
+#[test]
+fn search_desktop_fixture_maps_tracks() {
+    let value = fixture("search_desktop.json");
+    let tracks = map_search_desktop_tracks(&value);
+    assert_eq!(tracks.len(), 4);
+    let creep = &tracks[0];
+    assert_eq!(creep.id, "70LcF31zb1H0PyJoS1Sx1r");
+    assert_eq!(creep.name, "Creep");
+    assert_eq!(creep.artists[0].name, "Radiohead");
+    assert_eq!(creep.album.name, "Pablo Honey");
+    assert_eq!(creep.duration_ms, 238_640);
+    assert!(creep.cover.contains("scdn.co"));
+}
+
+#[test]
+fn radio_and_recommendations_fixtures_map_to_models() {
+    let radio = fixture("radio_track.json");
+    assert_eq!(
+        map_radio_seed(&radio).as_deref(),
+        Some("spotify:playlist:37i9dQZF1E8NRjNUGTUFgD")
+    );
+    let recs = fixture("extendp.json");
+    let tracks = map_playlist_recommendations(&recs);
+    assert_eq!(tracks.len(), 5);
+    let first = &tracks[0];
+    assert_eq!(first.name, "oh yeah?");
+    assert_eq!(first.artists[0].name, "Steve Lacy");
+    assert_eq!(
+        first.artists[0].uri,
+        "spotify:artist:57vWImR43h4CaDao012Ofp"
+    );
+    assert_eq!(first.album.name, "Oh yeah?");
+    assert_eq!(first.duration_ms, 170_584);
+    assert!(first.explicit);
+    assert_eq!(first.popularity, Some(88));
+    assert!(first.cover.contains("scdn.co"));
+    assert_eq!(first.uri, "spotify:track:22NHkFYbgxB2Zirj29Gbp8");
+}
+
+#[test]
+fn friend_feed_and_buddy_list_fixtures_map_and_normalize() {
+    let feed = fixture("friend_feed.json");
+    let rows = map_friend_feed(&feed);
+    assert_eq!(rows.len(), 2, "one row per user, newest kept");
+    assert_eq!(rows[0].username, "maya");
+    assert_eq!(rows[0].track_uri, "spotify:track:70LcF31zb1H0PyJoS1Sx1r");
+    assert!(rows[0].is_playing);
+    assert!(rows[0].timestamp_ms > 1_700_000_000_000);
+    let jonas = rows.iter().find(|r| r.username == "jonas").unwrap();
+    assert_eq!(
+        jonas.context_uri.as_deref(),
+        Some("spotify:artist:4Z8W4fKeB5YxbusRsdQVPb")
+    );
+
+    let buddy = fixture("buddy_list.json");
+    let friends = map_buddy_list(&buddy);
+    assert_eq!(friends.len(), 1);
+    assert_eq!(friends[0].username, "priya");
+    assert_eq!(friends[0].user_name, "Priya Nair");
+    assert_eq!(friends[0].track_name, "Creep");
+    assert_eq!(friends[0].artist_name, "Radiohead");
+    assert_eq!(friends[0].context_name.as_deref(), Some("Today's Top Hits"));
+}
+
+#[test]
+fn hidden_state_and_blend_fixtures_map() {
+    let value = fixture("hidden_states.json");
+    let visible = map_friend_hidden_state(&value["h"]);
+    assert_eq!(visible.state, "VISIBLE_CAN_HIDE");
+    assert!(!visible.hidden && visible.can_hide && !visible.can_unhide);
+    let hidden = map_friend_hidden_state(&value["h2"]);
+    assert!(hidden.hidden && !hidden.can_hide && hidden.can_unhide);
+    let not_eligible = map_friend_hidden_state(&value["n"]);
+    assert_eq!(not_eligible.state, "NOT_ELIGIBLE");
+    assert!(!not_eligible.hidden && !not_eligible.can_hide && !not_eligible.can_unhide);
+
+    let created = map_blend_create(&fixture("blend_create.json")).expect("blend create");
+    assert_eq!(created.invite_id.as_deref(), Some("AbCdEf123456"));
+    assert_eq!(
+        created.invite_url.as_deref(),
+        Some("https://open.spotify.com/blend/taste-match/AbCdEf123456")
+    );
+    assert!(!created.joined);
+
+    let joined = map_blend_join(
+        &fixture("blend_join.json"),
+        "https://open.spotify.com/blend/invitation/AbCdEf123456",
+    );
+    assert!(joined.joined);
+    assert_eq!(
+        joined.playlist_uri.as_deref(),
+        Some("spotify:playlist:blend123")
+    );
+    assert_eq!(joined.members.len(), 2);
+    assert_eq!(joined.members[1].name, "Maya Chen");
+
+    let view = map_blend_view(&fixture("blend_view.json"));
+    assert_eq!(view.page_type.as_deref(), Some("READY_TO_JOIN_EMPTY_BLEND"));
+    assert_eq!(view.title.as_deref(), Some("Join this Blend"));
+    assert!(!view.joined);
+    assert_eq!(view.members.len(), 1);
+}
+
+#[test]
+fn account_info_maps_profile_and_plan_attributes() {
+    let profile = fixture("profile_attributes_ok.json");
+    let account = fixture("account_attributes_ok.json");
+    let public = fixture("profile_spotify.json");
+    let info = map_account_info(Some(&profile), Some(&account), Some(&public));
+    assert_eq!(info.username, "alex");
+    assert_eq!(info.name, "Alex Rivera");
+    assert_eq!(info.uri, "spotify:user:alex");
+    assert_eq!(info.product.as_deref(), Some("PREMIUM"));
+    assert_eq!(info.plan_name.as_deref(), Some("Premium · Individual"));
+    assert_eq!(
+        info.plan_description.as_deref(),
+        Some("Ad-free music listening")
+    );
+    assert_eq!(info.is_premium, Some(true));
+    assert_eq!(info.country.as_deref(), Some("US"));
+    assert_eq!(info.followers, Some(12_147_065));
+    assert!(info.avatar.contains("scdn.co"));
+
+    // Missing account attributes must not invent a plan.
+    let unknown = map_account_info(Some(&profile), None, None);
+    assert!(unknown.plan_name.is_none());
+    assert!(unknown.product.is_none());
+    assert!(unknown.is_premium.is_none());
+}
+
+#[test]
+fn operation_table_and_persisted_query_shape_are_complete() {
+    assert!(PERSISTED_QUERIES.len() >= 25);
+    let op = lookup_operation("browseAll").unwrap();
+    assert_eq!(op.hash.len(), 64);
+    let body = persisted_query_body(op.name, op.hash, &json!({"page": 1}));
+    assert_eq!(body["operationName"], "browseAll");
+    assert_eq!(body["extensions"]["persistedQuery"]["version"], 1);
+    let fallback = lookup_operation("queryArtistConcerts").unwrap();
+    assert_eq!(fallback.name, "ArtistConcerts");
+}
+
+#[test]
+fn totp_helpers_match_captured_fragment() {
+    let bundle =
+        r#"x={secret:"{iOFn;4}<1PFYKPV?5{%u14]M>/V0hDH",version:59};y={secret:"other",version:61}"#;
+    let secrets = parse_bundle_secrets(bundle);
+    let best = secrets.into_iter().max_by_key(|s| s.version).unwrap();
+    assert_eq!(best.version, 61);
+    let key = derive_totp_key("{iOFn;4}<1PFYKPV?5{%u14]M>/V0hDH").unwrap();
+    assert_eq!(totp_code(&key, 1_798_119_954), "307047");
+    // Token Debug never prints the access token.
+    let token = WebToken {
+        access_token: "secret-access-token".into(),
+        client_id: "web-client".into(),
+        expires_at_ms: 123,
+        is_anonymous: true,
+    };
+    let debug = format!("{token:?}");
+    assert!(!debug.contains("secret-access-token"));
+    assert!(debug.contains("<redacted>"));
+    let html = r#"<script src="/cdn/build/web-player/web-player.abcd1234.js"></script>"#;
+    assert!(extract_main_bundle_url(html, "https://open.spotify.com")
+        .unwrap()
+        .ends_with("web-player.abcd1234.js"));
+}
+
+// ---------------------------------------------------------------------------
+// InternalClient against a local HTTP server
+// ---------------------------------------------------------------------------
+
+struct ServerState {
+    html: Arc<AtomicUsize>,
+    tokens: Arc<AtomicUsize>,
+    clienttokens: Arc<AtomicUsize>,
+    rate_limit: Arc<AtomicUsize>,
+}
+
+fn internal_test_server() -> (TestServer, ServerState) {
+    let state = ServerState {
+        html: Arc::new(AtomicUsize::new(0)),
+        tokens: Arc::new(AtomicUsize::new(0)),
+        clienttokens: Arc::new(AtomicUsize::new(0)),
+        rate_limit: Arc::new(AtomicUsize::new(0)),
+    };
+    let html = Arc::clone(&state.html);
+    let tokens = Arc::clone(&state.tokens);
+    let ct = Arc::clone(&state.clienttokens);
+    let rl = Arc::clone(&state.rate_limit);
+    let server = TestServer::start(move |req: &Request| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/") => {
+                html.fetch_add(1, Ordering::SeqCst);
+                Response::text(
+                    200,
+                    r#"<!doctype html><script src="/web-player.abc123.js"></script>"#,
+                )
+            }
+            ("GET", "/web-player.abc123.js") => {
+                Response::text(200, r#"var x={secret:"TESTSECRET",version:61};"#)
+            }
+            ("GET", "/api/server-time") => {
+                Response::json(200, json!({"serverTime": 1_798_119_954u64}))
+            }
+            ("GET", "/api/token") => {
+                tokens.fetch_add(1, Ordering::SeqCst);
+                let query = &req.query;
+                if query.get("totp").is_none_or(|t| t.len() != 6) {
+                    return Response::json(400, json!({"error": "missing or bad totp"}));
+                }
+                if query.get("totpVer").map(String::as_str) != Some("61") {
+                    return Response::json(400, json!({"error": "bad totp version"}));
+                }
+                let cookie = req.header("cookie").unwrap_or_default();
+                let expires = now_ms() + 3_600_000;
+                if query.get("reason").map(String::as_str) == Some("transport") {
+                    if cookie.contains("sp_dc=cookie123") {
+                        return Response::json(
+                            200,
+                            json!({
+                                "accessToken": "user-token-456",
+                                "clientId": "web-client",
+                                "accessTokenExpirationTimestampMs": expires,
+                                "isAnonymous": false
+                            }),
+                        );
+                    }
+                    return Response::json(403, json!({"error": "blocked"}));
+                }
+                Response::json(
+                    200,
+                    json!({
+                        "accessToken": "anon-token-123",
+                        "clientId": "web-client",
+                        "accessTokenExpirationTimestampMs": expires,
+                        "isAnonymous": true
+                    }),
+                )
+            }
+            ("GET", "/get_access_token") => Response::json(403, json!({"error": "blocked"})),
+            ("POST", "/v1/clienttoken") => {
+                ct.fetch_add(1, Ordering::SeqCst);
+                Response::json(
+                    200,
+                    json!({
+                        "granted_token": {
+                            "token": "client-token-789",
+                            "refreshAfterTimestampMs": now_ms() + 3_600_000
+                        }
+                    }),
+                )
+            }
+            ("POST", "/pathfinder/v2/query") => {
+                let body = req.json();
+                let op = body["operationName"].as_str().unwrap_or_default();
+                let vars = &body["variables"];
+                if vars["searchTerm"] == "broken" {
+                    return Response::json(
+                        200,
+                        json!({"errors": [{
+                            "message": "PersistedQueryNotFound",
+                            "extensions": {"code": "PERSISTED_QUERY_NOT_FOUND"}
+                        }]}),
+                    );
+                }
+                if vars["searchTerm"] == "ratelimit" {
+                    let call = rl.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        return Response::json(
+                            429,
+                            json!({"error": {"status": 429, "message": "slow down"}}),
+                        )
+                        .with_header("retry-after", "0");
+                    }
+                    return Response::json(200, fixture("search_users.json"));
+                }
+                if vars["searchTerm"] == "forbidden" {
+                    return Response::json(
+                        403,
+                        json!({"error": {"status": 403, "message": "Client/request not allowed"}}),
+                    );
+                }
+                match op {
+                    "browseAll" => Response::json(200, fixture("browse_all.json")),
+                    "browsePage" => Response::json(200, fixture("browse_page_music.json")),
+                    "browseSection" => Response::json(200, fixture("browse_section_discover.json")),
+                    "queryArtistRelated" => Response::json(200, fixture("artist_related.json")),
+                    "queryTrackCreditsGroupedModal" => {
+                        Response::json(200, fixture("track_credits.json"))
+                    }
+                    "searchUsers" => Response::json(200, fixture("search_users.json")),
+                    "searchDesktop" => Response::json(200, fixture("search_desktop.json")),
+                    "queryNpvArtist" => Response::json(200, fixture("npv_artist.json")),
+                    "npvV2TrackSupplementalSections" => {
+                        Response::json(200, fixture("npv_supplemental.json"))
+                    }
+                    "queryArtistAboutModal" => Response::json(200, fixture("artist_about.json")),
+                    "trackPreview" => Response::json(200, fixture("track_preview.json")),
+                    "canvas" => Response::json(200, fixture("canvas.json")),
+                    "profileAttributes" => {
+                        Response::json(200, fixture("profile_attributes_ok.json"))
+                    }
+                    "accountAttributes" => {
+                        Response::json(200, fixture("account_attributes_ok.json"))
+                    }
+                    _ => Response::json(200, json!({"data": {}})),
+                }
+            }
+            ("GET", path) if path.starts_with("/user-profile-view/v3/profile/") => {
+                if path.ends_with("/following") {
+                    return Response::json(200, fixture("following.json"));
+                }
+                if path.ends_with("/spotify") {
+                    return Response::json(200, fixture("profile_spotify.json"));
+                }
+                Response::json(
+                    200,
+                    json!({
+                        "uri": "spotify:user:alex",
+                        "name": "Alex Rivera",
+                        "image_url": "https://i.scdn.co/a.jpg",
+                        "followers_count": 128,
+                        "following_count": 84,
+                        "public_playlists": []
+                    }),
+                )
+            }
+            ("POST", "/listening-activity/v1/feed") => {
+                Response::json(200, fixture("friend_feed.json"))
+            }
+            ("POST", "/listening-activity/v1/hidden/state") => {
+                Response::json(200, json!({"state": "VISIBLE_CAN_HIDE"}))
+            }
+            ("PUT", "/listening-activity/v1/hide") => Response::empty(204),
+            ("POST", "/blend-invitation/v1/generate") => {
+                Response::json(200, fixture("blend_create.json"))
+            }
+            ("PUT", path) if path.starts_with("/blend-invitation/v2/join/") => {
+                Response::json(200, fixture("blend_join.json"))
+            }
+            ("PUT", "/blend-invitation/v1/leave") => Response::empty(204),
+            ("GET", path) if path.starts_with("/inspiredby-mix/v2/seed_to_playlist/") => {
+                Response::json(200, fixture("radio_track.json"))
+            }
+            ("POST", "/playlistextender/extendp/") => Response::json(200, fixture("extendp.json")),
+            ("GET", "/v1/playlists/37i9dQZF1E8NRjNUGTUFgD") => Response::json(
+                200,
+                json!({
+                    "id": "37i9dQZF1E8NRjNUGTUFgD",
+                    "uri": "spotify:playlist:37i9dQZF1E8NRjNUGTUFgD",
+                    "name": "Radio Mix",
+                    "description": "mock radio",
+                    "owner": {"id": "spotify", "display_name": "Spotify", "images": []},
+                    "images": [{"url": "https://img.example/radio.jpg"}],
+                    "tracks": {
+                        "total": 1,
+                        "items": [{
+                            "added_at": "2026-01-01T00:00:00Z",
+                            "track": {
+                                "id": "4cOdK2wGLETKBW3PvgPWqT",
+                                "uri": "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+                                "name": "Never Gonna Give You Up",
+                                "artists": [{"id": "a1", "uri": "spotify:artist:a1", "name": "Rick Astley"}],
+                                "album": {"id": "al1", "uri": "spotify:album:al1", "name": "Whenever You Need Somebody", "images": []},
+                                "duration_ms": 212_000,
+                                "explicit": false
+                            }
+                        }]
+                    },
+                    "public": true
+                }),
+            ),
+            _ => Response::json(
+                404,
+                json!({"error": {"status": 404, "message": format!("unhandled {} {}", req.method, req.path)}}),
+            ),
+        }
+    });
+    (server, state)
+}
+
+fn endpoints_for(base: &str, cache_dir: Option<PathBuf>) -> InternalEndpoints {
+    InternalEndpoints {
+        open_base: base.to_string(),
+        pathfinder_url: format!("{base}/pathfinder/v2/query"),
+        spclient_base: base.to_string(),
+        buddy_base: base.to_string(),
+        clienttoken_url: format!("{base}/v1/clienttoken"),
+        cache_dir,
+    }
+}
+
+#[test]
+fn token_flow_totp_headers_query_shape_and_disk_cache() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("flow");
+    let store = Arc::new(MemorySecretStore::default());
+    let client = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    );
+
+    let value = client
+        .persisted_query(
+            "browseAll",
+            json!({"pagePagination": {"offset": 0, "limit": 10}}),
+            false,
+        )
+        .expect("browseAll");
+    assert!(value.pointer("/data/browseStart").is_some());
+
+    // Query body has the persisted-query shape and the bundled hash.
+    let pathfinder = server
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/pathfinder/v2/query")
+        .expect("pathfinder request");
+    let body = pathfinder.json();
+    assert_eq!(body["operationName"], "browseAll");
+    assert_eq!(body["extensions"]["persistedQuery"]["version"], 1);
+    assert_eq!(
+        body["extensions"]["persistedQuery"]["sha256Hash"],
+        lookup_operation("browseAll").unwrap().hash
+    );
+    // Browser-like headers, Bearer token, and client-token.
+    let auth = pathfinder.header("authorization").unwrap_or_default();
+    assert_eq!(auth, "Bearer anon-token-123");
+    assert_eq!(pathfinder.header("app-platform"), Some("WebPlayer"));
+    assert_eq!(
+        pathfinder.header("origin"),
+        Some("https://open.spotify.com")
+    );
+    assert_eq!(
+        pathfinder.header("referer"),
+        Some("https://open.spotify.com/")
+    );
+    assert_eq!(pathfinder.header("client-token"), Some("client-token-789"));
+    assert!(pathfinder
+        .header("user-agent")
+        .unwrap_or_default()
+        .contains("Mozilla/5.0"));
+    assert_eq!(pathfinder.header("accept-language"), Some("en"));
+
+    // Token is cached across calls; bundle is cached on disk.
+    let _ = client
+        .persisted_query("browseAll", json!({}), false)
+        .unwrap();
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 1);
+    assert_eq!(state.html.load(Ordering::SeqCst), 1);
+    assert!(cache_dir.join("web-player.js").exists());
+    assert!(cache_dir.join("bundle-meta.json").exists());
+
+    // Calling /api/token saw the computed TOTP for the bundle secret.
+    let token_req = server
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/api/token")
+        .unwrap();
+    assert_eq!(
+        token_req.query.get("totpVer").map(String::as_str),
+        Some("61")
+    );
+    assert!(token_req
+        .query
+        .get("totp")
+        .is_some_and(|code| code.len() == 6 && code.chars().all(|c| c.is_ascii_digit())));
+
+    // A second client reuses the disk bundle without refetching the HTML.
+    let store2 = Arc::new(MemorySecretStore::default());
+    let client2 =
+        InternalClient::with_endpoints(endpoints_for(&base, Some(cache_dir.clone())), store2);
+    let _ = client2
+        .persisted_query("searchUsers", json!({"searchTerm": "spotify"}), false)
+        .unwrap();
+    assert_eq!(state.html.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn user_cookie_is_stored_only_in_secret_store_and_mints_user_token() {
+    let (server, _state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("cookie");
+    let store = Arc::new(MemorySecretStore::default());
+    let client = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    );
+
+    // No cookie: a user-scoped call gives the clear Settings hint before any request.
+    server.clear_requests();
+    let err = client
+        .spclient_post_json(
+            "/listening-activity/v1/feed",
+            &[],
+            &json!({"unused": true}),
+            true,
+        )
+        .unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("sp_dc"), "{text}");
+    assert!(
+        text.contains("Settings > Account > Advanced account"),
+        "{text}"
+    );
+    assert!(server
+        .requests()
+        .iter()
+        .all(|r| r.path != "/listening-activity/v1/feed"));
+
+    // Cookie is normalized and stored under the dedicated key; never logged.
+    client
+        .set_web_cookie(Some("  sp_dc=cookie123; sp_test=1 "))
+        .unwrap();
+    assert_eq!(
+        store.get(WEB_COOKIE_KEY).unwrap().as_deref(),
+        Some("cookie123")
+    );
+    let status = client.web_token_status();
+    assert!(matches!(status, WebTokenStatus::User { .. }), "{status:?}");
+    let token = client.user_token().unwrap();
+    assert!(!token.is_anonymous);
+    assert_eq!(token.access_token, "user-token-456");
+    assert!(!format!("{token:?}").contains("user-token-456"));
+    assert!(!format!("{client:?}").contains("cookie123"));
+
+    server.clear_requests();
+    let feed = client
+        .spclient_post_json(
+            "/listening-activity/v1/feed",
+            &[],
+            &json!({"unused": true, "resultLimit": 100}),
+            true,
+        )
+        .expect("feed with user token");
+    assert!(feed.get("entities").is_some());
+    let feed_req = server
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/listening-activity/v1/feed")
+        .unwrap();
+    assert_eq!(
+        feed_req.header("authorization"),
+        Some("Bearer user-token-456")
+    );
+    assert_eq!(feed_req.method, "POST");
+
+    // A rejected cookie gives a clear error and never echoes the cookie value.
+    client.set_web_cookie(Some("sp_dc=badcookie")).unwrap();
+    let err = client.user_token().unwrap_err().to_string();
+    assert!(err.contains("sp_dc"), "{err}");
+    assert!(!err.contains("badcookie"), "{err}");
+
+    // Clearing removes it from the store.
+    client.set_web_cookie(None).unwrap();
+    assert!(store.get(WEB_COOKIE_KEY).unwrap().is_none());
+    assert!(!client.has_web_cookie());
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn handles_persisted_query_not_found_403_and_429_once() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("errors");
+    let store = Arc::new(MemorySecretStore::default());
+    let client =
+        InternalClient::with_endpoints(endpoints_for(&base, Some(cache_dir.clone())), store);
+
+    let stale = client
+        .persisted_query("searchDesktop", json!({"searchTerm": "broken"}), false)
+        .unwrap_err();
+    let text = stale.to_string();
+    assert!(text.contains("rotated"), "{text}");
+    assert!(text.contains("searchDesktop"), "{text}");
+    assert!(text.contains("internal_pq.rs"), "{text}");
+
+    server.clear_requests();
+    let forbidden = client
+        .persisted_query("searchDesktop", json!({"searchTerm": "forbidden"}), false)
+        .unwrap_err();
+    assert!(matches!(forbidden, SpotifyError::Api { status: 403, .. }));
+    assert!(forbidden.to_string().contains("HTTP 403"));
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/pathfinder/v2/query")
+            .count(),
+        1,
+        "403 is not retried in a loop"
+    );
+
+    let slow = client
+        .persisted_query("searchUsers", json!({"searchTerm": "ratelimit"}), false)
+        .expect("retry after 429 succeeds");
+    assert!(slow.pointer("/data/searchV2/users").is_some());
+    assert_eq!(state.rate_limit.load(Ordering::SeqCst), 2);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn real_backend_internal_methods_use_caches_and_route_users_search() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("backend");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    );
+    let mut backend =
+        RealBackend::with_config(test_config(&base), Some(store.clone())).with_internal(internal);
+
+    // Browse JSON is mapped and cached.
+    let all = backend.browse_all().expect("browse all");
+    assert!(all.categories.len() >= 40);
+    let page = backend
+        .browse_page("spotify:page:0JQ5DAqbMKFSi39LMRT0Cy", 0, 0)
+        .expect("browse page");
+    assert_eq!(page.title, "Music");
+    let section = backend
+        .browse_section("spotify:section:0JQ5IMCbQBLzwPB4c0tWSP", 0, 20)
+        .expect("browse section");
+    assert_eq!(section.title, "Discover new music");
+    backend.browse_all().expect("cached browse all");
+    let browse_calls = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query" && r.json()["operationName"] == "browseAll")
+        .count();
+    assert_eq!(browse_calls, 1, "browseAll cached for 15 minutes");
+    assert_eq!(state.html.load(Ordering::SeqCst), 1);
+
+    // Phase 1 methods map real shapes.
+    let related = backend.related_artists("0OdUWJ0sBjDrqHygGUXeCF").unwrap();
+    assert!(related.iter().any(|a| a.name == "The Shins"));
+    let credits = backend
+        .track_credits("spotify:track:4cOdK2wGLETKBW3PvgPWqT")
+        .unwrap();
+    assert_eq!(credits.contributors.len(), 17);
+    let profile = backend.user_profile("spotify").unwrap();
+    assert_eq!(profile.followers, Some(12_147_065));
+    let users = backend.search_users("spotify").unwrap();
+    assert_eq!(users[0].name, "Spotify");
+    let user_search = backend.search_page("spotify", "users", 0, 10).unwrap();
+    assert_eq!(user_search.source.as_deref(), Some("spotify-internal"));
+    assert_eq!(user_search.items[0].kind, "user");
+    let tracks = backend.search_web_tracks("creep", 0, 50).unwrap();
+    assert_eq!(tracks.items.len(), 4);
+    assert_eq!(tracks.items[0].title, "Creep");
+    let recs = backend
+        .playlist_recommendations("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", 5)
+        .unwrap();
+    assert_eq!(recs.len(), 5);
+    let radio = backend
+        .radio_for_seed("spotify:track:4cOdK2wGLETKBW3PvgPWqT")
+        .unwrap();
+    assert_eq!(radio.playlist.name, "Radio Mix");
+    assert_eq!(radio.track_list.len(), 1);
+
+    // Now Playing panel combines queries and preview.
+    let panel = backend
+        .now_playing_panel(
+            "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
+            Some("spotify:artist:0OdUWJ0sBjDrqHygGUXeCF"),
+        )
+        .unwrap();
+    assert_eq!(panel.artist.as_ref().unwrap().artist.name, "Band of Horses");
+    assert!(panel
+        .credits
+        .contributors
+        .iter()
+        .any(|c| c.name == "Rick Astley"));
+    assert!(panel.preview_url.is_some());
+
+    // Web cookie flow: set -> User status -> friend feed/hidden state -> clear -> Anonymous.
+    backend.set_web_cookie(Some("sp_dc=cookie123")).unwrap();
+    assert_eq!(
+        store.get(WEB_COOKIE_KEY).unwrap().as_deref(),
+        Some("cookie123")
+    );
+    let status = backend.web_token_status();
+    assert_eq!(
+        status,
+        WebTokenStatus::User {
+            name: Some("Alex Rivera".into())
+        }
+    );
+    let rows = backend.friend_activity().unwrap();
+    assert_eq!(rows.len(), 2);
+    let hidden = backend.friend_hidden_state("maya").unwrap();
+    assert_eq!(hidden.state, "VISIBLE_CAN_HIDE");
+    backend.friend_hide("maya", true).unwrap();
+    backend.follow_user("maya").unwrap();
+    assert_eq!(backend.followed_users().unwrap().len(), 2);
+    let account = backend.account_info().unwrap();
+    assert_eq!(account.plan_name.as_deref(), Some("Premium · Individual"));
+    let blend = backend.blend_create().unwrap();
+    assert_eq!(blend.invite_id.as_deref(), Some("AbCdEf123456"));
+    let joined = backend
+        .blend_join("https://open.spotify.com/blend/taste-match/AbCdEf123456")
+        .unwrap();
+    assert!(joined.joined);
+    backend.blend_leave("spotify:playlist:blend123").unwrap();
+
+    // Autoplay falls back to radio because context-resolve is unhandled by the server.
+    let plan = backend
+        .autoplay_context("spotify:track:4cOdK2wGLETKBW3PvgPWqT")
+        .unwrap();
+    assert_eq!(plan.source, "radio");
+    assert_ne!(plan.tracks.len(), 0);
+
+    // Cookie clear and logout remove the stored secret.
+    backend.clear_web_cookie().unwrap();
+    assert!(store.get(WEB_COOKIE_KEY).unwrap().is_none());
+    backend.set_web_cookie(Some("sp_dc=cookie123")).unwrap();
+    backend.logout().unwrap();
+    assert!(store.get(WEB_COOKIE_KEY).unwrap().is_none());
+    assert!(store.get(TOKEN_STORE_KEY).unwrap().is_none());
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+// ---------------------------------------------------------------------------
+// Mock backend tests
+// ---------------------------------------------------------------------------
+
+fn mock() -> spline_core::backend::mock::MockBackend {
+    spline_core::backend::mock::MockBackend::new()
+}
+
+#[test]
+fn mock_internal_fixtures_cover_all_new_screens() {
+    let mut backend = mock();
+    assert_eq!(
+        backend.web_token_status(),
+        WebTokenStatus::User {
+            name: Some("Alex Rivera".into())
+        }
+    );
+    let all = backend.browse_all().unwrap();
+    assert_eq!(all.categories.len(), 2);
+    assert_ne!(all.sections.len(), 0);
+    let page = backend.browse_page("spotify:page:music", 0, 0).unwrap();
+    assert_eq!(page.title, "Music");
+    assert!(page.sections.len() >= 2);
+    let section = backend
+        .browse_section("spotify:section:discover", 0, 2)
+        .unwrap();
+    assert_eq!(section.items.len(), 2);
+    assert!(section.next_offset.is_some());
+
+    let radio = backend
+        .radio_for_seed("spotify:track:glass-01-word")
+        .unwrap();
+    assert!(radio.playlist.name.starts_with("Radio"));
+    assert_eq!(radio.track_list[0].uri, "spotify:track:glass-01-word");
+    let recs = backend
+        .playlist_recommendations("spotify:playlist:demo", 5)
+        .unwrap();
+    assert_eq!(recs.len(), 5);
+    assert!(backend.radio_for_seed("https://bad").is_err());
+
+    let related = backend.related_artists("nova").unwrap();
+    assert_ne!(related.len(), 0);
+    assert!(related.iter().all(|a| a.id != "nova"));
+    let credits = backend
+        .track_credits("spotify:track:glass-01-word")
+        .unwrap();
+    assert_eq!(credits.groups.len(), 4);
+    assert_eq!(credits.groups[0].name, "Artist");
+
+    let profile = backend.user_profile("spotify:user:maya").unwrap();
+    assert_eq!(profile.name, "Maya Chen");
+    let users = backend.search_users("maya").unwrap();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].uri, "spotify:user:maya");
+
+    let panel = backend
+        .now_playing_panel("spotify:track:glass-01-word", None)
+        .unwrap();
+    let artist = panel.artist.as_ref().unwrap();
+    assert!(artist.bio.as_deref().is_some_and(|b| !b.is_empty()));
+    assert_ne!(artist.top_cities.len(), 0);
+    assert_ne!(panel.concerts.len(), 0);
+    assert_ne!(panel.merch.len(), 0);
+    assert_ne!(panel.related_videos.len(), 0);
+    assert_ne!(panel.credits.groups.len(), 0);
+
+    let friends = backend.friend_activity().unwrap();
+    assert_eq!(friends.len(), 3);
+    let state = backend.friend_hidden_state("maya").unwrap();
+    assert_eq!(state.state, "VISIBLE_CAN_HIDE");
+    backend.friend_hide("maya", true).unwrap();
+    let state = backend.friend_hidden_state("maya").unwrap();
+    assert!(state.hidden && state.can_unhide);
+
+    let account = backend.account_info().unwrap();
+    assert_eq!(account.plan_name.as_deref(), Some("Premium · Individual"));
+    assert_eq!(account.is_premium, Some(true));
+
+    let blend = backend.blend_create().unwrap();
+    assert!(blend.invite_url.is_some());
+    let joined = backend
+        .blend_join("https://open.spotify.com/blend/taste-match/SplineMockBlend01")
+        .unwrap();
+    assert!(joined.joined);
+    assert!(joined.playlist_uri.is_some());
+    backend
+        .blend_leave("spotify:playlist:blend-mock-01")
+        .unwrap();
+
+    let plan = backend
+        .autoplay_context("spotify:track:glass-01-word")
+        .unwrap();
+    assert_eq!(plan.source, "context-resolve");
+    assert_ne!(plan.tracks.len(), 0);
+
+    let info = backend.cache_info().unwrap();
+    assert!(info.bytes > 0);
+    let prefetch = backend.prefetch(&backend_tracks(&backend, 3)).unwrap();
+    assert_eq!(prefetch.accepted, 3);
+    assert!(backend.prefetch(&[]).is_err());
+    backend.clear_cache().unwrap();
+    let info = backend.cache_info().unwrap();
+    assert_eq!(info.bytes, 0);
+    assert!(!backend.offline_state().offline);
+
+    // Private session has no fake toggle.
+    let err = backend.set_private_session(true).unwrap_err();
+    assert!(err.contains("Private session"));
+
+    // Queue clear empties the upcoming queue.
+    let before = backend.queue_state().next.len();
+    assert!(before > 0);
+    backend.queue_clear().unwrap();
+    assert_eq!(backend.queue_state().next.len(), 0);
+
+    // User follow / unfollow / list.
+    assert_eq!(backend.followed_users().unwrap().len(), 1);
+    backend.unfollow_user("maya").unwrap();
+    assert_eq!(backend.followed_users().unwrap().len(), 0);
+    backend.follow_user("spotify:user:maya").unwrap();
+    assert_eq!(
+        backend.followed_users().unwrap()[0].uri,
+        "spotify:user:maya"
+    );
+
+    // Search paging path for tracks up to 50 and users filter.
+    let page = backend.search_web_tracks("neon", 0, 50).unwrap();
+    assert_eq!(page.source.as_deref(), Some("spline-mock-internal"));
+    let users = backend.search_page("maya", "users", 0, 10).unwrap();
+    assert!(users.items.iter().all(|i| i.kind == "user"));
+    assert!(users.items.iter().any(|i| i.title == "Maya Chen"));
+}
+
+fn backend_tracks(backend: &spline_core::backend::mock::MockBackend, count: usize) -> Vec<Track> {
+    let queue = backend.queue_state();
+    queue
+        .next
+        .iter()
+        .map(|i| i.track.clone())
+        .take(count)
+        .collect()
+}
+
+#[test]
+fn mock_signed_out_states_and_auth_required_calls() {
+    let mut backend = spline_core::backend::mock::MockBackend::signed_out();
+    assert_eq!(backend.web_token_status(), WebTokenStatus::Missing);
+    assert!(backend.friend_activity().is_err());
+    assert!(backend.account_info().is_err());
+    assert!(backend.blend_create().is_err());
+    assert!(backend.followed_users().is_err());
+    assert!(backend.follow_user("maya").is_err());
+    let plan = backend
+        .autoplay_context("spotify:track:glass-01-word")
+        .unwrap();
+    assert_eq!(plan.source, "radio");
+    assert_ne!(plan.tracks.len(), 0);
+    // Setting and clearing a cookie works without exposing it.
+    backend.set_web_cookie(Some("mock-cookie")).unwrap();
+    assert_eq!(backend.web_token_status(), WebTokenStatus::Anonymous);
+    backend.set_web_cookie(Some("  ")).unwrap_err();
+    backend.clear_web_cookie().unwrap();
+    assert_eq!(backend.web_token_status(), WebTokenStatus::Missing);
+}
+
+#[test]
+fn token_refreshes_before_expiry_and_user_token_has_get_access_token_fallback() {
+    let tokens = Arc::new(AtomicUsize::new(0));
+    let tokens_handler = Arc::clone(&tokens);
+    let server = TestServer::start(move |req: &Request| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/") => Response::text(200, r#"<script src="/web-player.abc123.js"></script>"#),
+            ("GET", "/web-player.abc123.js") => {
+                Response::text(200, r#"var x={secret:"TESTSECRET",version:61};"#)
+            }
+            ("GET", "/api/server-time") => {
+                Response::json(200, json!({"serverTime": 1_798_119_954u64}))
+            }
+            ("GET", "/api/token") => {
+                tokens_handler.fetch_add(1, Ordering::SeqCst);
+                if req.query.get("reason").map(String::as_str) == Some("transport") {
+                    // Force the /get_access_token fallback for the user cookie path.
+                    return Response::json(400, json!({"error": "use fallback"}));
+                }
+                Response::json(
+                    200,
+                    json!({
+                        "accessToken": "short-lived",
+                        "clientId": "web-client",
+                        // Inside the 120 s refresh skew, so every call refreshes.
+                        "accessTokenExpirationTimestampMs": now_ms() + 5_000,
+                        "isAnonymous": true
+                    }),
+                )
+            }
+            ("GET", "/get_access_token") => {
+                if req
+                    .header("cookie")
+                    .unwrap_or_default()
+                    .contains("sp_dc=cookie123")
+                {
+                    return Response::json(
+                        200,
+                        json!({
+                            "accessToken": "fallback-user-token",
+                            "clientId": "web-client",
+                            "accessTokenExpirationTimestampMs": now_ms() + 3_600_000,
+                            "isAnonymous": false
+                        }),
+                    );
+                }
+                Response::json(403, json!({"error": "blocked"}))
+            }
+            ("POST", "/v1/clienttoken") => Response::json(
+                200,
+                json!({"granted_token": {"token": "ct", "refreshAfterTimestampMs": now_ms() + 3_600_000}}),
+            ),
+            ("POST", "/pathfinder/v2/query") => Response::json(200, json!({"data": {}})),
+            _ => Response::json(404, json!({"error": "not_found"})),
+        }
+    });
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("refresh");
+    let store = Arc::new(MemorySecretStore::default());
+    let client =
+        InternalClient::with_endpoints(endpoints_for(&base, Some(cache_dir.clone())), store);
+    client
+        .persisted_query("searchUsers", json!({"searchTerm": "a"}), false)
+        .unwrap();
+    client
+        .persisted_query("searchUsers", json!({"searchTerm": "b"}), false)
+        .unwrap();
+    assert_eq!(
+        tokens.load(Ordering::SeqCst),
+        2,
+        "short-lived token refreshes before expiry"
+    );
+
+    client.set_web_cookie(Some("sp_dc=cookie123")).unwrap();
+    tokens.store(0, Ordering::SeqCst);
+    let token = client.user_token().expect("fallback user token");
+    assert_eq!(token.access_token, "fallback-user-token");
+    assert!(!token.is_anonymous);
+    assert_eq!(
+        tokens.load(Ordering::SeqCst),
+        1,
+        "primary token endpoint attempted before fallback"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}

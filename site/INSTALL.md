@@ -10,20 +10,35 @@ desktop window through Spicetify; see [Spicetify option](#spicetify-option).
 Spline is a native app in one process. It has no webview and no dependency on
 the Spotify desktop client. The real Spotify backend is the default: Spline
 opens a sign-in gate and connects with OAuth PKCE. A bundled demo library is
-available with `--demo` or `SPLINE_BACKEND=mock`.
+available with `--demo` or `SPLINE_BACKEND=mock`. Version 0.2.0 adds internal
+web-player discovery surfaces, optional user-cookie features, queue edits,
+autoplay, fade controls, and encrypted cache tools. See the limits below.
 
 ### Download
 
-Get the latest build from GitHub:
+The website serves the platform builds directly from this domain. The main
+download buttons detect your OS in JavaScript (macOS is the default for unknown
+systems) and link to the same-origin files with the HTML `download` attribute.
+Small direct links list all three platforms. The GitHub release is only the
+secondary **Release notes** link.
 
-https://github.com/EnnioMrk/spline/releases/latest
+| Platform | Direct file on spline.ennio.vip | CI source asset | Contents |
+| --- | --- | --- | --- |
+| macOS universal (Apple silicon + Intel) | `download/spline-macos-universal.tar.gz` | `spline-universal-apple-darwin.tar.gz` | `spline` |
+| Windows x64 | `download/spline-windows-x64.zip` | `spline-x86_64-pc-windows-msvc.zip` | `spline.exe` |
+| Linux x64 | `download/spline-linux-x64.tar.gz` | `spline-x86_64-unknown-linux-gnu.tar.gz` | `spline` |
+| Android | Optional CI artifact `spline-android` | `spline-android` | Unverified `.apk` |
 
-| Platform | Asset | Contents |
-| --- | --- | --- |
-| macOS universal (Apple silicon + Intel) | `spline-universal-apple-darwin.tar.gz` | `spline` |
-| Windows x64 | `spline-x86_64-pc-windows-msvc.zip` | `spline.exe` |
-| Linux x64 | `spline-x86_64-unknown-linux-gnu.tar.gz` | `spline` |
-| Android | Optional CI artifact `spline-android` | Unverified `.apk` |
+- Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
+  `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
+  `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
+- File sizes come from the served files (the page reads `Content-Length` on
+  load). SHA-256 checksums are published at
+  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
+  `sha256sum -c SHA256SUMS` on macOS/Linux or
+  `Get-FileHash <file> -Algorithm SHA256` on Windows.
+- The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
+- Release notes: https://github.com/EnnioMrk/spline/releases/latest.
 
 The Android job is optional and unverified. It runs only when the repository
 variable `ENABLE_ANDROID` is `true`.
@@ -56,7 +71,7 @@ variable `ENABLE_ANDROID` is `true`.
 
 ### Install and first launch
 
-1. Extract the archive for your system.
+1. Extract the downloaded file for your system.
    - macOS and Linux: `tar -xzf spline-*.tar.gz`, then run `./spline`. If the
      file is not executable, run `chmod +x spline`.
    - Windows: extract the zip, then run `spline.exe`.
@@ -82,11 +97,11 @@ variable `ENABLE_ANDROID` is `true`.
 2. Sign in and approve the requested scopes. The browser returns to the local
    loopback callback at `http://127.0.0.1:8989/login` and shows a
    confirmation page. Keep that page open until it confirms sign-in.
-3. Spline loads your profile, Home shelves, library, playlists, shows,
+3. Spline loads your profile, Home shelves, Browse, library, playlists, shows,
    audiobooks, and devices. The refresh token is stored under the key
    `spotify.oauth.token` in Spline's secret store.
 4. Sign out from **Settings > Account** or **Profile**. Sign-out deletes the
-   stored token and clears session caches.
+   stored token and the optional sp_dc cookie, and clears session caches.
 
 #### Default client ID and your own Spotify Developer app
 
@@ -119,12 +134,64 @@ on the gate shows the active redirect URI.
   Premium.
 - `SPLINE_SPOTIFY_STREAMING=0`: Spline does not start the integrated player.
   Playback controls use the Spotify Web API against another active Spotify
-  Connect device.
+  Connect device. Queue edits and other integrated-engine features are
+  unsupported in this mode and return an honest error.
 - Other options: `SPLINE_SPOTIFY_MARKET` (default `US`),
   `SPLINE_SPOTIFY_DEVICE_NAME` (default `Spline`), and
   `SPLINE_SPOTIFY_STORE` (secret store path). The full
   `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
   https://github.com/EnnioMrk/spline/blob/main/app/docs/BACKEND.md.
+
+### Optional user features and the sp_dc cookie
+
+Some features use Spotify's internal web-player endpoints instead of the
+public Web API. Browse, radio, playlist recommendations, related artists,
+credits, user search/profiles, and the Now Playing panel use an anonymous
+web-player token and work without a cookie. They are unofficial and can change
+or be blocked.
+
+The optional `sp_dc` web cookie unlocks user-scoped features:
+
+- Friend Activity drawer tab (listening activity, 60 s polling, hide/show;
+  kept in memory only, never written to disk).
+- Follow and unfollow users and the followed-users list.
+- Blend create, join, and leave. Blend changes your Spotify account.
+- Account plan details in Settings > Account and native autoplay context
+  (`context-resolve`; radio is the anonymous fallback).
+
+#### How to copy sp_dc from a browser
+
+Only do this on your own computer and Spotify account.
+
+1. Open <https://open.spotify.com> in a desktop browser and sign in.
+2. Open the browser developer tools (F12 or Inspect).
+   - **Chrome, Edge, Brave, Chromium:** Application > Storage > Cookies >
+     `https://open.spotify.com`. Find the cookie named `sp_dc` and copy its
+     **Value**.
+   - **Firefox:** Storage > Cookies > `https://open.spotify.com`. Find
+     `sp_dc` and copy its Value.
+   - **Safari:** Develop > Show Web Inspector > Storage > Cookies. Find
+     `sp_dc` and copy its Value.
+3. In Spline open **Settings > Account > Advanced account**, paste the value
+   in the masked `sp_dc` field, and choose **Save**. The field accepts a bare
+   value or a pasted `sp_dc=...` cookie line. Status changes to the signed-in
+   user; the cookie is never shown again.
+4. Choose **Clear** to remove the cookie, or sign out of Spotify (sign-out
+   clears it and the cached user token).
+
+Security notes:
+
+- Treat `sp_dc` like a password. It grants access to your Spotify account.
+  Never share it, paste it into issues or chat, or include it in a screenshot.
+- Spline stores the cookie only in its secure store under the key
+  `spotify.web.sp_dc` (default `$XDG_CONFIG_HOME/spline/secure-store.json`,
+  mode 0600, or the `SPLINE_SPOTIFY_STORE` path). It is masked in the UI and
+  never logged. The derived internal web token bundle is cached for up to 12 h
+  under `$XDG_CACHE_HOME/spline/internal` (or `~/.cache/spline/internal`).
+- The user-scoped internal endpoints are unofficial and can rotate or break.
+  Production paths with a real cookie were not tested in the build sandbox.
+- **Private session** has no supported API; Spline shows a documented note,
+  not a fake toggle. **Jam** is not implemented.
 
 ### Demo mode
 
@@ -140,29 +207,41 @@ SPLINE_DEMO=1 ./spline
 
 On Windows, run `spline.exe --demo`. The demo library has 51 tracks, 6
 artists, 8 albums, 4 playlists, shows, audiobooks, mock lyrics, and covers. It
-is useful for trying Home, Search, Library, playlists, shows, audiobooks,
-queue, fullscreen lyrics, Local Files, settings, and themes.
-`SPLINE_MOCK_SIGNED_OUT=1` starts the mock backend at the sign-in gate.
+is useful for trying Home, Browse, Search, Library, playlists, radio, credits,
+profiles, users, friend activity, Blend, Now Playing, queue, fullscreen
+lyrics, Local Files, Settings, and themes. `SPLINE_MOCK_SIGNED_OUT=1` starts
+the mock backend at the sign-in gate.
 
 ### Features
 
-- Home mixes and shelves; Search with 9 filters; Library with 6 tabs.
+- Home mixes and shelves; Browse categories, new releases, and browse pages;
+  Search with 9 filters; Library with 6 tabs.
 - Playlist create, edit, reorder, cover upload, public/private visibility,
-  link import, and remove from library.
+  link import, Recommended shelf, and remove from library.
 - Album, artist, show, episode, and audiobook pages with chapters and resume
-  state.
+  state; related artists ("Fans also like" and Start radio); track radio;
+  playlist recommendations; track credits dialog.
+- User search (Users filter), public profiles with Follow/Unfollow, and a
+  followed-users list.
+- Now Playing side panel (About the artist, Credits, Next in queue, On tour,
+  Merch, related videos); Friend Activity drawer; Blend create/join/leave;
+  account plan card.
 - librespot in-app streaming, Spotify Connect devices and transfer, queue
-  drawer, fullscreen player with synced and word-timed lyrics from 4
+  drawer with remove/reorder/undo/clear while the integrated engine is active,
+  autoplay toggle, fullscreen player with synced and word-timed lyrics from 4
   providers.
+- Fade in/out 0-12 s (fade through silence, not overlapping crossfade).
 - Local folder scan and local playback with play/pause, seek, volume, and
   progress.
 - 6-band equalizer, normalize volume, gapless playback, speed control, audio
-  cache folder, and pause on device change.
+  cache folder, pause on device change, encrypted cache info, Clear cache,
+  Keep Liked Songs cached prefetch, and offline state.
 - OS media controls, media keys, tray, notifications, global hotkeys,
   miniplayer, Discord Rich Presence, single-instance forwarding, and dark and
   light themes.
 
-For full details and limits, see https://github.com/EnnioMrk/spline.
+For full details and limits, see https://github.com/EnnioMrk/spline and
+`app/docs/INTERNAL-API.md`.
 
 ### Troubleshooting
 
@@ -175,12 +254,62 @@ For full details and limits, see https://github.com/EnnioMrk/spline.
 - **Redirect URI error on Spotify:** register the exact URI printed on the
   gate and in `SPLINE_SPOTIFY_REDIRECT_URI`.
 - **Sign out / reset login:** use Settings > Account or delete the secret
-  store file below.
+  store file below. Sign-out clears the OAuth token and the optional sp_dc
+  cookie.
 - **No sound on Linux:** install ALSA (`libasound2`), check `aplay -l`, and
   confirm the output device. PipeWire and PulseAudio need their ALSA plugins.
 - **Playback control returns an error or no active device:** Spotify Premium
   is required. Start a player or transfer to a Connect device. With
   `SPLINE_SPOTIFY_STREAMING=0`, Spline only controls an active device.
+- **Internal feature error or Retry (Browse, radio, related artists, credits,
+  profiles, user search, Now Playing):** these use Spotify's unofficial
+  web-player persisted queries. They can be blocked on some networks or rotate
+  with Spotify web-player builds. Choose Retry; a rotated query needs an
+  updated Spline build. They are not public Web API endpoints.
+- **sp_dc cookie rejected or user features empty:** copy a fresh `sp_dc` from a
+  signed-in `open.spotify.com` browser session and save it again in Settings >
+  Account > Advanced account. Clear removes it. Friend Activity polls every
+  60 s and stays in memory only. User-scoped paths were not tested against
+  production in the build sandbox.
+- **Blend fails or is disabled:** Blend needs the optional sp_dc cookie. It
+  creates or joins a shared playlist in your Spotify account; confirm the
+  dialog before it changes the account.
+- **Private session or Jam:** Private session has no supported API and shows a
+  documented note, not a fake toggle. Jam is not implemented.
+- **Queue edits are unavailable or show an error:** remove, reorder, undo,
+  and clear work only while the integrated librespot engine is active. Remote
+  mode (`SPLINE_SPOTIFY_STREAMING=0`) returns unsupported. Edits update a
+  local queue overlay and push a best-effort Connect `set_queue`; live
+  acceptance and sync with other Spotify clients are untested. The queue is
+  not persisted across engine restarts.
+- **Autoplay:** the toggle stops the running engine so the next play uses the
+  new value. Queue-end autoplay uses radio as the anonymous fallback, or
+  native `context-resolve` autoplay with an sp_dc cookie. Live queue-end
+  playback is untested.
+- **Fade in/out:** Fade in/out 0-12 s is a fade-through-silence envelope, not
+  an overlapping crossfade. It fades in on track start and fades out over the
+  last set time using track duration and position events. Audible timing on
+  real hardware is untested.
+- **Cache and offline:** the encrypted librespot cache speeds replay. Keep
+  Liked Songs cached prefetches up to 20 tracks into the encrypted cache; it
+  needs the running engine and a cache folder, and "accepted" means queued,
+  not finished. Playback still needs network audio keys for every track.
+  Offline streaming and offline downloads are not available; local files are
+  the only offline-playable content. Clear cache removes encrypted files and
+  keeps the cache folder (unsafe root/shallow/home/symlink paths are refused).
+- **Search Users:** the Users filter uses the internal user search; the public
+  Web API never sends a user search type. "All" requests tracks, artists,
+  albums, playlists, shows, episodes, and audiobooks. Public Web API search
+  pages by 10. If the internal endpoint rotates or is blocked, the filter
+  shows an error with Retry.
+- **Play next:** the public Web API can only append to the queue. Selecting
+  Play next adds the track to the end of the queue and shows that it was
+  queued at the end.
+- **Playlist delete:** the public Spotify Web API has no true delete for an
+  owned playlist. Delete removes the playlist from your library.
+- **Local file playback:** plays one file at a time. Next and previous show
+  an error for local files. The EQ, speed, normalize, and fade chains do not
+  apply to local playback.
 - **Tray, hotkeys, media controls, or notifications are missing:** on Linux,
   these need a D-Bus session bus. The tray needs a StatusNotifierItem host.
   Global hotkeys need X11 (the crate does not support Wayland). Media controls
@@ -191,20 +320,6 @@ For full details and limits, see https://github.com/EnnioMrk/spline.
 - **Window fails to render on Linux:** install Mesa (`libgl1-mesa-dri`,
   `libegl1`, `libgles2`, `mesa-vulkan-drivers`). Try
   `SPLINE_DISABLE_EFFECTS=1` to skip the prism ribbon shader.
-- **Local file playback:** plays one file at a time. Next and previous show
-  an error for local files. The EQ, speed, and normalize chain does not apply
-  to local playback.
-- **Playlist delete:** the public Spotify Web API has no true delete for an
-  owned playlist. Delete removes the playlist from your library.
-- **Missing features:** crossfade, offline downloads, friends feed, Jam,
-  Browse, radio/recommendations, and credits are not available through the
-  public Spotify Web API. Spline does not show fake switches for them.
-- **Search Users:** the public Spotify Web API does not accept a user search
-  type. The Users filter shows a partial-result warning instead of returning
-  users.
-- **Play next:** the public Web API can only append to the queue. Selecting
-  Play next adds the track to the end of the queue and shows that it was
-  queued at the end.
 - **Rate limits:** Spline reads `Retry-After`, caps waits at 30 seconds, and
   retries up to 3 times before it shows a rate-limit error.
 - **Single instance:** a second launch sends a show request to the first
@@ -237,22 +352,35 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (146 tests pass), and
+  `cargo test --workspace` (204 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
-- 114 app screenshots were recaptured from the final release binary on the
+- 156 app screenshots were recaptured from the v0.2.0 release binary on the
   mock demo library across scenes, themes, and window sizes (plus 2 harness
-  PNGs, 116 PNGs total).
+  PNGs, 158 PNGs total). The About dialog shows Version 0.2.0.
 - The real backend, OAuth PKCE flow, token refresh, Web API request mapping,
   paging, rate-limit handling, playlist mutations, shows, audiobooks, lyrics
-  parsers, local folder scan, local decode, and DSP are covered by tests
-  against local mock HTTP fixtures and demo files.
+  parsers, local folder scan, local decode, DSP/fade, queue overlay with a fake
+  engine, autoplay selection, cache/prefetch planning and guards, and internal
+  endpoint request/response mapping are covered by tests against local mock
+  HTTP fixtures and demo files.
+- Anonymous live probes succeeded at build time for the internal token mint,
+  browseAll, related artists, track credits, user search, user profile,
+  inspired-by/radio mix, and playlist extender. Captured responses are used in
+  local-server tests. These endpoints are unofficial and can change.
 
 Not tested in the build sandbox:
 
 - Live Spotify login, real Web API writes, and librespot audio streaming (no
   Spotify credentials and no audio device were available).
+- Live production user-token paths with an sp_dc cookie: token mint, follow/
+  unfollow and followed list, Friend Activity feed/hide, Blend create/join/
+  leave, account attributes/plan fields, and native autoplay context.
+- Live queue `set_queue` acceptance, overlay-driven next/back and auto-advance
+  redirects, and queue edits syncing to other Spotify clients.
+- Live encrypted cache prefetch save timing, live `clear_cache` during engine
+  writes, and audible Fade in/out and queue-end autoplay on real hardware.
 - Runtime on macOS and Windows. CI builds both targets; the code is
   cfg-gated, but the sandbox could compile and run only Linux.
 - Native tray, media controls, notifications, global hotkeys, miniplayer,
@@ -268,20 +396,24 @@ Spline has no installer. To remove it:
 
 1. Delete the `spline` binary (`spline.exe` on Windows) and the extracted
    folder.
-2. Delete the secret store file that holds the OAuth token, audio settings,
-   and cache path:
+2. Delete the secret store file that holds the OAuth token, optional sp_dc
+   cookie, audio settings, and cache path:
    - `$XDG_CONFIG_HOME/spline/secure-store.json`, or
    - `~/.config/spline/secure-store.json` when `XDG_CONFIG_HOME` is not set.
    - If neither variable is set, Spline tries `spline/secure-store.json` in
      the current working directory. If the store cannot be opened, it falls
      back to `spline-secrets.json`.
    - Set `SPLINE_SPOTIFY_STORE=/path/to/file.json` to use a custom path.
-3. Delete the audio cache folder if you set one in Settings > Playback. The
-   folder holds librespot audio cache files. Spline does not download offline
-   tracks.
-4. For the Spicetify option, run its uninstall command below.
+3. Delete the internal web-token cache folder:
+   `$XDG_CACHE_HOME/spline/internal` or `~/.cache/spline/internal`. Spline
+   caches the internal token bundle there for up to 12 h.
+4. Delete the audio cache folder if you set one in Settings > Playback. The
+   folder holds encrypted librespot cache files. Spline does not download
+   offline tracks.
+5. For the Spicetify option, run its uninstall command below.
 
-Spline stores no other data by default. It has no auto-updater; download a new
+Sign out in the app to clear the OAuth token and sp_dc cookie immediately.
+Spline stores no other data by default and has no auto-updater; download a new
 release to update.
 
 ### Build from source
@@ -522,7 +654,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.1.2.
+- Spline version: 0.2.0.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

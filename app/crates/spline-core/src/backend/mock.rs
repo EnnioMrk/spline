@@ -42,6 +42,11 @@ pub struct MockBackend {
     audio_settings: AudioSettings,
     cache_path: Option<String>,
     local_audio: LocalPlayer,
+    web_cookie: bool,
+    followed_users: HashSet<String>,
+    friend_hidden: BTreeMap<String, bool>,
+    mock_cache_bytes: u64,
+    mock_cache_files: u64,
 }
 
 impl MockBackend {
@@ -209,7 +214,71 @@ impl MockBackend {
             audio_settings: AudioSettings::default(),
             cache_path: None,
             local_audio: LocalPlayer::new(),
+            web_cookie: signed_in,
+            followed_users: if signed_in {
+                HashSet::from(["maya".to_string()])
+            } else {
+                HashSet::new()
+            },
+            friend_hidden: BTreeMap::new(),
+            mock_cache_bytes: 734_003_200,
+            mock_cache_files: 42,
         }
+    }
+
+    fn mock_profiles(&self) -> Vec<UserProfile> {
+        let playlists: Vec<Playlist> = self
+            .playlist_details
+            .values()
+            .take(2)
+            .map(|d| d.playlist.clone())
+            .collect();
+        let alex = UserProfile {
+            id: self.user.id.clone(),
+            uri: self.user.uri.clone(),
+            username: self.user.id.clone(),
+            name: self.user.name.clone(),
+            avatar: self.user.avatar.clone(),
+            followers: Some(128),
+            following: Some(84),
+            public_playlists: playlists.iter().take(1).cloned().collect(),
+            total_public_playlists: Some(playlists.len() as u32),
+        };
+        let maya_avatar = art("Maya Chen", 285, "artist", "M");
+        let maya_playlists: Vec<Playlist> = playlists
+            .iter()
+            .skip(1)
+            .take(1)
+            .map(|p| Playlist {
+                owner: UserRef {
+                    id: "maya".into(),
+                    uri: "spotify:user:maya".into(),
+                    name: "Maya Chen".into(),
+                    avatar: maya_avatar.clone(),
+                },
+                is_owned: true,
+                ..p.clone()
+            })
+            .collect();
+        let maya = UserProfile {
+            id: "maya".into(),
+            uri: "spotify:user:maya".into(),
+            username: "maya".into(),
+            name: "Maya Chen".into(),
+            avatar: maya_avatar,
+            followers: Some(4_821),
+            following: Some(312),
+            public_playlists: maya_playlists,
+            total_public_playlists: Some(12),
+        };
+        vec![alex, maya]
+    }
+
+    fn require_signed_in(&self, action: &str) -> BackendResult<()> {
+        if !self.auth.authenticated {
+            return Err(format!("Sign in with Spotify to use {action}."));
+        }
+        Ok(())
     }
 
     fn next_seq(&mut self) -> u64 {
@@ -1651,20 +1720,25 @@ impl Backend for MockBackend {
                 }
             }
         }
-        if (filter == "all" || filter == "users") && self.user.name.to_lowercase().contains(&q) {
-            items.push(SearchItem {
-                id: self.user.id.clone(),
-                uri: self.user.uri.clone(),
-                kind: "user".into(),
-                title: self.user.name.clone(),
-                subtitle: "User".into(),
-                cover: self.user.avatar.clone(),
-                round: true,
-                duration_ms: None,
-                explicit: None,
-                meta: None,
-                track: None,
-            });
+        if filter == "all" || filter == "users" {
+            for profile in self.mock_profiles() {
+                let hay = format!("{} {}", profile.name, profile.username).to_lowercase();
+                if hay.contains(&q) {
+                    items.push(SearchItem {
+                        id: profile.id.clone(),
+                        uri: profile.uri.clone(),
+                        kind: "user".into(),
+                        title: profile.name.clone(),
+                        subtitle: format!("@{}", profile.username),
+                        cover: profile.avatar.clone(),
+                        round: true,
+                        duration_ms: None,
+                        explicit: None,
+                        meta: None,
+                        track: None,
+                    });
+                }
+            }
         }
         Ok(SearchResultSet {
             items,
@@ -1837,6 +1911,836 @@ impl Backend for MockBackend {
         Ok(())
     }
 
+    fn set_web_cookie(&mut self, cookie: Option<&str>) -> BackendResult<()> {
+        match cookie {
+            None => {
+                self.web_cookie = false;
+                Ok(())
+            }
+            Some(raw) => {
+                if raw.trim().is_empty() {
+                    return Err("sp_dc cookie is empty".into());
+                }
+                self.web_cookie = true;
+                Ok(())
+            }
+        }
+    }
+
+    fn clear_web_cookie(&mut self) -> BackendResult<()> {
+        self.web_cookie = false;
+        Ok(())
+    }
+
+    fn web_token_status(&self) -> WebTokenStatus {
+        if self.web_cookie {
+            if self.auth.authenticated {
+                WebTokenStatus::User {
+                    name: Some(self.user.name.clone()),
+                }
+            } else {
+                WebTokenStatus::Anonymous
+            }
+        } else if self.auth.authenticated {
+            WebTokenStatus::Anonymous
+        } else {
+            WebTokenStatus::Missing
+        }
+    }
+
+    fn browse_all(&self) -> BackendResult<BrowseAll> {
+        let playlists: Vec<&Playlist> = self
+            .playlist_details
+            .values()
+            .map(|d| &d.playlist)
+            .take(6)
+            .collect();
+        let music_section = BrowseSection {
+            id: "section-made-for-you".into(),
+            uri: Some("spotify:section:made-for-you".into()),
+            title: "Made for you".into(),
+            subtitle: Some("Playlists picked for Spline".into()),
+            kind: "BrowseGenericSectionData".into(),
+            items: playlists
+                .iter()
+                .take(4)
+                .map(|p| browse_card_playlist(p))
+                .collect(),
+            total: Some(playlists.len() as u32),
+            next_offset: None,
+        };
+        let new_section = BrowseSection {
+            id: "section-new-releases".into(),
+            uri: Some("spotify:section:new-releases".into()),
+            title: "New releases".into(),
+            subtitle: None,
+            kind: "BrowseGenericSectionData".into(),
+            items: self.albums.iter().take(6).map(browse_card_album).collect(),
+            total: Some(self.albums.len() as u32),
+            next_offset: None,
+        };
+        let categories = vec![
+            BrowseCategory {
+                id: "music".into(),
+                uri: "spotify:page:music".into(),
+                title: "Music".into(),
+                cover: art("Music", 335, "category", "♪"),
+                background_color: Some("#dc148c".into()),
+            },
+            BrowseCategory {
+                id: "new-releases".into(),
+                uri: "spotify:page:new-releases".into(),
+                title: "New Releases".into(),
+                cover: art("New Releases", 210, "category", "✦"),
+                background_color: Some("#1e3264".into()),
+            },
+        ];
+        Ok(BrowseAll {
+            categories,
+            sections: vec![music_section, new_section],
+        })
+    }
+
+    fn browse_page(
+        &self,
+        uri: &str,
+        _page_offset: u32,
+        _section_offset: u32,
+    ) -> BackendResult<BrowsePage> {
+        let playlists: Vec<&Playlist> = self
+            .playlist_details
+            .values()
+            .map(|d| &d.playlist)
+            .collect();
+        if uri.contains("new-releases") {
+            let (title, color) = ("New Releases", "#1e3264");
+            return Ok(BrowsePage {
+                uri: uri.to_string(),
+                title: title.into(),
+                subtitle: Some("Fresh albums and singles".into()),
+                color: Some(color.into()),
+                background_image: None,
+                sections: vec![BrowseSection {
+                    id: "section-new-releases".into(),
+                    uri: Some("spotify:section:new-releases".into()),
+                    title: "Hand-picked new releases".into(),
+                    subtitle: None,
+                    kind: "BrowseGenericSectionData".into(),
+                    items: self.albums.iter().map(browse_card_album).collect(),
+                    total: Some(self.albums.len() as u32),
+                    next_offset: None,
+                }],
+                next_offset: None,
+            });
+        }
+        if uri.contains("music") {
+            return Ok(BrowsePage {
+                uri: uri.to_string(),
+                title: "Music".into(),
+                subtitle: Some("Browse new music and playlists".into()),
+                color: Some("#dc148c".into()),
+                background_image: None,
+                sections: vec![
+                    BrowseSection {
+                        id: "section-discover".into(),
+                        uri: Some("spotify:section:discover".into()),
+                        title: "Discover new music".into(),
+                        subtitle: None,
+                        kind: "BrowseGenericSectionData".into(),
+                        items: playlists
+                            .iter()
+                            .take(6)
+                            .map(|p| browse_card_playlist(p))
+                            .collect(),
+                        total: Some(playlists.len() as u32),
+                        next_offset: if playlists.len() > 6 { Some(6) } else { None },
+                    },
+                    BrowseSection {
+                        id: "section-editor-picks".into(),
+                        uri: Some("spotify:section:editor-picks".into()),
+                        title: "Playlists from our Editors".into(),
+                        subtitle: None,
+                        kind: "BrowseGenericSectionData".into(),
+                        items: self
+                            .artists
+                            .iter()
+                            .take(4)
+                            .map(browse_card_artist)
+                            .collect(),
+                        total: Some(self.artists.len() as u32),
+                        next_offset: None,
+                    },
+                ],
+                next_offset: None,
+            });
+        }
+        Err(format!("Unknown mock browse page: {uri}"))
+    }
+
+    fn browse_section(&self, uri: &str, offset: u32, limit: u32) -> BackendResult<BrowseSection> {
+        let limit = limit.clamp(1, 50) as usize;
+        let start = offset as usize;
+        let items: Vec<BrowseCard> = if uri.contains("new") {
+            self.albums
+                .iter()
+                .skip(start)
+                .take(limit)
+                .map(browse_card_album)
+                .collect()
+        } else if uri.contains("artist") || uri.contains("editor") {
+            self.artists
+                .iter()
+                .skip(start)
+                .take(limit)
+                .map(browse_card_artist)
+                .collect()
+        } else {
+            self.playlist_details
+                .values()
+                .skip(start)
+                .take(limit)
+                .map(|d| browse_card_playlist(&d.playlist))
+                .collect()
+        };
+        let total = if uri.contains("new") {
+            self.albums.len()
+        } else if uri.contains("artist") || uri.contains("editor") {
+            self.artists.len()
+        } else {
+            self.playlist_details.len()
+        };
+        let next = start + items.len();
+        Ok(BrowseSection {
+            id: uri.to_string(),
+            uri: Some(uri.to_string()),
+            title: if uri.contains("new") {
+                "New releases".into()
+            } else if uri.contains("artist") || uri.contains("editor") {
+                "Artists".into()
+            } else {
+                "Discover new music".into()
+            },
+            subtitle: None,
+            kind: "BrowseGenericSectionData".into(),
+            items,
+            total: Some(total as u32),
+            next_offset: if next < total {
+                Some(next as u32)
+            } else {
+                None
+            },
+        })
+    }
+
+    fn radio_for_seed(&self, seed_uri: &str) -> BackendResult<PlaylistDetails> {
+        let seed = seed_uri.trim();
+        if !(seed.starts_with("spotify:track:")
+            || seed.starts_with("spotify:artist:")
+            || seed.starts_with("spotify:album:"))
+        {
+            return Err(format!(
+                "Radio seed must be a Spotify track, artist, or album URI: {seed}"
+            ));
+        }
+        let base = self
+            .playlist_details
+            .values()
+            .next()
+            .cloned()
+            .ok_or_else(|| "No mock playlist fixture".to_string())?;
+        let mut details = base.clone();
+        details.playlist.id = "radio-mock".into();
+        details.playlist.uri = "spotify:playlist:radio-mock".into();
+        details.playlist.name = format!("Radio · {}", seed.rsplit(':').next().unwrap_or(seed));
+        details.playlist.is_owned = false;
+        for track in &self.tracks {
+            if track.uri == seed {
+                details.track_list.retain(|t| t.uri != seed);
+                details.track_list.insert(0, track.clone());
+                break;
+            }
+        }
+        details.playlist.track_count = details.track_list.len() as u32;
+        Ok(details)
+    }
+
+    fn playlist_recommendations(
+        &self,
+        _playlist_uri: &str,
+        limit: u32,
+    ) -> BackendResult<Vec<Track>> {
+        let limit = limit.clamp(1, 50) as usize;
+        Ok(self.tracks.iter().rev().take(limit).cloned().collect())
+    }
+
+    fn related_artists(&self, artist_id: &str) -> BackendResult<Vec<Artist>> {
+        let key = artist_id
+            .strip_prefix("spotify:artist:")
+            .unwrap_or(artist_id.trim());
+        if key.is_empty() {
+            return Err("Artist id is empty".into());
+        }
+        Ok(self
+            .artists
+            .iter()
+            .filter(|a| a.id != key && a.uri != artist_id)
+            .take(6)
+            .cloned()
+            .collect())
+    }
+
+    fn track_credits(&self, track_uri: &str) -> BackendResult<TrackCredits> {
+        let track = self
+            .find_track(track_uri)
+            .ok_or_else(|| format!("Track not found: {track_uri}"))?;
+        let main_artist = track.artists.first().cloned().unwrap_or_else(|| ArtistRef {
+            id: "unknown".into(),
+            uri: "spotify:artist:unknown".into(),
+            name: "Unknown Artist".into(),
+            avatar: None,
+        });
+        let contributor =
+            |name: &str, role: &str, group: &str, uri: Option<String>| CreditContributor {
+                name: name.into(),
+                role: role.into(),
+                role_group: group.into(),
+                uri,
+                url: None,
+                has_ai_attribution: false,
+                avatar: None,
+            };
+        let contributors = vec![
+            contributor(
+                &main_artist.name,
+                "Main Artist",
+                "Artist",
+                Some(main_artist.uri.clone()),
+            ),
+            contributor(
+                &main_artist.name,
+                "Composer",
+                "Composition & Lyrics",
+                Some(main_artist.uri.clone()),
+            ),
+            contributor(
+                "Sam Ellery",
+                "Lyricist",
+                "Composition & Lyrics",
+                Some("spotify:artist:sam-ellery".into()),
+            ),
+            contributor(
+                "Dana Holt",
+                "Producer",
+                "Production & Engineering",
+                Some("spotify:artist:dana-holt".into()),
+            ),
+            contributor(
+                "Kai Voss",
+                "Mixer",
+                "Production & Engineering",
+                Some("spotify:artist:kai-voss".into()),
+            ),
+            contributor(
+                "Mara Quinn",
+                "Backing Vocals",
+                "Performers",
+                Some("spotify:artist:mara-quinn".into()),
+            ),
+            contributor("Theo Park", "Drums", "Performers", None),
+        ];
+        let mut groups: Vec<CreditGroup> = Vec::new();
+        for item in &contributors {
+            if let Some(group) = groups.iter_mut().find(|g| g.name == item.role_group) {
+                group.contributors.push(item.clone());
+            } else {
+                groups.push(CreditGroup {
+                    name: item.role_group.clone(),
+                    contributors: vec![item.clone()],
+                });
+            }
+        }
+        Ok(TrackCredits {
+            track_uri: track.uri,
+            groups,
+            contributors,
+            sources: vec!["Spline Music Publishing".into(), "Mock Records".into()],
+        })
+    }
+
+    fn user_profile(&self, user_id_or_uri: &str) -> BackendResult<UserProfile> {
+        let username = user_id_or_uri
+            .trim()
+            .strip_prefix("spotify:user:")
+            .unwrap_or(user_id_or_uri.trim())
+            .to_lowercase();
+        if username.is_empty() {
+            return Err("User id is empty".into());
+        }
+        self.mock_profiles()
+            .into_iter()
+            .find(|p| {
+                p.username.eq_ignore_ascii_case(&username)
+                    || p.id.eq_ignore_ascii_case(&username)
+                    || p.uri
+                        .eq_ignore_ascii_case(&format!("spotify:user:{username}"))
+            })
+            .ok_or_else(|| format!("Mock user not found: {user_id_or_uri}"))
+    }
+
+    fn search_users(&self, query: &str) -> BackendResult<Vec<UserRef>> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .mock_profiles()
+            .into_iter()
+            .filter(|p| {
+                p.name.to_lowercase().contains(&q)
+                    || p.username.to_lowercase().contains(&q)
+                    || p.id.to_lowercase().contains(&q)
+            })
+            .map(|p| UserRef {
+                id: p.id,
+                uri: p.uri,
+                name: p.name,
+                avatar: p.avatar,
+            })
+            .collect())
+    }
+
+    fn follow_user(&mut self, user_id_or_uri: &str) -> BackendResult<()> {
+        self.require_signed_in("following users")?;
+        let username = user_id_or_uri
+            .trim()
+            .strip_prefix("spotify:user:")
+            .unwrap_or(user_id_or_uri.trim())
+            .to_lowercase();
+        if username.is_empty() {
+            return Err("User id is empty".into());
+        }
+        if username != self.user.id.to_lowercase() {
+            self.mock_profiles()
+                .iter()
+                .find(|p| p.username.eq_ignore_ascii_case(&username))
+                .ok_or_else(|| format!("Mock user not found: {user_id_or_uri}"))?;
+        }
+        self.followed_users.insert(username);
+        Ok(())
+    }
+
+    fn unfollow_user(&mut self, user_id_or_uri: &str) -> BackendResult<()> {
+        self.require_signed_in("following users")?;
+        let username = user_id_or_uri
+            .trim()
+            .strip_prefix("spotify:user:")
+            .unwrap_or(user_id_or_uri.trim())
+            .to_lowercase();
+        self.followed_users.remove(&username);
+        Ok(())
+    }
+
+    fn followed_users(&self) -> BackendResult<Vec<UserRef>> {
+        self.require_signed_in("followed users")?;
+        let profiles = self.mock_profiles();
+        Ok(self
+            .followed_users
+            .iter()
+            .filter_map(|username| {
+                profiles
+                    .iter()
+                    .find(|p| p.username.eq_ignore_ascii_case(username))
+                    .map(|p| UserRef {
+                        id: p.id.clone(),
+                        uri: p.uri.clone(),
+                        name: p.name.clone(),
+                        avatar: p.avatar.clone(),
+                    })
+            })
+            .collect())
+    }
+
+    fn now_playing_panel(
+        &self,
+        track_uri: &str,
+        artist_uri: Option<&str>,
+    ) -> BackendResult<NpvPanel> {
+        let track = self
+            .find_track(track_uri)
+            .ok_or_else(|| format!("Track not found: {track_uri}"))?;
+        let artist_id = artist_uri
+            .map(|u| {
+                u.trim()
+                    .strip_prefix("spotify:artist:")
+                    .unwrap_or(u.trim())
+                    .to_string()
+            })
+            .or_else(|| track.artists.first().map(|a| a.id.clone()));
+        let artist = artist_id
+            .as_deref()
+            .and_then(|id| {
+                self.artists
+                    .iter()
+                    .find(|a| a.id == id || a.uri == format!("spotify:artist:{id}"))
+            })
+            .cloned()
+            .unwrap_or_else(|| self.artists[0].clone());
+        let bio = artist.bio.clone().unwrap_or_else(|| {
+            format!(
+                "{} makes music for long nights and open roads.",
+                artist.name
+            )
+        });
+        let avatar = artist.avatar.clone();
+        let panel = ArtistPanel {
+            artist: artist.clone(),
+            bio: Some(bio),
+            monthly_listeners: artist.monthly_listeners.or(Some(2_430_000)),
+            followers: artist.followers.or(Some(540_000)),
+            world_rank: Some(142),
+            top_cities: vec![
+                ArtistCity {
+                    city: "London".into(),
+                    country: Some("GB".into()),
+                    region: Some("ENG".into()),
+                    listeners: Some(39_650),
+                },
+                ArtistCity {
+                    city: "New York".into(),
+                    country: Some("US".into()),
+                    region: Some("NY".into()),
+                    listeners: Some(35_420),
+                },
+                ArtistCity {
+                    city: "Berlin".into(),
+                    country: Some("DE".into()),
+                    region: Some("BE".into()),
+                    listeners: Some(28_810),
+                },
+                ArtistCity {
+                    city: "Paris".into(),
+                    country: Some("FR".into()),
+                    region: None,
+                    listeners: Some(24_300),
+                },
+                ArtistCity {
+                    city: "Tokyo".into(),
+                    country: Some("JP".into()),
+                    region: None,
+                    listeners: Some(21_900),
+                },
+            ],
+            external_links: vec![
+                ExternalLink {
+                    name: "INSTAGRAM".into(),
+                    url: "https://instagram.com/example".into(),
+                },
+                ExternalLink {
+                    name: "WEBSITE".into(),
+                    url: "https://example.com".into(),
+                },
+            ],
+            header_image: Some(avatar.clone()),
+            verified: Some(true),
+        };
+        let credits = self.track_credits(&track.uri)?;
+        Ok(NpvPanel {
+            artist: Some(panel),
+            credits,
+            canvas_url: None,
+            preview_url: None,
+            concerts: vec![
+                Concert {
+                    title: format!("{}: Live", artist.name),
+                    uri: "spotify:concert:mock-1".into(),
+                    city: "London".into(),
+                    venue: Some("O2 Academy".into()),
+                    date: "2027-03-13T20:00-05:00".into(),
+                    artists: vec![track.artists.first().cloned().unwrap_or(ArtistRef {
+                        id: artist.id.clone(),
+                        uri: artist.uri.clone(),
+                        name: artist.name.clone(),
+                        avatar: None,
+                    })],
+                },
+                Concert {
+                    title: format!("{} at Nightfall Festival", artist.name),
+                    uri: "spotify:concert:mock-2".into(),
+                    city: "Berlin".into(),
+                    venue: Some("Astra Kulturhaus".into()),
+                    date: "2027-04-06T19:30+02:00".into(),
+                    artists: Vec::new(),
+                },
+            ],
+            merch: vec![
+                MerchItem {
+                    name: format!("{} Logo Tee", artist.name),
+                    price: Some("€28.00".into()),
+                    url: Some("https://shop.example.com/tee".into()),
+                    image: Some(avatar.clone()),
+                },
+                MerchItem {
+                    name: format!("{} Tour Poster", artist.name),
+                    price: Some("€18.00".into()),
+                    url: Some("https://shop.example.com/poster".into()),
+                    image: Some(avatar),
+                },
+            ],
+            related_videos: vec![RelatedVideo {
+                uri: "spotify:video:mock-1".into(),
+                title: format!("{} (Official Video)", track.name),
+                thumbnail: Some(track.cover.clone()),
+                artist: Some(artist.name.clone()),
+            }],
+        })
+    }
+
+    fn friend_activity(&self) -> BackendResult<Vec<FriendActivity>> {
+        self.require_signed_in("friend activity")?;
+        let now = mock_now_ms();
+        let make = |username: &str,
+                    name: &str,
+                    hue: u32,
+                    track: &Track,
+                    playing: bool,
+                    mins_ago: u64|
+         -> FriendActivity {
+            FriendActivity {
+                username: username.into(),
+                user_uri: format!("spotify:user:{username}"),
+                user_name: name.into(),
+                avatar: art(name, hue, "artist", "●"),
+                track_uri: track.uri.clone(),
+                track_name: track.name.clone(),
+                artist_name: track
+                    .artists
+                    .first()
+                    .map_or_else(String::new, |a| a.name.clone()),
+                artist_uri: track.artists.first().map(|a| a.uri.clone()),
+                cover: Some(track.cover.clone()),
+                context_uri: Some(track.album.uri.clone()),
+                context_name: Some(track.album.name.clone()),
+                is_playing: playing,
+                timestamp_ms: now.saturating_sub(mins_ago * 60_000),
+            }
+        };
+        let mut rows = Vec::new();
+        if let (Some(t1), Some(t2), Some(t3)) =
+            (self.tracks.get(1), self.tracks.get(3), self.tracks.get(5))
+        {
+            rows.push(make("maya", "Maya Chen", 285, t1, true, 1));
+            rows.push(make("jonas", "Jonas Berg", 200, t2, false, 6));
+            rows.push(make("priya", "Priya Nair", 40, t3, true, 12));
+        }
+        Ok(rows)
+    }
+
+    fn friend_hidden_state(&self, username: &str) -> BackendResult<FriendHiddenState> {
+        self.require_signed_in("friend activity privacy")?;
+        let username = username
+            .trim()
+            .strip_prefix("spotify:user:")
+            .unwrap_or(username.trim());
+        if username.is_empty() {
+            return Err("Username is empty".into());
+        }
+        let hidden = self.friend_hidden.get(username).copied().unwrap_or(false);
+        Ok(FriendHiddenState {
+            state: if hidden {
+                "HIDDEN_CAN_UNHIDE".into()
+            } else {
+                "VISIBLE_CAN_HIDE".into()
+            },
+            hidden,
+            can_hide: !hidden,
+            can_unhide: hidden,
+        })
+    }
+
+    fn friend_hide(&mut self, username: &str, hide: bool) -> BackendResult<()> {
+        self.require_signed_in("friend activity privacy")?;
+        let username = username
+            .trim()
+            .strip_prefix("spotify:user:")
+            .unwrap_or(username.trim())
+            .to_string();
+        if username.is_empty() {
+            return Err("Username is empty".into());
+        }
+        self.friend_hidden.insert(username, hide);
+        Ok(())
+    }
+
+    fn account_info(&self) -> BackendResult<AccountInfo> {
+        self.require_signed_in("account info")?;
+        Ok(AccountInfo {
+            id: self.user.id.clone(),
+            uri: self.user.uri.clone(),
+            username: self.user.id.clone(),
+            name: self.user.name.clone(),
+            avatar: self.user.avatar.clone(),
+            followers: Some(128),
+            following: Some(84),
+            product: Some("premium".into()),
+            plan_name: Some("Premium · Individual".into()),
+            plan_description: Some("Ad-free music listening".into()),
+            is_premium: Some(true),
+            country: Some("US".into()),
+            email: Some("alex@example.com".into()),
+        })
+    }
+
+    fn blend_create(&mut self) -> BackendResult<BlendInfo> {
+        self.require_signed_in("Blend creation")?;
+        Ok(BlendInfo {
+            invite_url: Some("https://open.spotify.com/blend/taste-match/SplineMockBlend01".into()),
+            invite_id: Some("SplineMockBlend01".into()),
+            playlist_uri: None,
+            title: Some("Start a Blend".into()),
+            subtitle: Some("Share this link with a friend".into()),
+            page_type: Some("PENDING_INVITATION".into()),
+            members: Vec::new(),
+            joined: false,
+        })
+    }
+
+    fn blend_join(&mut self, invite: &str) -> BackendResult<BlendInfo> {
+        self.require_signed_in("Blend joining")?;
+        if invite.trim().is_empty() {
+            return Err("Blend invitation is empty".into());
+        }
+        let profiles = self.mock_profiles();
+        let members = profiles
+            .iter()
+            .take(2)
+            .map(|p| BlendMember {
+                username: p.username.clone(),
+                name: p.name.clone(),
+                avatar: Some(p.avatar.clone()),
+            })
+            .collect();
+        Ok(BlendInfo {
+            invite_url: Some(invite.trim().to_string()),
+            invite_id: Some("SplineMockBlend01".into()),
+            playlist_uri: Some("spotify:playlist:blend-mock-01".into()),
+            title: Some("Alex + Maya Blend".into()),
+            subtitle: Some("Two listeners, one playlist".into()),
+            page_type: Some("ALREADY_JOINED".into()),
+            members,
+            joined: true,
+        })
+    }
+
+    fn blend_leave(&mut self, playlist_uri: &str) -> BackendResult<()> {
+        self.require_signed_in("Blend leaving")?;
+        if playlist_uri.trim().is_empty() {
+            return Err("Blend leave needs a playlist URI".into());
+        }
+        Ok(())
+    }
+
+    fn autoplay_context(&self, last_track_uri: &str) -> BackendResult<AutoplayPlan> {
+        let uri = if last_track_uri.starts_with("spotify:track:") {
+            last_track_uri.to_string()
+        } else {
+            format!("spotify:track:{}", last_track_uri.trim())
+        };
+        if uri == "spotify:track:" {
+            return Err("Autoplay needs a track URI".into());
+        }
+        if self.auth.authenticated && self.web_cookie {
+            let tracks = self.playlist_recommendations("spotify:playlist:mock", 8)?;
+            return Ok(AutoplayPlan {
+                source: "context-resolve".into(),
+                context_uri: Some(uri),
+                playlist_uri: None,
+                tracks,
+                message: None,
+            });
+        }
+        let details = self.radio_for_seed(&uri)?;
+        Ok(AutoplayPlan {
+            source: "radio".into(),
+            context_uri: Some(uri),
+            playlist_uri: Some(details.playlist.uri.clone()),
+            tracks: details.track_list,
+            message: Some("Used Spotify track radio as the autoplay fallback.".into()),
+        })
+    }
+
+    fn queue_clear(&mut self) -> BackendResult<()> {
+        self.queue.next.clear();
+        self.last_removed = None;
+        Ok(())
+    }
+
+    fn cache_info(&self) -> BackendResult<CacheInfo> {
+        Ok(CacheInfo {
+            path: self
+                .cache_path
+                .clone()
+                .unwrap_or_else(|| "memory://spline-mock-cache".into()),
+            exists: true,
+            bytes: self.mock_cache_bytes,
+            files: self.mock_cache_files,
+            limit_bytes: Some(5 * 1024 * 1024 * 1024),
+            note: Some(
+                "Encrypted audio cache: speeds up replay. Tracks still need a network connection to play."
+                    .into(),
+            ),
+        })
+    }
+
+    fn clear_cache(&mut self) -> BackendResult<()> {
+        self.mock_cache_bytes = 0;
+        self.mock_cache_files = 0;
+        Ok(())
+    }
+
+    fn prefetch(&mut self, tracks: &[Track]) -> BackendResult<PrefetchReport> {
+        if tracks.is_empty() {
+            return Err("No tracks to prefetch".into());
+        }
+        let requested = tracks.len() as u32;
+        let accepted = requested.min(20);
+        self.mock_cache_files = self.mock_cache_files.saturating_add(u64::from(accepted));
+        self.mock_cache_bytes = self
+            .mock_cache_bytes
+            .saturating_add(u64::from(accepted) * 4_500_000);
+        Ok(PrefetchReport {
+            requested,
+            accepted,
+            message: Some(
+                "Mock: queued tracks for the encrypted audio cache. Playback still needs network keys."
+                    .into(),
+            ),
+        })
+    }
+
+    fn offline_state(&self) -> OfflineState {
+        OfflineState {
+            offline: false,
+            reason: None,
+            engine_connected: Some(false),
+            can_play_streaming: self.auth.authenticated,
+            can_play_local: true,
+        }
+    }
+
+    fn search_web_tracks(
+        &self,
+        query: &str,
+        offset: u32,
+        limit: u32,
+    ) -> BackendResult<SearchResultSet> {
+        let mut result = self.search(query, "tracks")?;
+        let limit = limit.clamp(1, 50) as usize;
+        let start = offset as usize;
+        result.items = result.items.into_iter().skip(start).take(limit).collect();
+        result.source = Some("spline-mock-internal".into());
+        Ok(result)
+    }
+
     fn platform_info(&self) -> PlatformInfo {
         let mut capabilities = std::collections::BTreeMap::new();
         capabilities.insert("native".into(), true);
@@ -1891,4 +2795,69 @@ impl Backend for MockBackend {
             queue_changed: false,
         }
     }
+}
+
+fn browse_card_playlist(p: &Playlist) -> BrowseCard {
+    BrowseCard {
+        id: p.id.clone(),
+        uri: p.uri.clone(),
+        kind: "playlist".into(),
+        title: p.name.clone(),
+        subtitle: p
+            .description
+            .clone()
+            .unwrap_or_else(|| p.owner.name.clone()),
+        cover: p.cover.clone(),
+        round: false,
+        background_color: None,
+        playlist: Some(p.clone()),
+        album: None,
+        artist: None,
+        track: None,
+    }
+}
+
+fn browse_card_album(a: &Album) -> BrowseCard {
+    BrowseCard {
+        id: a.id.clone(),
+        uri: a.uri.clone(),
+        kind: "album".into(),
+        title: a.name.clone(),
+        subtitle: a
+            .artists
+            .iter()
+            .map(|x| x.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        cover: a.cover.clone(),
+        round: false,
+        background_color: None,
+        playlist: None,
+        album: Some(a.clone()),
+        artist: None,
+        track: None,
+    }
+}
+
+fn browse_card_artist(a: &Artist) -> BrowseCard {
+    BrowseCard {
+        id: a.id.clone(),
+        uri: a.uri.clone(),
+        kind: "artist".into(),
+        title: a.name.clone(),
+        subtitle: "Artist".into(),
+        cover: a.avatar.clone(),
+        round: true,
+        background_color: None,
+        playlist: None,
+        album: None,
+        artist: Some(a.clone()),
+        track: None,
+    }
+}
+
+fn mock_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

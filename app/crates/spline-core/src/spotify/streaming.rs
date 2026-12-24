@@ -2,17 +2,22 @@
 //! Audio streams through rodio/cpal. Playback also appears as a Connect device
 //! that Spotify clients can control remotely.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use librespot_connect::{ConnectConfig, Spirc};
+use librespot_audio::AudioFile;
+use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
 use librespot_core::authentication::Credentials;
 use librespot_core::cache::Cache;
 use librespot_core::config::{DeviceType, SessionConfig};
 use librespot_core::Session;
+use librespot_core::SpotifyUri;
+use librespot_metadata::audio::{AudioFileFormat, AudioItem};
 use librespot_playback::audio_backend::{self, Sink, SinkResult};
 use librespot_playback::config::{AudioFormat, Bitrate, PlayerConfig};
 use librespot_playback::convert::Converter;
@@ -21,9 +26,13 @@ use librespot_playback::mixer::softmixer::SoftMixer;
 use librespot_playback::mixer::{Mixer, MixerConfig};
 use librespot_playback::player::{self, Player};
 use tokio::sync::mpsc as tokio_mpsc;
+use tokio::sync::Semaphore;
 
 use crate::dsp::{DspChain, DSP_SAMPLE_RATE};
 use crate::models::AudioSettings;
+use crate::prefetch::{
+    choose_prefetch_format, PrefetchFormat, PREFETCH_CONCURRENCY, PREFETCH_MAX_TRACKS,
+};
 use crate::spotify::auth::AuthManager;
 use crate::spotify::config::SpotifyConfig;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
@@ -56,17 +65,52 @@ impl Sink for DspSink {
     }
 }
 
+/// A track URI with its Connect provider name.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct EngineQueueTrack {
+    pub uri: String,
+    pub provider: String,
+}
+
+/// Queue snapshot emitted by librespot's Connect state.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct EngineQueueSnapshot {
+    pub context_uri: String,
+    pub current: Option<EngineQueueTrack>,
+    pub next: Vec<EngineQueueTrack>,
+    pub prev: Vec<EngineQueueTrack>,
+    /// Revision hash computed with the same algorithm as librespot Spirc.
+    pub queue_revision: String,
+}
+
+/// One entry sent in a Connect `set_queue` command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineQueuePushEntry {
+    pub uri: String,
+    pub provider: String,
+    pub uid: String,
+}
+
 /// Snapshot updated from librespot player events.
 #[derive(Clone, Debug, Default)]
 pub struct EngineStatus {
     pub connected: bool,
     pub error: Option<String>,
     pub track_uri: Option<String>,
+    pub duration_ms: u64,
     pub paused: bool,
     pub position_ms: u64,
     pub volume: Option<u16>,
     pub last_event: Option<String>,
     pub seq: u64,
+    /// Last queue snapshot from Connect state.
+    pub queue_snapshot: Option<EngineQueueSnapshot>,
+    /// Increments when Connect emits a queue snapshot.
+    pub queue_seq: u64,
+    /// Error of the last best-effort Connect `set_queue` push.
+    pub last_queue_push_error: Option<String>,
+    /// Error of the last engine command.
+    pub last_command_error: Option<String>,
 }
 
 /// Shared state between the worker thread and the backend.
@@ -78,6 +122,20 @@ pub struct EngineShared {
 
 enum EngineCommand {
     Shutdown,
+    PlayQueue {
+        uris: Vec<String>,
+        start_index: usize,
+        start_playing: bool,
+    },
+    SetQueue {
+        next: Vec<EngineQueuePushEntry>,
+        prev: Vec<EngineQueuePushEntry>,
+        queue_revision: String,
+    },
+    Prefetch {
+        uris: Vec<String>,
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 /// Handle to the background librespot streaming player.
@@ -86,6 +144,8 @@ pub struct StreamingEngine {
     dsp: Arc<Mutex<DspChain>>,
     commands: tokio_mpsc::UnboundedSender<EngineCommand>,
     join: Option<JoinHandle<()>>,
+    has_audio_cache: bool,
+    prefetch_cancel: Option<Arc<AtomicBool>>,
 }
 
 impl StreamingEngine {
@@ -99,7 +159,11 @@ impl StreamingEngine {
     ) -> SpotifyResult<Self> {
         let access_token = auth.access_token()?;
         let settings = settings.validated();
-        let session_config = SessionConfig::default();
+        // Honour Spline's autoplay setting as the librespot session override.
+        let session_config = SessionConfig {
+            autoplay: Some(settings.autoplay),
+            ..SessionConfig::default()
+        };
         let device_id = session_config.device_id.clone();
         let device_name = config.device_name.clone();
         let dsp = Arc::new(Mutex::new(DspChain::new(settings.clone(), DSP_SAMPLE_RATE)));
@@ -113,6 +177,7 @@ impl StreamingEngine {
         let (ready_tx, ready_rx) = std_mpsc::channel::<Result<(), String>>();
         let seq = Arc::new(AtomicU64::new(0));
         let seq_worker = Arc::clone(&seq);
+        let has_audio_cache = cache_dir.is_some();
         let join = std::thread::Builder::new()
             .name("spline-spotify-engine".into())
             .spawn(move || {
@@ -140,14 +205,72 @@ impl StreamingEngine {
                     )
                     .await;
                     match result {
-                        Ok((spirc, spirc_task, _player)) => {
+                        Ok((spirc, spirc_task, _player, session)) => {
                             if let Ok(mut status) = shared_worker.status.lock() {
                                 status.connected = true;
+                                status.last_event = Some("engine_started".into());
                             }
                             let _ = ready_tx.send(Ok(()));
                             tokio::spawn(spirc_task);
-                            if command_rx.recv().await.is_some() {
-                                let _ = spirc.shutdown();
+                            while let Some(command) = command_rx.recv().await {
+                                match command {
+                                    EngineCommand::Shutdown => {
+                                        let _ = spirc.shutdown();
+                                        break;
+                                    }
+                                    EngineCommand::PlayQueue {
+                                        uris,
+                                        start_index,
+                                        start_playing,
+                                    } => {
+                                        if uris.is_empty() {
+                                            continue;
+                                        }
+                                        let request = LoadRequest::from_tracks(
+                                            uris,
+                                            LoadRequestOptions {
+                                                start_playing,
+                                                seek_to: 0,
+                                                context_options: None,
+                                                playing_track: Some(PlayingTrack::Index(
+                                                    start_index as u32,
+                                                )),
+                                            },
+                                        );
+                                        if let Err(err) = spirc.load(request) {
+                                            if let Ok(mut status) = shared_worker.status.lock() {
+                                                status.last_command_error =
+                                                    Some(format!("engine play_queue: {err}"));
+                                            }
+                                        }
+                                    }
+                                    EngineCommand::SetQueue {
+                                        next,
+                                        prev,
+                                        queue_revision,
+                                    } => {
+                                        let session = session.clone();
+                                        let shared = Arc::clone(&shared_worker);
+                                        tokio::spawn(async move {
+                                            let result = push_set_queue(
+                                                &session,
+                                                &next,
+                                                &prev,
+                                                &queue_revision,
+                                            )
+                                            .await;
+                                            if let Ok(mut status) = shared.status.lock() {
+                                                status.last_queue_push_error = result.err();
+                                            }
+                                        });
+                                    }
+                                    EngineCommand::Prefetch { uris, cancel } => {
+                                        let session = session.clone();
+                                        tokio::spawn(async move {
+                                            run_prefetch(session, uris, cancel).await;
+                                        });
+                                    }
+                                }
                             }
                         }
                         Err(err) => {
@@ -166,6 +289,8 @@ impl StreamingEngine {
                 dsp,
                 commands,
                 join: Some(join),
+                has_audio_cache,
+                prefetch_cancel: None,
             }),
             Ok(Err(err)) => Err(SpotifyError::Playback(err)),
             Err(_) => Err(SpotifyError::Playback(
@@ -184,6 +309,78 @@ impl StreamingEngine {
         self.shared.status.lock().map_or_default(|s| s.clone())
     }
 
+    /// True when the engine session was started with an encrypted audio cache.
+    #[must_use]
+    pub fn has_audio_cache(&self) -> bool {
+        self.has_audio_cache
+    }
+
+    /// Replace the librespot playback context with an overlay queue and start
+    /// playing at `start_index`.
+    pub fn play_queue(
+        &self,
+        uris: Vec<String>,
+        start_index: usize,
+        start_playing: bool,
+    ) -> SpotifyResult<()> {
+        self.commands
+            .send(EngineCommand::PlayQueue {
+                uris,
+                start_index,
+                start_playing,
+            })
+            .map_err(|_| SpotifyError::Playback("Spotify engine is not running".into()))
+    }
+
+    /// Ask Connect to update the queue with a best-effort `set_queue` command.
+    pub fn push_set_queue(
+        &self,
+        next: Vec<EngineQueuePushEntry>,
+        prev: Vec<EngineQueuePushEntry>,
+        queue_revision: String,
+    ) -> SpotifyResult<()> {
+        self.commands
+            .send(EngineCommand::SetQueue {
+                next,
+                prev,
+                queue_revision,
+            })
+            .map_err(|_| SpotifyError::Playback("Spotify engine is not running".into()))
+    }
+
+    /// Start warming the encrypted audio cache for the given track URIs.
+    /// A previous prefetch job is cancelled. Returns the accepted count.
+    pub fn prefetch_tracks(&mut self, uris: Vec<String>) -> SpotifyResult<u32> {
+        if !self.has_audio_cache {
+            return Err(SpotifyError::Playback(
+                "The encrypted audio cache is not enabled. Set a cache folder first.".into(),
+            ));
+        }
+        let status = self.status();
+        if !status.connected {
+            return Err(SpotifyError::Playback(
+                "The Spotify streaming engine is not connected.".into(),
+            ));
+        }
+        if let Some(old) = self.prefetch_cancel.take() {
+            old.store(true, Ordering::SeqCst);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let accepted = uris.len().min(PREFETCH_MAX_TRACKS) as u32;
+        self.prefetch_cancel = Some(Arc::clone(&cancel));
+        self.commands
+            .send(EngineCommand::Prefetch { uris, cancel })
+            .map_err(|_| SpotifyError::Playback("Spotify engine is not running".into()))?;
+        Ok(accepted)
+    }
+
+    /// Cancel a running prefetch job.
+    pub fn cancel_prefetch(&mut self) {
+        if let Some(cancel) = self.prefetch_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Apply new DSP settings to the running player without restarting.
     pub fn set_audio_settings(&mut self, settings: AudioSettings) {
         if let Ok(mut chain) = self.dsp.lock() {
@@ -192,6 +389,7 @@ impl StreamingEngine {
     }
 
     pub fn shutdown(&mut self) {
+        self.cancel_prefetch();
         let _ = self.commands.send(EngineCommand::Shutdown);
         if let Some(join) = self.join.take() {
             let _ = join.join();
@@ -201,6 +399,9 @@ impl StreamingEngine {
 
 impl Drop for StreamingEngine {
     fn drop(&mut self) {
+        if let Some(cancel) = self.prefetch_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
         let _ = self.commands.send(EngineCommand::Shutdown);
     }
 }
@@ -220,6 +421,7 @@ async fn start_inner(
         Spirc,
         impl std::future::Future<Output = ()> + Send + 'static,
         Arc<Player>,
+        Session,
     ),
     String,
 > {
@@ -249,9 +451,10 @@ async fn start_inner(
         bitrate: Bitrate::default(),
         gapless: settings.gapless,
         normalisation: false,
-        position_update_interval: Some(Duration::from_millis(1000)),
+        position_update_interval: Some(Duration::from_millis(500)),
         ..Default::default()
     };
+    let dsp_sink = Arc::clone(&dsp);
     let player = Player::new(
         player_config,
         session.clone(),
@@ -260,11 +463,11 @@ async fn start_inner(
             let inner = backend(None, AudioFormat::default());
             Box::new(DspSink {
                 inner,
-                chain: Arc::clone(&dsp),
+                chain: Arc::clone(&dsp_sink),
             })
         },
     );
-    spawn_event_task(player.clone(), Arc::clone(&shared), seq);
+    spawn_event_task(player.clone(), Arc::clone(&shared), seq, Arc::clone(&dsp));
     let connect_config = ConnectConfig {
         name: device_name,
         device_type: DeviceType::Computer,
@@ -272,33 +475,69 @@ async fn start_inner(
         is_group: false,
         disable_volume: false,
         volume_steps: 64,
-        emit_set_queue_events: false,
+        emit_set_queue_events: true,
     };
+    let session_for_commands = session.clone();
     let (spirc, spirc_task) =
         Spirc::new(connect_config, session, credentials, player.clone(), mixer)
             .await
             .map_err(|e| format!("initialize spirc: {e}"))?;
-    Ok((spirc, spirc_task, player))
+    Ok((spirc, spirc_task, player, session_for_commands))
 }
 
-fn spawn_event_task(player: Arc<Player>, shared: Arc<EngineShared>, seq: Arc<AtomicU64>) {
+enum FadeAction {
+    TrackChanged(u64),
+    TrackStart(u64, u64),
+    Position(u64, u64),
+    Stopped,
+}
+
+fn spawn_event_task(
+    player: Arc<Player>,
+    shared: Arc<EngineShared>,
+    seq: Arc<AtomicU64>,
+    dsp: Arc<Mutex<DspChain>>,
+) {
     let mut channel = player.get_player_event_channel();
     tokio::spawn(async move {
         while let Some(event) = channel.recv().await {
             let next_seq = seq.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Ok(mut status) = shared.status.lock() {
+            let action = {
+                let Ok(mut status) = shared.status.lock() else {
+                    continue;
+                };
                 status.seq = next_seq;
+                let prev_track = status.track_uri.clone();
+                let prev_event = status.last_event.clone();
+                let duration = status.duration_ms;
                 match event {
                     player::PlayerEvent::Playing {
                         track_id,
                         position_ms,
                         ..
                     } => {
+                        let uri = track_id.to_uri();
+                        let is_new_track = prev_track.as_deref() != Some(uri.as_str())
+                            || matches!(
+                                prev_event.as_deref(),
+                                Some(
+                                    "loading"
+                                        | "track_changed"
+                                        | "stopped"
+                                        | "end_of_track"
+                                        | "unavailable"
+                                )
+                            );
                         status.connected = true;
                         status.paused = false;
-                        status.track_uri = Some(track_id.to_uri());
+                        status.track_uri = Some(uri);
                         status.position_ms = u64::from(position_ms);
                         status.last_event = Some("playing".into());
+                        Some(if is_new_track {
+                            FadeAction::TrackStart(u64::from(position_ms), duration)
+                        } else {
+                            FadeAction::Position(u64::from(position_ms), duration)
+                        })
                     }
                     player::PlayerEvent::Paused {
                         track_id,
@@ -309,6 +548,7 @@ fn spawn_event_task(player: Arc<Player>, shared: Arc<EngineShared>, seq: Arc<Ato
                         status.track_uri = Some(track_id.to_uri());
                         status.position_ms = u64::from(position_ms);
                         status.last_event = Some("paused".into());
+                        Some(FadeAction::Position(u64::from(position_ms), duration))
                     }
                     player::PlayerEvent::Loading {
                         track_id,
@@ -318,6 +558,7 @@ fn spawn_event_task(player: Arc<Player>, shared: Arc<EngineShared>, seq: Arc<Ato
                         status.track_uri = Some(track_id.to_uri());
                         status.position_ms = u64::from(position_ms);
                         status.last_event = Some("loading".into());
+                        Some(FadeAction::Position(u64::from(position_ms), duration))
                     }
                     player::PlayerEvent::Seeked {
                         track_id,
@@ -337,37 +578,275 @@ fn spawn_event_task(player: Arc<Player>, shared: Arc<EngineShared>, seq: Arc<Ato
                         status.track_uri = Some(track_id.to_uri());
                         status.position_ms = u64::from(position_ms);
                         status.last_event = Some("position".into());
+                        Some(FadeAction::Position(u64::from(position_ms), duration))
                     }
                     player::PlayerEvent::TrackChanged { audio_item } => {
+                        let duration = u64::from(audio_item.duration_ms);
                         status.track_uri = Some(audio_item.track_id.to_uri());
+                        status.duration_ms = duration;
                         status.last_event = Some("track_changed".into());
+                        Some(FadeAction::TrackChanged(duration))
                     }
                     player::PlayerEvent::VolumeChanged { volume } => {
                         status.volume = Some(volume);
                         status.last_event = Some("volume".into());
+                        None
                     }
                     player::PlayerEvent::SessionConnected { .. } => {
                         status.connected = true;
                         status.last_event = Some("session_connected".into());
+                        None
                     }
                     player::PlayerEvent::SessionDisconnected { .. } => {
                         status.connected = false;
                         status.last_event = Some("session_disconnected".into());
+                        None
                     }
                     player::PlayerEvent::Stopped { .. } => {
                         status.paused = true;
                         status.last_event = Some("stopped".into());
+                        Some(FadeAction::Stopped)
                     }
                     player::PlayerEvent::EndOfTrack { .. } => {
                         status.last_event = Some("end_of_track".into());
+                        Some(FadeAction::Stopped)
                     }
                     player::PlayerEvent::Unavailable { .. } => {
                         status.paused = true;
                         status.last_event = Some("unavailable".into());
+                        Some(FadeAction::Stopped)
                     }
-                    _ => {}
+                    player::PlayerEvent::SetQueue {
+                        context_uri,
+                        current_track,
+                        next_tracks,
+                        prev_tracks,
+                    } => {
+                        let next: Vec<EngineQueueTrack> = next_tracks
+                            .into_iter()
+                            .map(|t| EngineQueueTrack {
+                                uri: t.uri,
+                                provider: t.provider,
+                            })
+                            .collect();
+                        let revision = queue_revision_for(&next);
+                        status.queue_snapshot = Some(EngineQueueSnapshot {
+                            context_uri,
+                            current: current_track.map(|t| EngineQueueTrack {
+                                uri: t.uri,
+                                provider: t.provider,
+                            }),
+                            next,
+                            prev: prev_tracks
+                                .into_iter()
+                                .map(|t| EngineQueueTrack {
+                                    uri: t.uri,
+                                    provider: t.provider,
+                                })
+                                .collect(),
+                            queue_revision: revision,
+                        });
+                        status.queue_seq = status.queue_seq.saturating_add(1);
+                        None
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(action) = action {
+                if let Ok(mut chain) = dsp.lock() {
+                    match action {
+                        FadeAction::TrackChanged(duration) => chain.on_track_changed(duration),
+                        FadeAction::TrackStart(position, duration) => {
+                            chain.on_position(position, duration);
+                            chain.on_track_start(position, duration);
+                        }
+                        FadeAction::Position(position, duration) => {
+                            chain.on_position(position, duration);
+                        }
+                        FadeAction::Stopped => chain.on_stopped(),
+                    }
                 }
             }
         }
     });
+}
+
+fn queue_revision_for(next: &[EngineQueueTrack]) -> String {
+    let mut state = DefaultHasher::new();
+    for track in next {
+        track.uri.hash(&mut state);
+    }
+    state.finish().to_string()
+}
+
+fn queue_entry_json(entry: &EngineQueuePushEntry) -> serde_json::Value {
+    let provider = if entry.provider.is_empty() {
+        "context"
+    } else {
+        entry.provider.as_str()
+    };
+    let mut metadata = serde_json::Map::new();
+    if provider == "queue" {
+        metadata.insert("is_queued".into(), serde_json::Value::String("true".into()));
+    }
+    serde_json::json!({
+        "uri": entry.uri,
+        "provider": provider,
+        "uid": entry.uid,
+        "metadata": serde_json::Value::Object(metadata),
+    })
+}
+
+async fn push_set_queue(
+    session: &Session,
+    next: &[EngineQueuePushEntry],
+    prev: &[EngineQueuePushEntry],
+    queue_revision: &str,
+) -> Result<(), String> {
+    let device_id = session.device_id().to_string();
+    let endpoint = format!("/connect-state/v1/player/command/from/{device_id}/to/{device_id}");
+    let command_id = format!(
+        "{:016x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+    );
+    let body = serde_json::json!({
+        "command": {
+            "endpoint": "set_queue",
+            "next_tracks": next.iter().map(queue_entry_json).collect::<Vec<_>>(),
+            "prev_tracks": prev.iter().map(queue_entry_json).collect::<Vec<_>>(),
+            "queue_revision": queue_revision,
+            "logging_params": {
+                "command_id": command_id,
+                "device_id": device_id,
+            },
+        }
+    });
+    let body_bytes =
+        serde_json::to_vec(&body).map_err(|err| format!("serialize set_queue: {err}"))?;
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    );
+    session
+        .spclient()
+        .request(
+            &http::Method::POST,
+            &endpoint,
+            Some(headers),
+            Some(&body_bytes),
+        )
+        .await
+        .map_err(|err| format!("Connect set_queue failed: {err}"))?;
+    Ok(())
+}
+
+fn prefetch_format_to_audio(format: PrefetchFormat) -> AudioFileFormat {
+    match format {
+        PrefetchFormat::Ogg96 => AudioFileFormat::OGG_VORBIS_96,
+        PrefetchFormat::Ogg160 => AudioFileFormat::OGG_VORBIS_160,
+        PrefetchFormat::Ogg320 => AudioFileFormat::OGG_VORBIS_320,
+        PrefetchFormat::Mp3_256 => AudioFileFormat::MP3_256,
+        PrefetchFormat::Mp3_320 => AudioFileFormat::MP3_320,
+        PrefetchFormat::Mp3_160 => AudioFileFormat::MP3_160,
+        PrefetchFormat::Mp3_96 => AudioFileFormat::MP3_96,
+    }
+}
+
+fn available_prefetch_formats(item: &AudioItem) -> Vec<PrefetchFormat> {
+    let candidates = [
+        PrefetchFormat::Ogg96,
+        PrefetchFormat::Ogg160,
+        PrefetchFormat::Ogg320,
+        PrefetchFormat::Mp3_256,
+        PrefetchFormat::Mp3_320,
+        PrefetchFormat::Mp3_160,
+        PrefetchFormat::Mp3_96,
+    ];
+    candidates
+        .into_iter()
+        .filter(|format| item.files.get(&prefetch_format_to_audio(*format)).is_some())
+        .collect()
+}
+
+fn default_bitrate_kbps() -> u16 {
+    match Bitrate::default() {
+        Bitrate::Bitrate96 => 96,
+        Bitrate::Bitrate160 => 160,
+        Bitrate::Bitrate320 => 320,
+    }
+}
+
+/// Warm the encrypted audio cache for one track. No audio key is requested and
+/// no decrypted data is written.
+async fn warm_one_track(session: &Session, uri: &str, cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("prefetch cancelled".into());
+    }
+    let cache = session
+        .cache()
+        .ok_or_else(|| "audio cache is not configured".to_string())?;
+    let uri = SpotifyUri::from_uri(uri).map_err(|err| format!("invalid track URI: {err}"))?;
+    let item = AudioItem::get_file(session, uri)
+        .await
+        .map_err(|err| format!("track metadata failed: {err}"))?;
+    let available = available_prefetch_formats(&item);
+    let (format, bytes_per_second) = choose_prefetch_format(default_bitrate_kbps(), &available)
+        .ok_or_else(|| "no supported audio format".to_string())?;
+    let audio_format = prefetch_format_to_audio(format);
+    let file_id = *item
+        .files
+        .get(&audio_format)
+        .ok_or_else(|| "selected audio format is missing".to_string())?;
+    if cache.file(file_id).is_some() {
+        return Ok(());
+    }
+    let file = AudioFile::open(session, file_id, bytes_per_second)
+        .await
+        .map_err(|err| format!("download start failed: {err}"))?;
+    if file.is_cached() {
+        return Ok(());
+    }
+    let controller = file
+        .get_stream_loader_controller()
+        .map_err(|err| format!("stream controller failed: {err}"))?;
+    let length = controller.len();
+    tokio::task::spawn_blocking(move || controller.fetch_next_and_wait(length, length))
+        .await
+        .map_err(|err| format!("download task failed: {err}"))?
+        .map_err(|err| format!("encrypted download failed: {err}"))?;
+    // AudioFile::open saves the file to the cache from a spawned task after
+    // the full range arrives. Wait briefly for that hand-off.
+    for _ in 0..100 {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("prefetch cancelled".into());
+        }
+        if cache.file(file_id).is_some() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Err("encrypted cache save did not complete".into())
+}
+
+async fn run_prefetch(session: Session, uris: Vec<String>, cancel: Arc<AtomicBool>) {
+    let semaphore = Arc::new(Semaphore::new(PREFETCH_CONCURRENCY));
+    for uri in uris.into_iter().take(PREFETCH_MAX_TRACKS) {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
+            break;
+        };
+        let session = session.clone();
+        let cancel = Arc::clone(&cancel);
+        tokio::spawn(async move {
+            if !cancel.load(Ordering::SeqCst) {
+                let _ = warm_one_track(&session, &uri, &cancel).await;
+            }
+            drop(permit);
+        });
+    }
 }

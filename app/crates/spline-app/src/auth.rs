@@ -185,6 +185,15 @@ impl SplineApp {
                 self.profile_open = false;
                 self.dialog = None;
                 self.context_menu = None;
+                self.side_open = false;
+                self.web_cookie_input.clear();
+                self.cookie_pending = None;
+                self.friends_cache = None;
+                self.friends_loaded = false;
+                self.friend_hidden.clear();
+                self.account_info_cache = None;
+                self.followed_users_cache = None;
+                self.user_profile_cache = None;
                 self.toasts.clear();
                 self.lyrics = None;
                 self.lyrics_error = None;

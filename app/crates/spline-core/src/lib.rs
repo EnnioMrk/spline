@@ -8,6 +8,8 @@ pub mod fixtures;
 pub mod local;
 pub mod local_player;
 pub mod models;
+pub mod prefetch;
+pub mod queue;
 pub mod spotify;
 pub mod storage;
 pub mod theme;

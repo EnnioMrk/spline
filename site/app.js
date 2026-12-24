@@ -87,4 +87,75 @@
     selectOS(detectOS(), false);
   }
 
+  // ----- Direct downloads (same-origin files; macOS default for unknown OS) -----
+  const DOWNLOADS = {
+    macos: {
+      href: 'download/spline-macos-universal.tar.gz',
+      label: 'Download for macOS',
+      name: 'macOS universal',
+    },
+    windows: {
+      href: 'download/spline-windows-x64.zip',
+      label: 'Download for Windows',
+      name: 'Windows x64',
+    },
+    linux: {
+      href: 'download/spline-linux-x64.tar.gz',
+      label: 'Download for Linux',
+      name: 'Linux x64',
+    },
+  };
+
+  const detectDownloadOS = () => {
+    const platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+    const ua = navigator.userAgent || '';
+    if (/android/i.test(ua)) return 'macos';
+    if (/win/i.test(platform) || /windows/i.test(ua)) return 'windows';
+    if (/linux/i.test(platform) || /linux/i.test(ua)) return 'linux';
+    if (/mac|iphone|ipad|ipod/i.test(platform) || /mac os x|macintosh/i.test(ua)) return 'macos';
+    return 'macos';
+  };
+
+  const os = detectDownloadOS();
+  const target = DOWNLOADS[os];
+  document.querySelectorAll('[data-download-main]').forEach((link) => {
+    link.setAttribute('href', target.href);
+    link.setAttribute('download', '');
+    link.setAttribute('aria-label', `Download Spline for ${target.name}`);
+    const label = link.querySelector('.js-dl-label');
+    if (label) label.textContent = target.label;
+    if (link.getAttribute('data-download-main') === 'rail') {
+      link.setAttribute('title', `Download Spline for ${target.name}`);
+    }
+  });
+
+  // ----- Honest file sizes from same-site direct files (HEAD only) -----
+  const formatBytes = (bytes) => {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let value = bytes;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit += 1;
+    }
+    return `${value >= 10 || unit === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+  };
+
+  document.querySelectorAll('[data-file-size]').forEach(async (el) => {
+    const path = el.getAttribute('data-file-size');
+    if (!path) return;
+    try {
+      const res = await fetch(path, { method: 'HEAD', cache: 'no-store' });
+      if (!res.ok) {
+        el.textContent = 'not attached yet';
+        return;
+      }
+      const size = formatBytes(Number(res.headers.get('content-length')));
+      el.textContent = size ? `${size} · direct download` : 'direct download';
+    } catch (_) {
+      el.textContent = 'direct download';
+    }
+  });
+
 })();

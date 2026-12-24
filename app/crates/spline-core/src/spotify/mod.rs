@@ -6,6 +6,9 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod http;
+pub mod internal;
+pub mod internal_api;
+pub mod internal_pq;
 pub mod lyrics;
 #[cfg(feature = "streaming")]
 pub mod streaming;

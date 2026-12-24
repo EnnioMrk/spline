@@ -15,13 +15,16 @@ Motion values follow `src/ui/motion.ts` (200 ms page/dialog, 100 ms menu,
 400/38/0.8 style spring approximations via damped/exponential approach).
 Reduced motion is honored (`Settings > Appearance` or `SPLINE_REDUCED_MOTION`).
 
-Screenshots: `docs/screenshots/*.png` (116 files: 114 current script scenes +
-2 Linux harness shots, from the final release binary), captured by
+Screenshots: `docs/screenshots/*.png` (158 files: 156 current script scenes +
+2 Linux harness shots, from the v0.2.0 release binary), captured by
 `scripts/screenshots.sh` (1440x900 and 1024x700, dark + light, every
 scene/overlay/state). Strand s9 added Show, Audiobook, search Shows/Episodes/
 Audiobooks, Library Shows/Audiobooks, local scan/error, expanded edit dialog,
 Import tracks, expanded Settings Playback + scroll, Settings Desktop, and
-Miniplayer shots. The set includes `gate-*` (signed-out,
+Miniplayer shots. Strand s17 added Browse, browse page, radio, recommended
+shelf, related artists, credits, user search, user profile, Settings Account
+advanced, Friend Activity, Now Playing, Blend, Settings Playback fade/autoplay,
+and Settings Storage/offline shots. The set includes `gate-*` (signed-out,
 error, waiting, light, real backend no token), tooltip, search history,
 settings search states, About artist, toast, menus, 1024 dialogs, plus GPU
 effects shots `home-ribbons-*` and `fullscreen-veil-*` captured under Xvfb
@@ -33,6 +36,9 @@ Scene selector: `SPLINE_SCENE`, `SPLINE_THEME`, `SPLINE_WINDOW_SIZE`,
 `SPLINE_LOCAL_FOLDER`, `SPLINE_SETTINGS_TAB`, `SPLINE_SETTINGS_QUERY`,
 `SPLINE_SETTINGS_SCROLL`, `SPLINE_MINI_POS`, `SPLINE_DISABLE_NATIVE`,
 `SPLINE_TOAST`, `SPLINE_MENU`.
+
+Current v0.2.0 test count: 204 tests pass (`cargo test --workspace`; see the
+s10 release-prep addendum in `docs/PARITY-FINAL.md`).
 
 ## A. Window, frame, global surfaces
 
@@ -177,7 +183,7 @@ Scene selector: `SPLINE_SCENE`, `SPLINE_THEME`, `SPLINE_WINDOW_SIZE`,
 | SET-09 | Drop | Discord dropped |
 | SET-10 | Drop | YouTube dropped |
 | SET-11 | Drop | Storage manager dropped |
-| SET-12 | Adapt | 54 px accent logo mark, `Spline`, `Version 0.1.2` pill, 2-line lead describing the standalone native Rust desktop client (Spicetify is legacy/secondary), 5 info rows (Client, Spotify version, Spicetify version, Last probe check, Updates and links with `Spicetify docs` + `Spotify` border buttons), footer; update check omitted (no updater) |
+| SET-12 | Adapt | 54 px accent logo mark, `Spline`, `Version 0.2.0` pill, 2-line lead describing the standalone native Rust desktop client (Spicetify is legacy/secondary), 5 info rows (Client, Spotify version, Spicetify version, Last probe check, Updates and links with `Spicetify docs` + `Spotify` border buttons), footer; update check omitted (no updater) |
 
 ## J. Other dialogs and overlays
 
@@ -271,7 +277,7 @@ The row-by-row close-out against `docs/PARITY-AUDIT.md` Part 2 is in
 | Library Shows/Audiobooks tabs | Implemented | 6 tabs, grid/list cards, counts in subtitles, context menus, empty state Find shows/audiobooks; shots `library-shows-*`, `library-audiobooks-*` |
 | Playlist cover/visibility/delete/import | Implemented | Edit dialog cover picker (rfd) + upload (backend JPEG/256 KiB validation), public toggle for owned, delete confirm -> `playlist_delete`; Import tracks dialog -> `playlist_import`; playlist context menu exposes Import; shots `dialog-edit-*`, `dialog-import-*` |
 | Local Files folder/scan/playback | Implemented* | Choose folder (rfd), Scan, folder echo, inline errors, tracks with title/artist/album/duration, real `file://` playback path; shots `local-scan-*`, `local-scan-error-*`. Local path does not apply DSP and plays one file at a time |
-| Settings > Playback | Implemented | 6-band EQ sliders (-12..+12 dB), Reset flat, enable toggle; Normalize; Gapless; speed 0.5..3.5x with pitch note; cache folder choose/clear; Pause on device change; Auto-play toggle removed; persisted via backend; shots `settings-playback-*`, `settings-playback-scroll-*` |
+| Settings > Playback | Implemented | 6-band EQ sliders (-12..+12 dB), Reset flat, enable toggle; Normalize; Gapless; Autoplay; speed 0.5..3.5x with pitch note; Fade in/out 0..12 s; cache folder choose/clear; Pause on device change; Storage & offline card; persisted via backend; shots `settings-playback-*`, `settings-playback-crossfade-*`, `settings-storage-*` |
 | OS media controls (souvlaki) | Implemented* | MPRIS/SMTC/Now Playing metadata/playback publication and command mapping; headless-safe; Linux runtime verified without session bus; real desktop sessions LIVE-UNTESTED |
 | Desktop notifications | Implemented* | notify-rust on track change; Settings > Desktop toggle, default on; headless-safe |
 | System tray | Implemented* | tray-icon StatusNotifierItem menu Play/Pause, Next, Previous, Show/Hide, Quit; Settings > Desktop toggle, default on; needs tray host + D-Bus |
@@ -289,3 +295,38 @@ crossfade, offline, friends, Jam, Browse, radio/recommendations, credits, and
 permanent playlist delete remain unavailable through the public API. Queue
 mutation endpoints stay unsupported. Visual reference parity items from s8
 keep their earlier notes.
+
+
+## UI feature parity (strand s17)
+
+Screens: `crates/spline-app/src/browse.rs` (Browse grid and category page),
+`side.rs` (Now Playing panel and Friend Activity drawer), `userprofile.rs`
+(public user profile), `credits.rs` (track credits dialog), plus additions in
+`artist.rs`, `collection.rs`, `search.rs`, `overlays.rs`, `queue.rs`,
+`fullscreen.rs`, `state.rs` and `backend_worker.rs`.
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Browse rail entry + grid | Implemented | New `Route::Browse` rail item with compass icon; `browse_all` category cards and shelves; loading skeleton, error + retry; opens category pages; context menus on shelf cards; shots `browse-*` |
+| Browse category page | Implemented | `browse_page` header title/subtitle/color/image, shelves of playlist/album/artist/track cards, `browse_section` Load more paging, card play/open/context menus; `Route::BrowsePage(uri)` in history/back/forward; shots `browse-page-*` |
+| Radio | Implemented | Go to radio in track, album, and artist menus plus Start radio button on artist page; `radio_for_seed` opens the resulting playlist with Play; shots `radio-*` |
+| Playlist recommendations | Implemented | Playlist page Recommended shelf from `playlist_recommendations` with Add to playlist, Add to queue, More menu, click-to-play; loading/error/empty; shots `playlist-recommended-*` |
+| Autoplay toggle | Implemented | Settings > Playback toggle bound to `AudioSettings.autoplay` and persisted via `set_audio_settings`; engine continuation path; shot `settings-playback-crossfade-*` |
+| Related artists | Implemented | Artist page Fans also like round avatar cards from `related_artists`; open artist and context menu; shot `artist-related-*` |
+| Track credits | Implemented | Show credits in track menu and Now Playing panel; Credits dialog with grouped roles, contributor rows, artist links, AI badge, sources, loading/error; shots `dialog-credits-*` |
+| User search | Implemented | Users filter routes through backend `search_page`/`searchUsers`; user rows with avatar, name, @handle open `Route::User`; shot `search-users-*` |
+| User profile | Implemented | `user_profile` page with avatar, name, followers/following, public playlist grid, Follow/Unfollow (`follow_user`/`unfollow_user` with real error toast), Open in Spotify, Copy link; shots `user-profile-*` |
+| Account settings | Implemented | Account info plan/followers from `account_info` when available; Advanced account secure masked `sp_dc` field (Save/Clear via `set_web_cookie`/`clear_web_cookie`), `web_token_status` Missing/Anonymous/User pill, help copy, Private session documented as unavailable; followed users list with profile links; shots `settings-account-*` |
+| Friend Activity | Implemented | Right drawer tab from player bar/fullscreen; polls `friend_activity` every 60 s while visible and on focus; avatar/name/track/artist/context/timestamp/playing; empty state explains optional web cookie; error + retry; per-friend hide/show via `friend_hidden_state`/`friend_hide`; never persisted; shots `friends-*` |
+| Now Playing side panel | Implemented | Toggle from player bar and fullscreen; right sidebar with track header, About the artist (stats, top cities, bio, external links), Credits + Show all, Next in queue, On tour, Merch, related videos/canvas/preview when present; `now_playing_panel` cached per track with loading/error; queue-style drawer motion; shots `nowplaying-*` |
+| Blend | Implemented | Real Blend dialog: create (`blend_create`), join by invite link/code (`blend_join`), joined view with members, copy invite, Open playlist, Leave Blend (`blend_leave`); honest account-change note and inline errors; shots `dialog-blend-*` |
+| Cache / offline / storage | Implemented | Storage and offline card: `cache_info` path/size/files/limit, Clear cache with confirmation (`clear_cache`), Keep Liked Songs cached (`prefetch`), offline badge and streaming/local readiness (`offline_state`); honest copy that encrypted cache needs network; local files remain the only offline-playable content; shots `settings-storage-*` |
+| Queue edits | Implemented | Remove/reorder/undo gated by queue capability flags and wired to backend; header Clear button calls `queue_clear`; async worker polling shows backend errors; mock edits work, real depends on engine queue support |
+| Fade in/out | Implemented | Settings > Playback slider 0..12 s bound to `AudioSettings.crossfade_ms`; label explains fade through silence, not overlapping crossfade |
+
+Honest gaps for s17: user-token production paths (`sp_dc` cookie) are untested
+without a real cookie; Jam is not implemented; offline streaming is not
+available; overlapping crossfade is not available (fade through silence only);
+private session has no toggle; real queue edits rely on the engine's queue
+mirror and `set_queue`; internal browse/radio/panel calls can fail on networks
+that block Spotify's web-player endpoints and show inline errors.

@@ -378,27 +378,51 @@ fn saved_tracks_paging_follows_next_links() {
 
 #[test]
 fn search_maps_all_types_and_supports_paging() {
-    let server = TestServer::start(|req| {
-        if req.path == "/v1/search" {
-            Response::json(
-                200,
-                json!({
-                    "tracks": { "items": [ track_json("t1", "Neon Weather") ] },
-                    "artists": { "items": [{
-                        "id": "ar1", "uri": "spotify:artist:ar1", "name": "Nova Hart",
-                        "images": [{ "url": "https://img/artist" }], "followers": { "total": 99 },
-                        "genres": ["indie", "electronic"]
-                    }] },
-                    "albums": { "items": [ album_json("al1", "Glass Hours", "album", "2024-05-12") ] },
-                    "playlists": { "items": [ sample_playlist("p1", "Focus", "owner1", "Alex", 4) ] },
-                    "shows": { "items": [{ "id": "sh1", "name": "Signal", "publisher": "Spline", "total_episodes": 2, "images": [] }] },
-                    "episodes": { "items": [{ "id": "ep1", "name": "Echo", "duration_ms": 60000, "images": [] }] },
-                    "audiobooks": { "items": [{ "id": "ab1", "name": "Glass", "authors": [{ "name": "Mira" }], "total_chapters": 3, "images": [] }] }
-                }),
-            )
-        } else {
-            Response::json(404, json!({"error": "not_found"}))
+    let server = TestServer::start(|req| match req.path.as_str() {
+        "/v1/search" => Response::json(
+            200,
+            json!({
+                "tracks": { "items": [ track_json("t1", "Neon Weather") ] },
+                "artists": { "items": [{
+                    "id": "ar1", "uri": "spotify:artist:ar1", "name": "Nova Hart",
+                    "images": [{ "url": "https://img/artist" }], "followers": { "total": 99 },
+                    "genres": ["indie", "electronic"]
+                }] },
+                "albums": { "items": [ album_json("al1", "Glass Hours", "album", "2024-05-12") ] },
+                "playlists": { "items": [ sample_playlist("p1", "Focus", "owner1", "Alex", 4) ] },
+                "shows": { "items": [{ "id": "sh1", "name": "Signal", "publisher": "Spline", "total_episodes": 2, "images": [] }] },
+                "episodes": { "items": [{ "id": "ep1", "name": "Echo", "duration_ms": 60000, "images": [] }] },
+                "audiobooks": { "items": [{ "id": "ab1", "name": "Glass", "authors": [{ "name": "Mira" }], "total_chapters": 3, "images": [] }] }
+            }),
+        ),
+        "/" => Response::text(200, r#"<script src="/web-player.abc123.js"></script>"#),
+        "/web-player.abc123.js" => {
+            Response::text(200, r#"var x={secret:"TESTSECRET",version:61};"#)
         }
+        "/api/server-time" => Response::json(200, json!({"serverTime": 1_798_119_954u64})),
+        "/api/token" => Response::json(
+            200,
+            json!({
+                "accessToken": "anon-token",
+                "clientId": "web-client",
+                "accessTokenExpirationTimestampMs": 4_102_444_800_000u64,
+                "isAnonymous": true
+            }),
+        ),
+        "/v1/clienttoken" => Response::json(
+            200,
+            json!({"granted_token": {"token": "ct", "refreshAfterTimestampMs": 4_102_444_800_000u64}}),
+        ),
+        "/pathfinder/v2/query" => Response::json(
+            200,
+            json!({"data": {"searchV2": {"users": {"items": [{
+                "__typename": "UserResponseWrapper",
+                "data": {"__typename": "User", "uri": "spotify:user:neonfan",
+                    "id": "neonfan", "username": "neonfan", "displayName": "Neon Fan",
+                    "avatar": {"sources": [{"height": 300, "url": "https://img/user"}]}}
+            }], "totalCount": 1}}}}),
+        ),
+        _ => Response::json(404, json!({"error": "not_found"})),
     });
     let backend = backend_with_token(&server.base_url(), &valid_token("tok", None));
     let all = backend.search("neon", "all").unwrap();
@@ -443,12 +467,18 @@ fn search_maps_all_types_and_supports_paging() {
     assert_eq!(req.query.get("offset").map(String::as_str), Some("20"));
     assert_eq!(req.query.get("limit").map(String::as_str), Some("5"));
 
-    // Every filter maps to a valid live type list; users never sends type=user.
+    // Users filter uses the internal searchUsers query, never Web API type=user.
     server.clear_requests();
     let users = backend.search_page("neon", "users", 0, 10).unwrap();
-    assert_eq!(users.items.len(), 0);
-    assert!(users.partial_warning.is_some());
-    assert_eq!(server.requests().len(), 0);
+    assert_eq!(users.items.len(), 1);
+    assert_eq!(users.items[0].kind, "user");
+    assert_eq!(users.items[0].title, "Neon Fan");
+    assert_eq!(users.source.as_deref(), Some("spotify-internal"));
+    assert!(server.requests().iter().all(|r| r.path != "/v1/search"));
+    assert!(server
+        .requests()
+        .iter()
+        .any(|r| r.path == "/pathfinder/v2/query" && r.json()["operationName"] == "searchUsers"));
 
     for (filter, expected) in [
         ("songs", "track"),

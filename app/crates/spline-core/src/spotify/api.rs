@@ -1079,7 +1079,7 @@ fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
     Some(secs as u64 * 1000)
 }
 
-fn search_track_item(track: &Track) -> SearchItem {
+pub(crate) fn search_track_item(track: &Track) -> SearchItem {
     SearchItem {
         id: track.id.clone(),
         uri: track.uri.clone(),

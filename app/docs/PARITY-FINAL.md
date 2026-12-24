@@ -388,9 +388,116 @@ cargo build --release -p spline-app
 bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
-Results: fmt/clippy clean; workspace tests 146 passed, 0 failed; release build
-ok; screenshot run 114 ok, 0 ERR, 116 PNGs in `docs/screenshots/` (2 harness
-shots kept). Recaptured GPU shots: `home-ribbons-1440-dark`,
+Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
+(current v0.2.0 suite: 204 passed; see the s10 release-prep addendum); release
+build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
+`docs/screenshots/` (2 harness shots kept; current v0.2.0 set: 156 script
+shots, 158 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
 `settings-shortcuts-*`, `settings-playback-*`, `settings-about-*`.
+
+
+# Strand s17 addendum — UI feature parity (internal API, side panels, settings)
+
+Date: 2026-12-24. Scope: `app/crates/spline-app/**`, UI docs, screenshots
+script. No commit or push. Version stays 0.1.2.
+
+## Outcome
+
+- New surfaces: Browse rail entry + category grid + category page with
+  shelves/Load more; radio playlist flow; playlist Recommended shelf; artist
+  Fans also like shelf + Start radio; Credits dialog; Users search opening
+  public user profiles with Follow/Unfollow; Settings Account account card,
+  masked Advanced account sp_dc cookie field with status pill and followed
+  users list; Friend Activity drawer tab with 60 s polling and hide/show
+  controls; Now Playing side panel (About the artist, Credits, Next in queue,
+  On tour, Merch, related videos/extras) with drawer motion; real Blend
+  create/join/leave dialog; Storage and offline card (cache info, Clear cache
+  confirm, Keep Liked Songs cached, offline badge); Fade in/out slider 0-12 s;
+  Autoplay toggle wired to `AudioSettings.autoplay`.
+- `WorkerBackend` now proxies the s16 Backend methods (cookie, browse, radio,
+  recommendations, related, credits, profiles/user search/follow, Now Playing
+  panel, friend activity/hide, account info, Blend, autoplay context, cache,
+  prefetch, offline, search_web_tracks) and queue mutations, with in-memory
+  caches and stale invalidation.
+- Side panel clips its scrolled content under the header; collection/artist/
+  browse/user scroll maxima were corrected for scroll offset.
+
+## New screenshots (156 script shots; 158 PNGs with 2 harness shots)
+
+Dark 1440x900: `browse-1440-dark`, `browse-page-1440-dark`,
+`radio-1440-dark`, `playlist-recommended-1440-dark`,
+`artist-related-1440-dark`, `dialog-credits-1440-dark`,
+`search-users-1440-dark`, `user-profile-1440-dark`,
+`settings-account-advanced-1440-dark`, `friends-1440-dark`,
+`nowplaying-1440-dark`, `nowplaying-scroll-1440-dark`,
+`dialog-blend-1440-dark`, `dialog-blend-joined-1440-dark`,
+`settings-playback-crossfade-1440-dark`, `settings-storage-1440-dark`.
+
+Light 1440x900: `browse-1440-light`, `browse-page-1440-light`,
+`radio-1440-light`, `playlist-recommended-1440-light`,
+`artist-related-1440-light`, `dialog-credits-1440-light`,
+`search-users-1440-light`, `user-profile-1440-light`,
+`settings-account-advanced-1440-light`, `friends-1440-light`,
+`nowplaying-1440-light`, `dialog-blend-1440-light`,
+`settings-playback-crossfade-1440-light`, `settings-storage-1440-light`.
+
+Dark 1024x700: `browse-1024-dark`, `browse-page-1024-dark`,
+`playlist-recommended-1024-dark`, `artist-related-1024-dark`,
+`dialog-credits-1024-dark`, `search-users-1024-dark`,
+`user-profile-1024-dark`, `settings-account-advanced-1024-dark`,
+`friends-1024-dark`, `nowplaying-1024-dark`, `dialog-blend-1024-dark`,
+`settings-playback-crossfade-1024-dark`, `settings-storage-1024-dark`.
+
+## Tests and checks
+
+- App unit tests 37 passed (new: scene/route parsing for Browse/User/side
+  overlays, follow-match helper, friend relative timestamps, byte formatting,
+  browse hex color parsing).
+- `cargo fmt --check` (spline-app formatted), `cargo clippy -p spline-app
+  --all-targets -- -D warnings` clean, `cargo test -p spline-app` clean,
+  `cargo build --release -p spline-app`, screenshot script 156 scenes, 0 ERR (158 PNGs with 2 harness shots).
+
+## Honest limits (s17)
+
+- `sp_dc` web cookie is optional and unlocks Friend Activity, follow/unfollow
+  and followed users, Blend, and account plan details. These user-token paths
+  are implemented and local-tested in core but untested against production
+  without a real cookie. Spline never shows or logs the cookie and clears it
+  on sign-out.
+- Internal web-player calls (Browse, radio, recommendations, related artists,
+  credits, profiles, Now Playing panel) use Spotify's unofficial web-player
+  persisted queries; a blocked network or rotated query hash shows an inline
+  error with Retry.
+- Jam is not implemented. Private session has no toggle (documented row only;
+  backend returns unsupported).
+- Offline streaming/downloads are not available. The encrypted cache speeds
+  replay and can be prefetched for Liked Songs, but playback still needs
+  network audio keys; local files remain the only offline-playable content.
+- Fade in/out is a fade-through-silence envelope, not overlapping crossfade.
+- Queue clear/remove/reorder/undo call the backend and surface errors; mock
+  works, real behavior depends on the engine's queue mirror and `set_queue`.
+- Friend Activity polls every 60 s and on window focus; it is memory-only and
+  never written to disk.
+
+# Strand s10 release-prep addendum — v0.2.0
+
+Date: 2026-12-24. Version bumped from 0.1.2 to 0.2.0 in `Cargo.toml` and
+`Cargo.lock`. Release binary rebuilt; `scripts/screenshots.sh` ran 156 scenes
+with 0 ERR and kept 2 harness PNGs (158 PNGs in `docs/screenshots/`). Recaptured
+`settings-about-1440-dark.png` shows `Version 0.2.0`.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(204 tests passed, 0 failed), `cargo build --release -p spline-app`, and
+`bash scripts/screenshots.sh docs/screenshots ./target/release/spline`
+(156 ok, 0 ERR, 158 PNGs).
+
+Docs and site: root `README.md`, `app/README.md`, and `site/INSTALL.md`
+describe the v0.2.0 feature set and limits (internal web-player endpoints,
+optional sp_dc cookie, fade-through-silence, encrypted cache, queue edits).
+`site/index.html` uses direct same-origin downloads from `site/download/`
+(`spline-macos-universal.tar.gz`, `spline-windows-x64.zip`,
+`spline-linux-x64.tar.gz`, plus `SHA256SUMS`) with JS OS selection; GitHub
+links are secondary Release notes only. Site shots refreshed to 20 selected
+v0.2.0 screenshots and `provenance.json` updated. No commit or push.

@@ -247,3 +247,76 @@ shots). New s9 scenes: `show-*`, `audiobook-*`, `search-shows-*`,
 `dialog-edit-*` (expanded), `dialog-import-*`, `settings-playback-*`
 (expanded), `settings-playback-scroll-*`, `settings-desktop-*`, and
 `miniplayer-1440-dark`.
+
+## Strand s18: engine queue, autoplay, cache/prefetch, crossfade
+
+Engine-only changes in `spline-core` (no `spline-app`/`site` edits, version
+0.1.2):
+
+- `queue.rs` adds `QueueOverlay` (entries keep `provider` and `uid`) with
+  remove/reorder/undo/clear, add next/end, advance/back, track-change sync,
+  autoplay append, and fake-engine tests. `RealBackend` seeds it from
+  `GET /me/player/queue` plus the librespot `SetQueue` snapshot while the
+  integrated engine is active. `QueueState.can_reorder` and
+  `can_undo_remove` become true only then; remote mode keeps them false and
+  queue edits return `spotify unsupported`.
+- `streaming.rs` engine commands:
+  - `PlayQueue` calls `Spirc::load(LoadRequest::from_tracks(...))` on the
+    librespot thread so overlay next/back/autoplay control real playback.
+  - `SetQueue` sends a best-effort Connect `player/command/from/{id}/to/{id}`
+    with `set_queue` using the engine session token and a Spirc-compatible
+    queue revision hash. Failure is recorded and local overlay control remains.
+  - `Prefetch` warms the encrypted librespot cache with bounded concurrency 2
+    through `AudioFile::open` and `fetch_next_and_wait`; cancellation token is
+    replaced on a new prefetch and set on shutdown.
+  - Event task now also stores duration, Connect queue snapshots, and pushes
+    fade events into `DspChain`; `ConnectConfig.emit_set_queue_events` is on.
+- `DspChain`/`FadeEnvelope`: `crossfade_ms` (0..=12000) fades in at track
+  start and out over the last interval from player position/duration events.
+  Harmonic fade through silence only; no overlapping dual-player mix is
+  shipped. Speed-aware per-source-frame gain runs after the normalizer.
+- `prefetch.rs` pure planning (max 20 track/episode URIs, concurrency 2,
+  format preference/rate). `AudioSettings` adds `crossfade_ms` (serde default
+  0) and `autoplay` (serde default true); `SessionConfig.autoplay` gets
+  `Some(bool)` at engine start, and toggling autoplay stops the engine so the
+  next play starts with the new session config.
+- Cache/offline: `cache_info` path/bytes/files; `clear_cache` removes cache
+  folder contents only (keeps folder, refuses root/shallow/home/symlink);
+  `prefetch` returns honest errors when no engine/cache folder/session/streaming;
+  `offline_state` reflects engine connected/error and auth. Encrypted cache
+  speeds replay only; playback still fetches audio keys online; no decrypted
+  audio or keys are saved and no offline streaming is claimed.
+- `RealBackend::tick` synchronizes the overlay with engine track/context/queue
+  changes, redirects wrong Spirc auto-advance when local edits are dirty, and on
+  queue-end `stopped` calls `autoplay_context(last_track)` once per event
+  sequence to append/play autoplay tracks when enabled.
+- Verification: `cargo fmt -p spline-core -- --check`; clippy for default and
+  `--no-default-features --features mock`; core unit/integration tests both
+  feature sets; `cargo build --release -p spline-core`; `cargo check -p
+  spline-app`. Live-device items remain LIVE-UNTESTED: Connect `set_queue`
+  acceptance, overlay-driven real audio next/back/auto-advance, queue-end
+  autoplay playback, live cache prefetch timing, and audible crossfade timing.
+
+
+## Strand s17: internal-API UI, side panels, and advanced settings
+
+New UI modules: `browse.rs` (Browse grid/category page and shelves),
+`side.rs` (right-hand drawer with Now Playing and Friend Activity tabs),
+`userprofile.rs` (public profile page with follow toggle), `credits.rs`
+(track credits dialog). Additions: `state.rs` routes `Browse`,
+`BrowsePage(uri)`, `User(id)`, side overlay scenes and dialog state;
+`app.rs` feature caches (browse, recommendations, related artists, credits,
+profiles, account, cache, NPV, friends), action polling, rail Browse entry,
+player-bar/fullscreen side panel toggles and route dispatch; `collection.rs`
+Recommended shelf; `artist.rs` Fans also like + Start radio; `search.rs` user
+results open profiles; `overlays.rs` real Blend dialog, Account advanced
+cookie/token status/followed users, Storage and offline card, Autoplay and
+Fade in/out controls; `fullscreen.rs` panel toggle. `backend_worker.rs`
+proxies the s16 internal API methods and queue mutations with memory caches
+and invalidation; friend activity is never persisted.
+
+Screenshots: `scripts/screenshots.sh` now captures 156 scenes (158 PNGs with
+the 2 harness shots), including the new Browse, radio, recommendations,
+related artists, credits, user search/profile, advanced account, friend
+activity, Now Playing panel, Blend, storage/offline and fade shots in dark and
+light at 1440x900 and a key 1024x700 dark set.

@@ -62,6 +62,8 @@ struct Shared {
     search_history: SearchHistory,
     audio_settings: AudioSettings,
     cache_path: Option<String>,
+    web_token_status: WebTokenStatus,
+    offline: OfflineState,
     platform: PlatformInfo,
     providers: Vec<LyricsProviderOption>,
     queue_prepend_supported: bool,
@@ -182,6 +184,8 @@ impl WorkerBackend {
         let player = backend.player_state();
         let audio_settings = backend.get_audio_settings();
         let cache_path = backend.get_cache_path();
+        let web_token_status = backend.web_token_status();
+        let offline = backend.offline_state();
         let platform = backend.platform_info();
         let search_history = backend.search_history();
         let auth_status = backend.auth_status();
@@ -202,6 +206,8 @@ impl WorkerBackend {
             search_history,
             audio_settings,
             cache_path,
+            web_token_status,
+            offline,
             platform,
             providers,
             queue_prepend_supported,
@@ -447,6 +453,8 @@ fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     let platform = backend.platform_info();
     let audio_settings = backend.get_audio_settings();
     let cache_path = backend.get_cache_path();
+    let web_token_status = backend.web_token_status();
+    let offline = backend.offline_state();
     let mut state = lock(shared);
     state.auth_status = auth_status;
     state.auth_events = auth_events;
@@ -454,11 +462,37 @@ fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     state.platform = platform;
     state.audio_settings = audio_settings;
     state.cache_path = cache_path;
+    state.web_token_status = web_token_status;
+    state.offline = offline;
 }
 
 fn invalidate_library_related(state: &mut Shared) {
     state.mark_stale("library");
     state.mark_stale("home");
+}
+
+fn invalidate_web_session_caches(state: &mut Shared) {
+    for key in [
+        "followed_users",
+        "account_info",
+        "friend_activity",
+        "library",
+        "home",
+        "profile",
+    ] {
+        state.mark_stale(key);
+    }
+    for prefix in [
+        "user_profile:",
+        "friend_hidden:",
+        "npv:",
+        "blend_",
+        "search_users:",
+        "radio:",
+    ] {
+        state.mark_stale_prefix(prefix);
+    }
+    state.generation = state.generation.wrapping_add(1);
 }
 
 fn invalidate_playlist(state: &mut Shared, id: &str) {
@@ -775,16 +809,26 @@ impl Backend for WorkerBackend {
         lock(&self.shared).queue_prepend_supported
     }
 
-    fn queue_remove(&mut self, _queue_id: &str) -> BackendResult<()> {
-        Err("Spotify Web API cannot remove items from the active device queue".into())
+    fn queue_remove(&mut self, queue_id: &str) -> BackendResult<()> {
+        let id_owned = queue_id.to_string();
+        self.submit_cached_result(format!("queue_remove:{id_owned}"), move |backend| {
+            backend.queue_remove(&id_owned)
+        })
     }
 
-    fn queue_reorder(&mut self, _from: usize, _to: usize) -> BackendResult<bool> {
-        Err("Spotify Web API cannot reorder items in the active device queue".into())
+    fn queue_reorder(&mut self, from: usize, to: usize) -> BackendResult<bool> {
+        self.submit_cached_result(format!("queue_reorder:{from}:{to}"), move |backend| {
+            backend.queue_reorder(from, to)
+        })
     }
 
-    fn queue_undo_remove(&mut self, _item: UndoRemoveItem) -> BackendResult<bool> {
-        Err("Spotify Web API cannot restore removed queue items".into())
+    fn queue_undo_remove(&mut self, item: UndoRemoveItem) -> BackendResult<bool> {
+        let key = format!("queue_undo:{}:{}", item.queue_id, item.index);
+        self.submit_cached_result(key, move |backend| backend.queue_undo_remove(item))
+    }
+
+    fn queue_clear(&mut self) -> BackendResult<()> {
+        self.submit_cached_result("queue_clear".into(), |backend| backend.queue_clear())
     }
 
     fn library_state(&self) -> LibraryData {
@@ -1727,6 +1771,317 @@ impl Backend for WorkerBackend {
             Duration::from_secs(30),
             |backend| backend.recently_played(),
         )
+    }
+
+    // ---------------- internal web-player API (strand s16/s17) ----------------
+
+    fn set_web_cookie(&mut self, cookie: Option<&str>) -> BackendResult<()> {
+        let trimmed = match cookie {
+            Some(raw) => {
+                let t = raw.trim();
+                if t.is_empty() {
+                    return Err("sp_dc cookie is empty".into());
+                }
+                if t.chars().any(|c| c.is_control()) {
+                    return Err("sp_dc cookie contains invalid characters".into());
+                }
+                Some(t.to_string())
+            }
+            None => None,
+        };
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result("web_cookie_set".into(), move |backend| {
+            let result = backend.set_web_cookie(trimmed.as_deref());
+            let mut state = lock(&shared);
+            state.web_token_status = backend.web_token_status();
+            if result.is_ok() {
+                invalidate_web_session_caches(&mut state);
+            }
+            result
+        })
+    }
+
+    fn clear_web_cookie(&mut self) -> BackendResult<()> {
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result("web_cookie_clear".into(), move |backend| {
+            let result = backend.clear_web_cookie();
+            let mut state = lock(&shared);
+            state.web_token_status = backend.web_token_status();
+            if result.is_ok() {
+                invalidate_web_session_caches(&mut state);
+            }
+            result
+        })
+    }
+
+    fn web_token_status(&self) -> WebTokenStatus {
+        lock(&self.shared).web_token_status.clone()
+    }
+
+    fn browse_all(&self) -> BackendResult<BrowseAll> {
+        self.fetch_cached("browse_all".into(), Duration::from_secs(300), |backend| {
+            backend.browse_all()
+        })
+    }
+
+    fn browse_page(
+        &self,
+        uri: &str,
+        page_offset: u32,
+        section_offset: u32,
+    ) -> BackendResult<BrowsePage> {
+        let key = format!("browse_page:{uri}|{page_offset}|{section_offset}");
+        let uri_owned = uri.to_string();
+        self.fetch_cached(key, Duration::from_secs(300), move |backend| {
+            backend.browse_page(&uri_owned, page_offset, section_offset)
+        })
+    }
+
+    fn browse_section(&self, uri: &str, offset: u32, limit: u32) -> BackendResult<BrowseSection> {
+        let key = format!("browse_section:{uri}|{offset}|{limit}");
+        let uri_owned = uri.to_string();
+        self.fetch_cached(key, Duration::from_secs(300), move |backend| {
+            backend.browse_section(&uri_owned, offset, limit)
+        })
+    }
+
+    fn radio_for_seed(&self, seed_uri: &str) -> BackendResult<PlaylistDetails> {
+        let key = format!("radio:{seed_uri}");
+        let seed_owned = seed_uri.to_string();
+        self.fetch_cached(key, Duration::from_secs(5), move |backend| {
+            backend.radio_for_seed(&seed_owned)
+        })
+    }
+
+    fn playlist_recommendations(
+        &self,
+        playlist_uri: &str,
+        limit: u32,
+    ) -> BackendResult<Vec<Track>> {
+        let key = format!("playlist_recs:{playlist_uri}|{limit}");
+        let uri_owned = playlist_uri.to_string();
+        self.fetch_cached(key, Duration::from_secs(600), move |backend| {
+            backend.playlist_recommendations(&uri_owned, limit)
+        })
+    }
+
+    fn related_artists(&self, artist_id: &str) -> BackendResult<Vec<Artist>> {
+        let key = format!("related_artists:{artist_id}");
+        let id_owned = artist_id.to_string();
+        self.fetch_cached(key, Duration::from_secs(3600), move |backend| {
+            backend.related_artists(&id_owned)
+        })
+    }
+
+    fn track_credits(&self, track_uri: &str) -> BackendResult<TrackCredits> {
+        let key = format!("credits:{track_uri}");
+        let uri_owned = track_uri.to_string();
+        self.fetch_cached(key, Duration::from_secs(3600), move |backend| {
+            backend.track_credits(&uri_owned)
+        })
+    }
+
+    fn user_profile(&self, user_id_or_uri: &str) -> BackendResult<UserProfile> {
+        let key = format!("user_profile:{user_id_or_uri}");
+        let id_owned = user_id_or_uri.to_string();
+        self.fetch_cached(key, Duration::from_secs(300), move |backend| {
+            backend.user_profile(&id_owned)
+        })
+    }
+
+    fn search_users(&self, query: &str) -> BackendResult<Vec<UserRef>> {
+        let key = format!("search_users:{query}");
+        let query_owned = query.to_string();
+        self.fetch_cached(key, Duration::from_secs(60), move |backend| {
+            backend.search_users(&query_owned)
+        })
+    }
+
+    fn follow_user(&mut self, user_id_or_uri: &str) -> BackendResult<()> {
+        let id_owned = user_id_or_uri.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result(format!("follow:{id_owned}"), move |backend| {
+            let result = backend.follow_user(&id_owned);
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                state.mark_stale("followed_users");
+                state.mark_stale_prefix("user_profile:");
+                state.mark_stale_prefix("npv:");
+            }
+            result
+        })
+    }
+
+    fn unfollow_user(&mut self, user_id_or_uri: &str) -> BackendResult<()> {
+        let id_owned = user_id_or_uri.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result(format!("unfollow:{id_owned}"), move |backend| {
+            let result = backend.unfollow_user(&id_owned);
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                state.mark_stale("followed_users");
+                state.mark_stale_prefix("user_profile:");
+                state.mark_stale_prefix("npv:");
+            }
+            result
+        })
+    }
+
+    fn followed_users(&self) -> BackendResult<Vec<UserRef>> {
+        self.fetch_cached(
+            "followed_users".into(),
+            Duration::from_secs(60),
+            |backend| backend.followed_users(),
+        )
+    }
+
+    fn now_playing_panel(
+        &self,
+        track_uri: &str,
+        artist_uri: Option<&str>,
+    ) -> BackendResult<NpvPanel> {
+        let key = format!("npv:{track_uri}|{}", artist_uri.unwrap_or(""));
+        let track_owned = track_uri.to_string();
+        let artist_owned = artist_uri.map(str::to_string);
+        self.fetch_cached(key, Duration::from_secs(3600), move |backend| {
+            backend.now_playing_panel(&track_owned, artist_owned.as_deref())
+        })
+    }
+
+    fn friend_activity(&self) -> BackendResult<Vec<FriendActivity>> {
+        self.fetch_cached(
+            "friend_activity".into(),
+            Duration::from_secs(1),
+            |backend| backend.friend_activity(),
+        )
+    }
+
+    fn friend_hidden_state(&self, username: &str) -> BackendResult<FriendHiddenState> {
+        let key = format!("friend_hidden:{username}");
+        let user_owned = username.to_string();
+        self.fetch_cached(key, Duration::from_secs(60), move |backend| {
+            backend.friend_hidden_state(&user_owned)
+        })
+    }
+
+    fn friend_hide(&mut self, username: &str, hide: bool) -> BackendResult<()> {
+        let key = format!("friend_hide:{username}:{hide}");
+        let user_owned = username.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result(key, move |backend| {
+            let result = backend.friend_hide(&user_owned, hide);
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                state.mark_stale("friend_activity");
+                state.mark_stale(&format!("friend_hidden:{user_owned}"));
+            }
+            result
+        })
+    }
+
+    fn account_info(&self) -> BackendResult<AccountInfo> {
+        self.fetch_cached("account_info".into(), Duration::from_secs(60), |backend| {
+            backend.account_info()
+        })
+    }
+
+    fn blend_create(&mut self) -> BackendResult<BlendInfo> {
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result("blend_create".into(), move |backend| {
+            let result = backend.blend_create();
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                state.mark_stale_prefix("playlist:");
+                state.mark_stale("library");
+            }
+            result
+        })
+    }
+
+    fn blend_join(&mut self, invite: &str) -> BackendResult<BlendInfo> {
+        let invite_owned = invite.trim().to_string();
+        let key = format!("blend_join:{invite_owned}");
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result(key, move |backend| {
+            let result = backend.blend_join(&invite_owned);
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                state.mark_stale_prefix("playlist:");
+                state.mark_stale("library");
+            }
+            result
+        })
+    }
+
+    fn blend_leave(&mut self, playlist_uri: &str) -> BackendResult<()> {
+        let uri_owned = playlist_uri.trim().to_string();
+        let key = format!("blend_leave:{uri_owned}");
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result(key, move |backend| {
+            let result = backend.blend_leave(&uri_owned);
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                state.mark_stale_prefix("playlist:");
+                state.mark_stale("library");
+            }
+            result
+        })
+    }
+
+    fn autoplay_context(&self, last_track_uri: &str) -> BackendResult<AutoplayPlan> {
+        let key = format!("autoplay_context:{last_track_uri}");
+        let uri_owned = last_track_uri.to_string();
+        self.fetch_cached(key, Duration::from_secs(30), move |backend| {
+            backend.autoplay_context(&uri_owned)
+        })
+    }
+
+    fn cache_info(&self) -> BackendResult<CacheInfo> {
+        self.fetch_cached("cache_info".into(), Duration::from_secs(2), |backend| {
+            backend.cache_info()
+        })
+    }
+
+    fn clear_cache(&mut self) -> BackendResult<()> {
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result("clear_cache".into(), move |backend| {
+            let result = backend.clear_cache();
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                state.mark_stale("cache_info");
+            }
+            result
+        })
+    }
+
+    fn prefetch(&mut self, tracks: &[Track]) -> BackendResult<PrefetchReport> {
+        let tracks = tracks.to_vec();
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result("prefetch".into(), move |backend| {
+            let result = backend.prefetch(&tracks);
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                state.mark_stale("cache_info");
+            }
+            result
+        })
+    }
+
+    fn offline_state(&self) -> OfflineState {
+        lock(&self.shared).offline.clone()
+    }
+
+    fn search_web_tracks(
+        &self,
+        query: &str,
+        offset: u32,
+        limit: u32,
+    ) -> BackendResult<SearchResultSet> {
+        let key = format!("search_web:{query}|{offset}|{limit}");
+        let query_owned = query.to_string();
+        self.fetch_cached(key, Duration::from_secs(120), move |backend| {
+            backend.search_web_tracks(&query_owned, offset, limit)
+        })
     }
 
     fn auth_status(&self) -> AuthStatus {

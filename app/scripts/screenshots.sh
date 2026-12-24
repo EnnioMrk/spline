@@ -200,3 +200,52 @@ qshoot fullscreen-1024-light fullscreen light 1024 700
 qshoot settings-1024-light settings light 1024 700 "SPLINE_SETTINGS_TAB=appearance"
 
 wait
+
+# Strand s17: browse, radio, recommendations, related artists, credits, users,
+# profiles, advanced account, friend activity, Now Playing panel, Blend,
+# storage/offline and fade in/out.
+qshoot browse-1440-dark browse dark 1440 900
+qshoot browse-page-1440-dark new-releases dark 1440 900
+qshoot radio-1440-dark radio dark 1440 900
+qshoot playlist-recommended-1440-dark playlist dark 1440 900 "SPLINE_COLLECTION_SCROLL=140"
+qshoot artist-related-1440-dark artist dark 1440 900 "SPLINE_ARTIST_SCROLL=610"
+qshoot dialog-credits-1440-dark credits dark 1440 900
+qshoot search-users-1440-dark search dark 1440 900 "SPLINE_QUERY=maya SPLINE_SEARCH_FILTER=users"
+qshoot user-profile-1440-dark user:maya dark 1440 900
+qshoot settings-account-advanced-1440-dark settings dark 1440 900 "SPLINE_SETTINGS_TAB=account SPLINE_SETTINGS_SCROLL=95"
+qshoot friends-1440-dark friends dark 1440 900
+qshoot nowplaying-1440-dark nowplaying dark 1440 900
+qshoot nowplaying-scroll-1440-dark nowplaying dark 1440 900 "SPLINE_SIDE_SCROLL=520"
+qshoot dialog-blend-joined-1440-dark blend dark 1440 900 "SPLINE_BLEND_JOINED=1"
+qshoot settings-playback-crossfade-1440-dark settings dark 1440 900 "SPLINE_SETTINGS_TAB=playback SPLINE_SETTINGS_SCROLL=240"
+qshoot settings-storage-1440-dark settings dark 1440 900 "SPLINE_SETTINGS_TAB=playback SPLINE_SETTINGS_SCROLL=850"
+
+qshoot browse-1440-light browse light 1440 900
+qshoot browse-page-1440-light new-releases light 1440 900
+qshoot radio-1440-light radio light 1440 900
+qshoot playlist-recommended-1440-light playlist light 1440 900 "SPLINE_COLLECTION_SCROLL=140"
+qshoot artist-related-1440-light artist light 1440 900 "SPLINE_ARTIST_SCROLL=610"
+qshoot dialog-credits-1440-light credits light 1440 900
+qshoot search-users-1440-light search light 1440 900 "SPLINE_QUERY=maya SPLINE_SEARCH_FILTER=users"
+qshoot user-profile-1440-light user:maya light 1440 900
+qshoot settings-account-advanced-1440-light settings light 1440 900 "SPLINE_SETTINGS_TAB=account SPLINE_SETTINGS_SCROLL=95"
+qshoot friends-1440-light friends light 1440 900
+qshoot nowplaying-1440-light nowplaying light 1440 900
+qshoot dialog-blend-1440-light blend light 1440 900
+qshoot settings-playback-crossfade-1440-light settings light 1440 900 "SPLINE_SETTINGS_TAB=playback SPLINE_SETTINGS_SCROLL=240"
+qshoot settings-storage-1440-light settings light 1440 900 "SPLINE_SETTINGS_TAB=playback SPLINE_SETTINGS_SCROLL=850"
+
+qshoot browse-1024-dark browse dark 1024 700
+qshoot browse-page-1024-dark new-releases dark 1024 700
+qshoot playlist-recommended-1024-dark playlist dark 1024 700 "SPLINE_COLLECTION_SCROLL=280"
+qshoot artist-related-1024-dark artist dark 1024 700 "SPLINE_ARTIST_SCROLL=520"
+qshoot dialog-credits-1024-dark credits dark 1024 700
+qshoot search-users-1024-dark search dark 1024 700 "SPLINE_QUERY=maya SPLINE_SEARCH_FILTER=users"
+qshoot user-profile-1024-dark user:maya dark 1024 700
+qshoot settings-account-advanced-1024-dark settings dark 1024 700 "SPLINE_SETTINGS_TAB=account SPLINE_SETTINGS_SCROLL=190"
+qshoot friends-1024-dark friends dark 1024 700
+qshoot nowplaying-1024-dark nowplaying dark 1024 700
+qshoot dialog-blend-1024-dark blend dark 1024 700
+qshoot settings-playback-crossfade-1024-dark settings dark 1024 700 "SPLINE_SETTINGS_TAB=playback SPLINE_SETTINGS_SCROLL=240"
+qshoot settings-storage-1024-dark settings dark 1024 700 "SPLINE_SETTINGS_TAB=playback SPLINE_SETTINGS_SCROLL=925"
+wait

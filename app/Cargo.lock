@@ -5000,7 +5000,7 @@ dependencies = [
 
 [[package]]
 name = "spline-app"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "discord-rich-presence",
@@ -5018,19 +5018,25 @@ dependencies = [
 
 [[package]]
 name = "spline-core"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "hmac",
+ "http",
  "open",
  "rand 0.8.8",
+ "regex",
  "reqwest",
  "resvg",
  "rodio",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
+ "spotify-player-librespot-audio",
  "spotify-player-librespot-connect",
  "spotify-player-librespot-core",
+ "spotify-player-librespot-metadata",
  "spotify-player-librespot-playback",
  "symphonia",
  "tokio",

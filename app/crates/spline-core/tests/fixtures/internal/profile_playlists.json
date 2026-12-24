@@ -1,0 +1,326 @@
+{
+  "public_playlists": [{
+    "uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+    "name": "Today’s Top Hits",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002cfa356453951f3504f0e4f41",
+    "followers_count": 33381475,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX0XUsuxWHRQd",
+    "name": "RapCaviar",
+    "image_url": "https://i.scdn.co/image/ab67706f0000000286f86265bd52c98d3a266724",
+    "followers_count": 15396848,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX1lVhptIYRda",
+    "name": "Hot Country",
+    "image_url": "https://i.scdn.co/image/ab67706f0000000208ae5ed7c0c8d20a8670de30",
+    "followers_count": 7603756,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX10zKzsJ2jva",
+    "name": "Viva Latino",
+    "image_url": "https://i.scdn.co/image/ab67706f000000028fc14985ed6c6f7c3c88b6de",
+    "followers_count": 14987166,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX4JAvHpjipBk",
+    "name": "New Music Friday",
+    "image_url": "https://i.scdn.co/image/ab67706f0000000240afef5892fb1c00bcc58992",
+    "followers_count": 4661137,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX4sWSpwq3LiO",
+    "name": "Peaceful Piano",
+    "image_url": "https://i.scdn.co/image/ab67706f0000000270e1fb7db7b45809d6a80377",
+    "followers_count": 7920012,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX4SBhb3fqCJd",
+    "name": "RNB X",
+    "image_url": "https://i.scdn.co/image/ab67706f000000024af40a74a2a18fe9793f847f",
+    "followers_count": 5972481,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWXRqgorJj26U",
+    "name": "Rock Classics",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002694bf33281695f3b7542a09a",
+    "followers_count": 13648989,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX4dyzvuaRJ0n",
+    "name": "mint",
+    "image_url": "https://i.scdn.co/image/ab67706f000000025c77a3461f38910cb095d1d7",
+    "followers_count": 5379124,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DXcF6B6QPhFDv",
+    "name": "MARROW",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002968a3513d3daba3d9ba40ea6",
+    "followers_count": 4117084,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWXJfnUiYjUKT",
+    "name": "New Music Friday",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002c8333bffa69871d109764b5c",
+    "followers_count": 534141,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DXcRXFNfZr7Tp",
+    "name": "just hits",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002bbbd998e3a32b3ef947776b2",
+    "followers_count": 3000180,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX4o1oenSJRJd",
+    "name": "All Out 2000s",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002043bfef44142136749fc2917",
+    "followers_count": 12951150,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DXbTxeAdrVG2l",
+    "name": "All Out 90s",
+    "image_url": "https://i.scdn.co/image/ab67706f000000021eb48d2e1cd771ef1c6abc39",
+    "followers_count": 8715122,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe",
+    "name": "All Out 80s",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002512e17443a8a365711235369",
+    "followers_count": 12077897,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWTJ7xPn4vNaz",
+    "name": "All Out 70s",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002b219d39e3016528e17fe935f",
+    "followers_count": 5884566,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DXaKIA8E7WcJj",
+    "name": "All Out 60s",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002778528e59325482018827c6b",
+    "followers_count": 3189998,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWSV3Tk4GO2fq",
+    "name": "All Out 50s",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002f3fdf2c92b1c70814b31af06",
+    "followers_count": 1887828,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWTwnEm1IYyoj",
+    "name": "Soft Pop Hits",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002b8a99c81daf2907ac71f7d40",
+    "followers_count": 7770778,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX2A29LI7xHn1",
+    "name": "Signed XOXO",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002e857645bee8c609cf77f3a71",
+    "followers_count": 2023106,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX2RxBh64BHjQ",
+    "name": "Most Necessary",
+    "image_url": "https://i.scdn.co/image/ab67706f000000023451f5aed8d4149b7d234a92",
+    "followers_count": 2677841,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWVA1Gq4XHa6U",
+    "name": "Gold School",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002cacc832790545d56814b2846",
+    "followers_count": 4000595,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWY4xHQp97fN6",
+    "name": "Get Turnt",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002f62a9be0f2d012da661da717",
+    "followers_count": 6425534,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWX3387IZmjNa",
+    "name": "B.A.E.",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002bcbf4e21da44e3c83d32d945",
+    "followers_count": 2103255,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWYkaDif7Ztbp",
+    "name": "African Heat",
+    "image_url": "https://i.scdn.co/image/ab67706f000000029bcdd02ee1980fcb020f6563",
+    "followers_count": 1793462,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DXan38dNVDdl4",
+    "name": "Dancehall Official",
+    "image_url": "https://i.scdn.co/image/ab67706f000000024d6446bc45dcf44c6e972e1b",
+    "followers_count": 1605847,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWSvKsRPPnv5o",
+    "name": "Westside",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002c07730c942bb56011dee1664",
+    "followers_count": 747428,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWUVpAXiEPK8P",
+    "name": "Power Workout",
+    "image_url": "https://i.scdn.co/image/ab67706f0000000273458f96c65807f46e2eab9c",
+    "followers_count": 4055008,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX0Tkc6ltcBfU",
+    "name": "No Cap",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002250688fa2aa24b4140e8ac1a",
+    "followers_count": 1261319,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX1YPTAhwehsC",
+    "name": "State of Mind",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002e3a6151f90a2e1f90996c00b",
+    "followers_count": 452339,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWTggY0yqBxES",
+    "name": "Alternative Hip-Hop",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002ba9553272c7998c2a133e514",
+    "followers_count": 968660,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX0HRj9P7NxeE",
+    "name": "Workout Twerkout",
+    "image_url": "https://i.scdn.co/image/ab67706f0000000287550011ee0e23c5603a6941",
+    "followers_count": 1742164,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWT6SJaitNDax",
+    "name": "Big Mood",
+    "image_url": "https://i.scdn.co/image/ab67706f000000022f8d09d4b95a276e022d357a",
+    "followers_count": 801947,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWT2jS7NwYPVI",
+    "name": "New Noise",
+    "image_url": "https://i.scdn.co/image/ab67706f000000021a02aeac88c401edb62aa35c",
+    "followers_count": 475978,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX82GYcclJ3Ug",
+    "name": "the new alt",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002f26f3941279fb506acd1116a",
+    "followers_count": 1243983,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX49jUV2NfGku",
+    "name": "Rock Solid",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002f11962ee086796626894f792",
+    "followers_count": 1879541,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX8FwnYE6PRvL",
+    "name": "Rock Party",
+    "image_url": "https://i.scdn.co/image/ab67706f000000029bbc38dae393e154d84dae40",
+    "followers_count": 2784415,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX6mvEU1S6INL",
+    "name": "You \u0026 Me",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002f17ef4d97c791935a0797b28",
+    "followers_count": 1141275,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DX2SK4ytI2KAZ",
+    "name": "it\u0027s alt good",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002d9c3aa6f2e0c17490bea4d32",
+    "followers_count": 1478002,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWZkHEX2YHpDV",
+    "name": "The Scene",
+    "image_url": "https://i.scdn.co/image/ab67706f00000002b4e3c8030a81a5070f73a889",
+    "followers_count": 439613,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DWWJOmJ7nRx0C",
+    "name": "VOLUME",
+    "image_url": "https://i.scdn.co/image/ab67706f000000022d1c2bd1dfe618c9d102baa4",
+    "followers_count": 949129,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DZ06evO1nTCV2",
+    "name": "This Is Ryan Adams",
+    "image_url": "https://pickasso.spotifycdn.com/image/ab67c0de0000deef/dt/v1/img/thisisv3/2qc41rNTtdLK0tV3mJn2Pm/en",
+    "followers_count": 45436,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DZ06evO4m87u0",
+    "name": "This Is The Black Keys",
+    "image_url": "https://pickasso.spotifycdn.com/image/ab67c0de0000deef/dt/v1/img/thisisv3/7mnBLXK823vNxN3UWB7Gfz/en",
+    "followers_count": 303142,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DZ06evO2CLCA8",
+    "name": "This Is Tom Petty and the Heartbreakers",
+    "image_url": "https://pickasso.spotifycdn.com/image/ab67c0de0000deef/dt/v1/img/thisisv3/4tX2TplrkIP4v05BNC903e/en",
+    "followers_count": 1287,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DZ06evO3M0Fbi",
+    "name": "This Is Nirvana",
+    "image_url": "https://pickasso.spotifycdn.com/image/ab67c0de0000deef/dt/v1/img/thisisv3/6olE6TJLqED3rqDCT0FyPh/en",
+    "followers_count": 1471911,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }, {
+    "uri": "spotify:playlist:37i9dQZF1DZ06evO0EhHXi",
+    "name": "This Is Ramones",
+    "image_url": "https://pickasso.spotifycdn.com/image/ab67c0de0000deef/dt/v1/img/thisisv3/1co4F2pPNH8JjTutZkmgSm/en",
+    "followers_count": 255826,
+    "owner_name": "Spotify",
+    "owner_uri": "spotify:user:spotify"
+  }],
+  "total_public_playlists_count": 1545
+}

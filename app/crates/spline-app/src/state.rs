@@ -12,6 +12,8 @@ use crate::ui::approach;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Home,
+    Browse,
+    BrowsePage(String),
     Library,
     Playlist(String),
     Album(String),
@@ -20,10 +22,13 @@ pub enum Route {
     Show(String),
     Audiobook(String),
     LocalFiles,
+    User(String),
 }
 
-pub const ROUTE_KEYS: [&str; 9] = [
+pub const ROUTE_KEYS: [&str; 12] = [
     "home",
+    "browse",
+    "browse-page",
     "library",
     "playlist",
     "album",
@@ -32,12 +37,15 @@ pub const ROUTE_KEYS: [&str; 9] = [
     "show",
     "audiobook",
     "local",
+    "user",
 ];
 
 impl Route {
     pub fn key(&self) -> &'static str {
         match self {
             Self::Home => "home",
+            Self::Browse => "browse",
+            Self::BrowsePage(_) => "browse-page",
             Self::Library => "library",
             Self::Playlist(_) => "playlist",
             Self::Album(_) => "album",
@@ -46,6 +54,29 @@ impl Route {
             Self::Show(_) => "show",
             Self::Audiobook(_) => "audiobook",
             Self::LocalFiles => "local",
+            Self::User(_) => "user",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideTab {
+    NowPlaying,
+    Friends,
+}
+
+impl SideTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NowPlaying => "Now Playing",
+            Self::Friends => "Friend Activity",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::NowPlaying => egui_phosphor::regular::WAVE_SINE,
+            Self::Friends => egui_phosphor::regular::USERS,
         }
     }
 }
@@ -263,11 +294,15 @@ impl SettingsTab {
 
     pub fn keywords(self) -> &'static str {
         match self {
-            Self::Account => "profile email account spotify identity followers plan",
+            Self::Account => {
+                "profile email account spotify identity followers plan web cookie sp_dc friends following blend advanced private session locked"
+            }
             Self::Appearance => {
                 "theme dark light accent color sidebar language popup morph motion reduced search animation"
             }
-            Self::Playback => "autoplay double click context pause device action audio equalizer eq normalize speed gapless cache folder",
+            Self::Playback => {
+                "autoplay double click context pause device action audio equalizer eq normalize speed gapless cache folder offline storage clear prefetch crossfade fade"
+            }
             Self::Shortcuts => "keyboard keys hotkeys recorder reset search queue play pause next previous seek like mute back",
             Self::Desktop => "desktop notifications tray system global shortcuts hotkeys discord rich presence miniplayer window",
             Self::About => "version updates links build spotify spicetify",
@@ -506,6 +541,34 @@ pub enum Action {
     ScanLocalFolder,
     PickLocalFolder,
     ToggleMiniplayer,
+    GoToRadio {
+        seed_uri: String,
+        name: String,
+    },
+    OpenUserProfile(String),
+    FollowUser {
+        id: String,
+        follow: bool,
+    },
+    OpenCredits {
+        track_uri: String,
+        track_name: String,
+    },
+    PrefetchLiked,
+    ClearCache,
+    SaveWebCookie,
+    ClearWebCookie,
+    FriendSetHidden {
+        username: String,
+        hide: bool,
+    },
+    BlendCreate,
+    BlendJoin(String),
+    BlendLeave(String),
+    SetAutoplay(bool),
+    OpenSide(SideTab),
+    ToggleSide(SideTab),
+    RefreshFriends,
     Retry,
     Toast(String, String),
 }
@@ -549,6 +612,10 @@ pub enum DialogKind {
     ImportTracks {
         playlist_id: String,
     },
+    Credits {
+        track_uri: String,
+        track_name: String,
+    },
 }
 
 pub struct DialogState {
@@ -565,6 +632,9 @@ pub struct DialogState {
     pub cover_data: Vec<u8>,
     pub cover_name: String,
     pub visibility_public: bool,
+    pub blend_info: Option<spline_core::models::BlendInfo>,
+    pub blend_message: Option<String>,
+    pub blend_pending: Option<String>,
 }
 
 impl DialogState {
@@ -583,6 +653,9 @@ impl DialogState {
             cover_data: Vec::new(),
             cover_name: String::new(),
             visibility_public: true,
+            blend_info: None,
+            blend_message: None,
+            blend_pending: None,
         }
     }
 }
@@ -747,6 +820,12 @@ pub fn parse_scene(spec: &str) -> SceneSpec {
     let s = spec.trim();
     match s {
         "home" | "" => out.route = Some(Route::Home),
+        "browse" => out.route = Some(Route::Browse),
+        "browse-page" => out.route = Some(Route::BrowsePage("spotify:page:music".into())),
+        "new-releases" | "browse-new-releases" => {
+            out.route = Some(Route::BrowsePage("spotify:page:new-releases".into()));
+        }
+        "user" | "user-profile" => out.route = Some(Route::User("maya".into())),
         "library" => out.route = Some(Route::Library),
         "liked" => out.route = Some(Route::Liked),
         "local" => out.route = Some(Route::LocalFiles),
@@ -777,6 +856,12 @@ pub fn parse_scene(spec: &str) -> SceneSpec {
         "show" => out.route = Some(Route::Show("signal-noise".into())),
         "audiobook" => out.route = Some(Route::Audiobook("glass-horizon".into())),
         "miniplayer" => out.overlay = Some("miniplayer".into()),
+        "nowplaying" | "now-playing" | "side-nowplaying" => {
+            out.overlay = Some("nowplaying".into());
+        }
+        "friends" | "friend-activity" | "side-friends" => {
+            out.overlay = Some("friends".into());
+        }
         "gate" | "auth" | "login" => out.overlay = Some("gate".into()),
         "settings" => out.overlay = Some("settings".into()),
         "profile" => out.overlay = Some("profile".into()),
@@ -785,6 +870,7 @@ pub fn parse_scene(spec: &str) -> SceneSpec {
         "add" => out.dialog = Some("add".into()),
         "share" => out.dialog = Some("share".into()),
         "blend" => out.dialog = Some("blend".into()),
+        "credits" => out.dialog = Some("credits".into()),
         "stats" => out.dialog = Some("stats".into()),
         "report" => out.dialog = Some("report".into()),
         "confirm" => out.dialog = Some("confirm".into()),
@@ -801,6 +887,15 @@ pub fn parse_scene(spec: &str) -> SceneSpec {
         other => {
             if let Some(id) = other.strip_prefix("playlist:") {
                 out.route = Some(Route::Playlist(id.to_string()));
+            } else if let Some(id) = other.strip_prefix("browse-page:") {
+                let uri = if id.starts_with("spotify:") {
+                    id.to_string()
+                } else {
+                    format!("spotify:page:{id}")
+                };
+                out.route = Some(Route::BrowsePage(uri));
+            } else if let Some(id) = other.strip_prefix("user:") {
+                out.route = Some(Route::User(id.to_string()));
             } else if let Some(id) = other.strip_prefix("album:") {
                 out.route = Some(Route::Album(id.to_string()));
             } else if let Some(id) = other.strip_prefix("artist:") {
@@ -937,6 +1032,21 @@ mod tests {
             parse_scene("album:signals").route,
             Some(Route::Album("signals".into()))
         );
+        assert_eq!(parse_scene("browse").route, Some(Route::Browse));
+        assert_eq!(
+            parse_scene("browse-page:new-releases").route,
+            Some(Route::BrowsePage("spotify:page:new-releases".into()))
+        );
+        assert_eq!(parse_scene("friends").overlay.as_deref(), Some("friends"));
+        assert_eq!(
+            parse_scene("nowplaying").overlay.as_deref(),
+            Some("nowplaying")
+        );
+        assert_eq!(parse_scene("credits").dialog.as_deref(), Some("credits"));
+        assert_eq!(
+            parse_scene("user:maya").route,
+            Some(Route::User("maya".into()))
+        );
         assert_eq!(parse_scene("search").overlay.as_deref(), Some("search"));
         assert_eq!(parse_scene("queue").overlay.as_deref(), Some("queue"));
         assert_eq!(parse_scene("settings").overlay.as_deref(), Some("settings"));
@@ -978,7 +1088,15 @@ mod tests {
         assert_eq!(LibraryTab::Audiobooks.label(), "Audiobooks");
         assert_eq!(Route::Show("s".into()).key(), "show");
         assert_eq!(Route::Audiobook("b".into()).key(), "audiobook");
-        assert_eq!(ROUTE_KEYS.len(), 9);
+        assert_eq!(Route::Browse.key(), "browse");
+        assert_eq!(
+            Route::BrowsePage("spotify:page:music".into()).key(),
+            "browse-page"
+        );
+        assert_eq!(Route::User("maya".into()).key(), "user");
+        assert_eq!(ROUTE_KEYS.len(), 12);
+        assert_eq!(SideTab::NowPlaying.label(), "Now Playing");
+        assert_eq!(SideTab::Friends.label(), "Friend Activity");
         assert_eq!(
             parse_scene("show").route,
             Some(Route::Show("signal-noise".into()))

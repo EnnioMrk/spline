@@ -11,11 +11,13 @@ licensing. Live site: <https://spline.ennio.vip/>.
 
 - `crates/spline-core`: models, backend trait, mock fixtures, theme parser
   (`theme/color.ini`), SVG cover rendering (resvg), storage, DSP, local folder
-  scan, and local file playback (symphonia + rodio/cpal).
+  scan, local file playback (symphonia + rodio/cpal), internal web-player API
+  client, queue overlay, prefetch, and fade envelope.
 - `crates/spline-app`: native shell (6 px inset, 56 px rail, header, page
   panel, 66 px player bar), custom painted widgets, Phosphor icons, wgpu prism
-  ribbon, show/audiobook pages, miniplayer viewport, playlist cover and
-  import dialogs, and optional native desktop integrations.
+  ribbon and veil shaders, Browse/radio/user pages, Now Playing and Friend
+  Activity side panels, show/audiobook pages, miniplayer viewport, dialogs,
+  and optional native desktop integrations.
 
 ## Run
 
@@ -58,7 +60,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 146 tests.
+The test suite has 204 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -76,8 +78,8 @@ Headless screenshots:
 bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
-The current set has 116 PNGs in `docs/screenshots/` (114 recaptured from the
-final release binary plus 2 harness PNGs).
+The current set has 158 PNGs in `docs/screenshots/` (156 recaptured from the
+v0.2.0 release binary plus 2 harness PNGs).
 
 ## Features
 
@@ -109,6 +111,22 @@ final release binary plus 2 harness PNGs).
   All audio settings and the cache path persist through the backend.
 - Player bar, fullscreen player with synced/word lyrics and 4 providers,
   queue drawer, profile, shortcuts, appears tabs, toasts, menus, and tooltips.
+- Browse rail entry with categories, new releases, category pages, shelves,
+  paging, and Load more.
+- Radio for a track, playlist recommendations shelf, Start radio and related
+  artists ("Fans also like") on artist pages, and a track credits dialog.
+- Public user search (Users filter), user profile pages with Follow/Unfollow,
+  followed-users list, and Settings > Account account/plan card.
+- Now Playing side panel: About the artist, Credits, Next in queue, On tour,
+  Merch, related videos/extras. Friend Activity drawer tab with 60 s polling
+  and hide/show; Blend create/join/leave dialog (needs the optional sp_dc
+  cookie; Blend changes the Spotify account).
+- Queue edits while the integrated engine runs: remove, reorder, undo, clear
+  through a local queue overlay and best-effort Connect `set_queue`; autoplay
+  toggle with queue-end autoplay; Fade in/out 0-12 s.
+- Storage and offline card: encrypted cache info, Clear cache, Keep Liked
+  Songs cached prefetch, offline state badge; Settings > Account > Advanced
+  account has a masked optional sp_dc cookie field.
 
 ## Native desktop integrations
 
@@ -154,13 +172,16 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 - `SPLINE_QUERY`, `SPLINE_SEARCH_FILTER`, `SPLINE_LIBRARY_TAB`,
   `SPLINE_LIBRARY_VIEW`, `SPLINE_SETTINGS_TAB`, `SPLINE_SETTINGS_QUERY`,
   `SPLINE_SETTINGS_SCROLL`, `SPLINE_LOCAL_FOLDER`, `SPLINE_TOAST`,
-  `SPLINE_MENU`, `SPLINE_REDUCED_MOTION`, `SPLINE_HINT_CLICKED`
+  `SPLINE_MENU`, `SPLINE_REDUCED_MOTION`, `SPLINE_HINT_CLICKED`,
+  `SPLINE_COLLECTION_SCROLL`, `SPLINE_ARTIST_SCROLL`, `SPLINE_BROWSE_SCROLL`,
+  `SPLINE_USER_SCROLL`, `SPLINE_SIDE_SCROLL`, `SPLINE_BLEND_JOINED`
 - `SPLINE_WINDOW_SIZE=WxH`, `SPLINE_MINI_POS=X,Y`
 - `SPLINE_EFFECTS=1`, `SPLINE_DISABLE_EFFECTS=1`
 - `SPLINE_DISABLE_NATIVE=1` (disable tray, media controls, notifications,
   hotkeys, Discord, single instance)
 - `SPLINE_DISCORD_CLIENT_ID` (Discord application id for Rich Presence)
-- `SPLINE_MULTI_INSTANCE=1`, `SPLINE_EXIT_AFTER_MS=12000` (test harnesses)
+- `SPLINE_MULTI_INSTANCE=1`, `SPLINE_EXIT_AFTER_MS=12000`, `SPLINE_FRAME_LOG=1`
+  (test harnesses and frame timing log)
 - `SPLINE_SPOTIFY_STORE=/path/to/store.json` (secret store path for tests;
   default `$XDG_CONFIG_HOME/spline/secure-store.json` or
   `~/.config/spline/secure-store.json`, mode 0600)
@@ -170,15 +191,36 @@ The full `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
 
 ## Honest limits
 
-- Not possible through the public Spotify Web API: crossfade, offline
-  downloads, friends/follow-user feed, Jam, Browse/new releases/categories,
-  radio/recommendations, credits, and permanent deletion of an owned playlist
-  (delete removes it from the library only). The app has no fake switches for
-  crossfade, offline mode, or autoplay.
+- Browse/new releases/categories, radio/playlist recommendations, related
+  artists, track credits, user search/profiles, and the Now Playing panel use
+  Spotify's internal web-player persisted queries with an anonymous token.
+  They work without a user secret but depend on Unofficial endpoints that can
+  change with web-player builds or be blocked on some networks; errors show
+  inline with Retry.
+- Optional user web cookie (`sp_dc`): paste it in Settings > Account >
+  Advanced account (masked field, never shown or logged, stored only in the
+  secure store under `spotify.web.sp_dc`, cleared on sign-out). It unlocks
+  Friend Activity, follow/unfollow and followed users, Blend create/join/leave,
+  and account plan details. Those user-token paths are untested against
+  production without a real cookie. The internal web token bundle is cached
+  for 12 h under `$XDG_CACHE_HOME/spline/internal`. Private session has no
+  supported API and shows a documented note, not a fake toggle. Jam is not
+  implemented. Blend changes your Spotify account.
+- Crossfade is Fade in/out 0-12 s implemented as a fade-through-silence
+  envelope in the DSP sink, not an overlapping crossfade. Autoplay is a real
+  `AudioSettings.autoplay` toggle; native context autoplay needs the user
+  token, with track radio as the anonymous fallback.
+- Offline streaming/downloads are not available. The encrypted audio cache
+  speeds replay and can be prefetched for Liked Songs, but playback still
+  needs network audio keys for every track; local files are the only
+  offline-playable content. Clear cache removes encrypted files.
+- Queue edits (remove/reorder/undo/clear) are wired to the backend and enabled
+  by capability flags. Mock edits work; real edits depend on the engine's
+  queue mirror and Connect `set_queue`, and show backend errors otherwise.
 - Search "All" requests tracks, artists, albums, playlists, shows, episodes,
-  and audiobooks. The public Spotify Web API does not accept a user search
-  type; the Users filter shows a partial-result warning. Search results page
-  by 10.
+  and audiobooks. The Users filter uses the internal user search and pages
+  through `search_users`; public Web API search never sends type=user.
+  Search results page by 10.
 - Play next is append-only on the public Web API. Selecting Play next adds the
   track to the end of the queue.
 - Local playback plays one file at a time. The next/previous buttons show an
@@ -187,7 +229,8 @@ The full `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
 - Playback speed changes pitch. Pitch correction is not applied.
 - The audio cache folder applies to the integrated librespot player. It is not
   an offline download store.
-- Gapless applies to supported decoded tracks. Crossfade is not implemented.
+- Gapless applies to supported decoded tracks. Fade in/out fades through
+  silence and does not overlap two tracks.
 - Global shortcuts need X11 on Linux (the crate does not support Wayland).
   Tray needs a StatusNotifierItem host and a D-Bus session. Media controls
   need a working session bus. On Windows the media controls need the native
@@ -203,7 +246,8 @@ The full `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/PARITY.md](docs/PARITY.md), [docs/PARITY-FINAL.md](docs/PARITY-FINAL.md),
 [docs/PARITY-AUDIT.md](docs/PARITY-AUDIT.md), [docs/BACKEND.md](docs/BACKEND.md),
-and [docs/ANDROID.md](docs/ANDROID.md). For install steps, requirements,
+[docs/INTERNAL-API.md](docs/INTERNAL-API.md), and
+[docs/ANDROID.md](docs/ANDROID.md). For install steps, requirements,
 troubleshooting, and what was tested, see
 [`../site/INSTALL.md`](../site/INSTALL.md).
 

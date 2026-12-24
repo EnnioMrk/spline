@@ -14,6 +14,7 @@ use serde_json::Value;
 use spline_core::backend::real::RealBackend;
 use spline_core::spotify::auth::{unix_now, Token, TOKEN_STORE_KEY};
 use spline_core::spotify::config::SpotifyConfig;
+use spline_core::spotify::internal::{InternalClient, InternalEndpoints};
 use spline_core::storage::{MemorySecretStore, SecretStore};
 
 #[derive(Clone, Debug)]
@@ -390,11 +391,41 @@ pub fn expired_token(access: &str, refresh: Option<&str>) -> Token {
 
 pub fn backend_with_token(base: &str, token: &Token) -> RealBackend {
     let store = memory_store_with_token(token);
-    RealBackend::with_config(test_config(base), Some(store))
+    let typed: Arc<dyn SecretStore> = store;
+    attach_local_internal(
+        RealBackend::with_config(test_config(base), Some(Arc::clone(&typed))),
+        base,
+        typed,
+    )
 }
 
 pub fn backend_with_store(store: Arc<MemorySecretStore>, base: &str) -> RealBackend {
-    RealBackend::with_config(test_config(base), Some(store))
+    let typed: Arc<dyn SecretStore> = store;
+    attach_local_internal(
+        RealBackend::with_config(test_config(base), Some(Arc::clone(&typed))),
+        base,
+        typed,
+    )
+}
+
+fn attach_local_internal(
+    backend: RealBackend,
+    base: &str,
+    store: Arc<dyn SecretStore>,
+) -> RealBackend {
+    static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    let cache_dir =
+        std::env::temp_dir().join(format!("spline-test-internal-{}-{id}", std::process::id()));
+    let endpoints = InternalEndpoints {
+        open_base: base.to_string(),
+        pathfinder_url: format!("{base}/pathfinder/v2/query"),
+        spclient_base: base.to_string(),
+        buddy_base: base.to_string(),
+        clienttoken_url: format!("{base}/v1/clienttoken"),
+        cache_dir: Some(cache_dir),
+    };
+    backend.with_internal(InternalClient::with_endpoints(endpoints, store))
 }
 
 /// Minimal normalized track JSON helper for responses.

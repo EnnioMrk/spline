@@ -854,7 +854,12 @@ impl SplineApp {
         let panel =
             Rect::from_min_size(pos2(panel_left, list_top), vec2(panel_w, list_h.max(80.0)));
         let content_bottom = panel.bottom() + 24.0;
-        self.collection_scroll.max = (content_bottom - page.bottom()).max(0.0);
+        let rec_reserve = if view.playlist.is_some() && !view.is_liked_page {
+            38.0 + 5.0 * 52.0 + 24.0
+        } else {
+            0.0
+        };
+        self.collection_scroll.max = (content_bottom + rec_reserve + off - page.bottom()).max(0.0);
         self.collection_scroll.offset = self
             .collection_scroll
             .offset
@@ -1086,6 +1091,276 @@ impl SplineApp {
             }
             row_y += row_h;
         }
+
+        // Playlist recommendations shelf.
+        let mut rec_bottom = panel.bottom() + 24.0;
+        if let Some(pl) = &view.playlist {
+            let is_radio = self
+                .radio_details
+                .as_ref()
+                .is_some_and(|r| r.playlist.id == pl.id || r.playlist.uri == pl.uri);
+            if !view.is_liked_page && !is_radio {
+                let key_prefix = format!("{}|", pl.id);
+                let has_key = self.recommendations_key.starts_with(&key_prefix);
+                let rec = if has_key {
+                    self.recommendations_cache.clone()
+                } else {
+                    None
+                };
+                let rec_top = panel.bottom() + 28.0;
+                ui::text_left(
+                    p,
+                    Rect::from_min_size(pos2(left, rec_top), vec2(content_w, 30.0)),
+                    "Recommended",
+                    fonts::medium(22.0),
+                    ui::c(self.theme.text),
+                );
+                let mut ry = rec_top + 38.0;
+                match rec {
+                    None => {
+                        ui::text_left(
+                            p,
+                            Rect::from_min_size(pos2(left, ry), vec2(content_w, 20.0)),
+                            "Loading recommendations…",
+                            fonts::body(12.5),
+                            ui::c(self.theme.text_3),
+                        );
+                        ry += 28.0;
+                    }
+                    Some(Err(err)) => {
+                        ui::text_left(
+                            p,
+                            Rect::from_min_size(pos2(left, ry), vec2(content_w - 120.0, 20.0)),
+                            &format!("Could not load recommendations: {err}"),
+                            fonts::body(12.5),
+                            ui::c(self.theme.text_3),
+                        );
+                        let retry =
+                            Rect::from_min_size(pos2(right - 96.0, ry - 4.0), vec2(96.0, 28.0));
+                        let rresp =
+                            ui.interact(retry, egui::Id::new("col-recs-retry"), Sense::click());
+                        p.rect_filled(retry, ui::corner(7.0), ui::c(self.theme.fill));
+                        ui::text_center(
+                            p,
+                            retry,
+                            "Try again",
+                            fonts::body(12.0),
+                            ui::c(self.theme.text),
+                        );
+                        if rresp.clicked() {
+                            self.recommendations_cache = None;
+                        }
+                        ry += 32.0;
+                    }
+                    Some(Ok(tracks)) => {
+                        if tracks.is_empty() {
+                            ui::text_left(
+                                p,
+                                Rect::from_min_size(pos2(left, ry), vec2(content_w, 20.0)),
+                                "No recommendations for this playlist yet.",
+                                fonts::body(12.5),
+                                ui::c(self.theme.text_3),
+                            );
+                            ry += 28.0;
+                        } else {
+                            let rec_panel = Rect::from_min_size(
+                                pos2(left, ry - 4.0),
+                                vec2(content_w, tracks.len().min(5) as f32 * 52.0 + 8.0),
+                            );
+                            p.rect_filled(
+                                rec_panel,
+                                ui::corner(12.0),
+                                ui::c(self.theme.fill_subtle),
+                            );
+                            let mut rrow_y = rec_panel.top() + 4.0;
+                            let playlist_ctx = pl.uri.clone();
+                            for (ri, track) in tracks.iter().take(5).enumerate() {
+                                let rrow = Rect::from_min_size(
+                                    pos2(rec_panel.left() + 4.0, rrow_y),
+                                    vec2(rec_panel.width() - 8.0, 52.0),
+                                );
+                                let resp = ui
+                                    .interact(
+                                        rrow,
+                                        egui::Id::new(("col-rec", ri, &track.uri)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                if resp.hovered() {
+                                    let bg = if support_alias_light(self.theme_mode) {
+                                        ui::black(15)
+                                    } else {
+                                        ui::white(20)
+                                    };
+                                    p.rect_filled(rrow, ui::corner(8.0), bg);
+                                }
+                                let art = Rect::from_min_size(
+                                    pos2(rrow.left() + 6.0, rrow.center().y - 20.0),
+                                    vec2(40.0, 40.0),
+                                );
+                                if let Some(tex) = self.covers.get(&ctx, &track.cover) {
+                                    ui::paint_cover_tex(p, art, 6.0, &tex);
+                                } else {
+                                    p.rect_filled(art, ui::corner(6.0), ui::c(self.theme.panel));
+                                }
+                                let tx = art.right() + 12.0;
+                                ui::text_left(
+                                    p,
+                                    Rect::from_min_size(
+                                        pos2(tx, rrow.top() + 8.0),
+                                        vec2(rrow.width() - 300.0, 18.0),
+                                    ),
+                                    &track.name,
+                                    fonts::body(14.0),
+                                    ui::c(self.theme.text),
+                                );
+                                ui::text_left(
+                                    p,
+                                    Rect::from_min_size(
+                                        pos2(tx, rrow.top() + 27.0),
+                                        vec2(rrow.width() - 300.0, 16.0),
+                                    ),
+                                    &track
+                                        .artists
+                                        .iter()
+                                        .map(|a| a.name.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                    fonts::body(12.5),
+                                    ui::c(self.theme.text_2),
+                                );
+                                // Add to playlist button.
+                                let add_btn = Rect::from_min_size(
+                                    pos2(rrow.right() - 228.0, rrow.center().y - 15.0),
+                                    vec2(112.0, 30.0),
+                                );
+                                let aresp = ui
+                                    .interact(
+                                        add_btn,
+                                        egui::Id::new(("col-rec-add", ri, &track.uri)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                p.rect_filled(
+                                    add_btn,
+                                    ui::corner(7.0),
+                                    if aresp.hovered() {
+                                        ui::c(self.theme.fill_hover)
+                                    } else {
+                                        ui::c(self.theme.fill)
+                                    },
+                                );
+                                ui::icon_center(
+                                    p,
+                                    Rect::from_min_size(
+                                        pos2(add_btn.left() + 8.0, add_btn.top()),
+                                        vec2(14.0, 30.0),
+                                    ),
+                                    egui_phosphor::regular::PLUS,
+                                    12.0,
+                                    ui::c(self.theme.text),
+                                );
+                                ui::text_left(
+                                    p,
+                                    Rect::from_min_size(
+                                        pos2(add_btn.left() + 24.0, add_btn.top()),
+                                        vec2(84.0, 30.0),
+                                    ),
+                                    "Add to playlist",
+                                    fonts::body(11.5),
+                                    ui::c(self.theme.text),
+                                );
+                                if aresp.clicked() {
+                                    self.apply_action(Action::OpenDialog(
+                                        DialogKind::AddToPlaylist {
+                                            tracks: vec![track.clone()],
+                                        },
+                                    ));
+                                }
+                                // Add to queue button.
+                                let queue_btn = Rect::from_center_size(
+                                    pos2(rrow.right() - 92.0, rrow.center().y),
+                                    vec2(28.0, 28.0),
+                                );
+                                let qresp = ui
+                                    .interact(
+                                        queue_btn,
+                                        egui::Id::new(("col-rec-queue", ri, &track.uri)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                if qresp.hovered() {
+                                    p.rect_filled(
+                                        queue_btn,
+                                        ui::corner(6.0),
+                                        ui::c(self.theme.fill),
+                                    );
+                                }
+                                ui::icon_center(
+                                    p,
+                                    queue_btn,
+                                    egui_phosphor::regular::QUEUE,
+                                    16.0,
+                                    if qresp.hovered() {
+                                        ui::c(self.theme.text)
+                                    } else {
+                                        ui::c(self.theme.text_2)
+                                    },
+                                );
+                                if qresp.clicked() {
+                                    self.apply_action(Action::AddQueueEnd(track.clone()));
+                                }
+                                let more_btn = Rect::from_center_size(
+                                    pos2(rrow.right() - 22.0, rrow.center().y),
+                                    vec2(28.0, 28.0),
+                                );
+                                let mresp = ui.interact(
+                                    more_btn,
+                                    egui::Id::new(("col-rec-more", ri, &track.uri)),
+                                    Sense::click(),
+                                );
+                                ui::icon_center(
+                                    p,
+                                    more_btn,
+                                    egui_phosphor::regular::DOTS_THREE_VERTICAL,
+                                    18.0,
+                                    if mresp.hovered() {
+                                        ui::c(self.theme.text)
+                                    } else {
+                                        ui::c(self.theme.text_3)
+                                    },
+                                );
+                                if mresp.clicked() {
+                                    let menu = self.track_menu(track, "recommended", None);
+                                    self.open_context_menu(
+                                        pos2(more_btn.left(), more_btn.bottom() + 2.0),
+                                        menu,
+                                        now,
+                                    );
+                                }
+                                if resp.clicked() {
+                                    self.play_context(&track.uri, Some(&playlist_ctx));
+                                }
+                                if resp.secondary_clicked() {
+                                    let menu = self.track_menu(track, "recommended", None);
+                                    let pos = resp.interact_pointer_pos().unwrap_or(rrow.center());
+                                    self.open_context_menu(pos, menu, now);
+                                }
+                                rrow_y += 52.0;
+                            }
+                            ry = rec_panel.bottom() + 12.0;
+                        }
+                    }
+                }
+                rec_bottom = ry.max(panel.bottom() + 24.0);
+                self.collection_scroll.max = (rec_bottom + off - page.bottom()).max(0.0);
+                self.collection_scroll.offset = self
+                    .collection_scroll
+                    .offset
+                    .clamp(0.0, self.collection_scroll.max);
+            }
+        }
+        let _ = rec_bottom;
 
         // Sticky compact header when scrolled, fading in over 40 px.
         if self.collection_scroll.offset > 170.0 {

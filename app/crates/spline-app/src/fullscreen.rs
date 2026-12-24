@@ -673,6 +673,32 @@ impl SplineApp {
         if c_resp.clicked() {
             self.fullscreen_open = false;
         }
+        // Now Playing side panel toggle right of the close notch.
+        let side_btn = Rect::from_min_size(
+            pos2(inner.left() + 38.0, inner.top() + 2.0),
+            vec2(26.0, 26.0),
+        );
+        let s_resp = ui
+            .interact(side_btn, egui::Id::new("fs-side"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if s_resp.hovered() {
+            p.rect_filled(side_btn, ui::corner(8.0), ui::white(26));
+        }
+        ui::icon_center(
+            p,
+            side_btn,
+            egui_phosphor::regular::WAVE_SINE,
+            15.0,
+            if s_resp.hovered() {
+                ui::white(255)
+            } else {
+                ui::white(180)
+            },
+        );
+        if s_resp.clicked() {
+            self.fullscreen_open = false;
+            self.open_side(SideTab::NowPlaying);
+        }
 
         // Center notch: auto-width content, enters from y -12px over 400ms
         // with a snap ease.

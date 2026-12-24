@@ -13,6 +13,9 @@ serde_json = "1"
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 base64 = "0.22"
 sha2 = "0.10"
+hmac = "0.12"
+sha1 = "0.10"
+regex = "1"
 rand = "0.8"
 open = "5"
 walkdir = "2"
@@ -24,6 +27,9 @@ rodio = { version = "0.21", default-features = false, features = ["playback", "m
 librespot-core = { package = "spotify-player-librespot-core", version = "0.8.1", optional = true }
 librespot-playback = { package = "spotify-player-librespot-playback", version = "0.8.1", optional = true, default-features = false, features = ["rodio-backend"] }
 librespot-connect = { package = "spotify-player-librespot-connect", version = "0.8.1", optional = true }
+librespot-audio = { package = "spotify-player-librespot-audio", version = "0.8.1", optional = true }
+librespot-metadata = { package = "spotify-player-librespot-metadata", version = "0.8.1", optional = true }
+http = { version = "1", optional = true }
 tokio = { version = "1", optional = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 
 [features]
@@ -36,6 +42,9 @@ streaming = [
     "dep:librespot-core",
     "dep:librespot-playback",
     "dep:librespot-connect",
+    "dep:librespot-audio",
+    "dep:librespot-metadata",
+    "dep:http",
     "dep:tokio",
 ]
 # Local file playback (symphonia decode + rodio/cpal output).

@@ -3,7 +3,8 @@
 //! settings modal and profile modal.
 
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
-use spline_core::models::{Playlist, PlaylistPatch, Track};
+use spline_core::backend::BackendResult;
+use spline_core::models::{BlendInfo, Playlist, PlaylistPatch, Track};
 use spline_core::theme::{Color, ThemeMode};
 
 use crate::app::{format_time, spotify_link, Snapshot, SplineApp};
@@ -49,6 +50,7 @@ impl SplineApp {
                 | DialogKind::Share { .. }
                 | DialogKind::StatsNerds
                 | DialogKind::AboutArtist { .. }
+                | DialogKind::Credits { .. }
         );
         if backdrop.clicked() && close_on_backdrop && !busy_block && self.dialog_t > 0.7 {
             let _ = ctx;
@@ -276,6 +278,22 @@ impl SplineApp {
             DialogKind::BlendSettings => {
                 keep = self.paint_blend_dialog(ui, &painter, inner, body_top, &mut dlg, snap, now);
             }
+            DialogKind::Credits {
+                track_uri,
+                track_name,
+            } => {
+                keep = self.paint_credits_dialog(
+                    ui,
+                    &painter,
+                    inner,
+                    body_top,
+                    &mut dlg,
+                    snap,
+                    now,
+                    &track_uri,
+                    &track_name,
+                );
+            }
             DialogKind::ReportLyrics { track_uri } => {
                 keep = self.paint_report_dialog(
                     ui, &painter, inner, body_top, &mut dlg, snap, now, &track_uri,
@@ -440,11 +458,14 @@ impl SplineApp {
             }
             DialogKind::Share { name, .. } => (420.0, 232.0, "Share", Some(name.clone())),
             DialogKind::BlendSettings => (
-                440.0,
-                390.0,
-                "Blend settings",
-                Some("Pick a Spotify source for your hero blend.".into()),
+                470.0,
+                520.0,
+                "Blend",
+                Some("Create a Blend with a friend or join one from an invite link.".into()),
             ),
+            DialogKind::Credits { track_name, .. } => {
+                (520.0, 600.0, "Credits", Some(track_name.clone()))
+            }
             DialogKind::ReportLyrics { .. } => (
                 440.0,
                 430.0,
@@ -1186,193 +1207,362 @@ impl SplineApp {
         inner: Rect,
         top: f32,
         dlg: &mut DialogState,
-        snap: &Snapshot,
-        now: f64,
+        _snap: &Snapshot,
+        _now: f64,
     ) -> bool {
-        let applying = self.blend_applying_until.is_some_and(|until| now < until);
-        let sources = snap
-            .home
-            .as_ref()
-            .map_or_default(|h| h.source_choices.clone());
-        field_label(
-            painter,
-            pos2(inner.left(), top),
-            "Source",
-            self_theming(self.theme_mode),
-        );
-        let mut y = top + 24.0;
-        if sources.is_empty() {
+        // Retry a pending create/join/leave operation until the worker answers.
+        if let Some(op) = dlg.blend_pending.clone() {
+            let result: BackendResult<Option<BlendInfo>> = match op.as_str() {
+                "create" => self.backend.blend_create().map(Some),
+                "join" => {
+                    let invite = dlg.input_query.trim().to_string();
+                    self.backend.blend_join(&invite).map(Some)
+                }
+                "leave" => {
+                    let uri = dlg
+                        .blend_info
+                        .as_ref()
+                        .and_then(|i| i.playlist_uri.clone())
+                        .unwrap_or_default();
+                    self.backend.blend_leave(&uri).map(|()| None)
+                }
+                _ => Ok(None),
+            };
+            match result {
+                Ok(info) => {
+                    dlg.blend_pending = None;
+                    dlg.busy = false;
+                    dlg.error.clear();
+                    if let Some(info) = info {
+                        dlg.blend_message = Some(if info.joined {
+                            "Blend joined".into()
+                        } else {
+                            "Blend created".into()
+                        });
+                        dlg.blend_info = Some(info);
+                    } else {
+                        dlg.blend_info = None;
+                        dlg.blend_message = Some("You left the Blend.".into());
+                    }
+                }
+                Err(err) if is_loading_error(&err) => {
+                    dlg.busy = true;
+                }
+                Err(err) => {
+                    dlg.blend_pending = None;
+                    dlg.busy = false;
+                    dlg.error = err.clone();
+                    dlg.blend_message = Some(err);
+                }
+            }
+        }
+        let busy = dlg.busy;
+        let mut action: Option<Action> = None;
+
+        if let Some(info) = dlg.blend_info.clone() {
+            // Created or joined Blend summary.
+            let mut y = top;
+            let title = info.title.clone().unwrap_or_else(|| "Blend".into());
             ui::text_left(
                 painter,
-                Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 48.0)),
-                "No Spotify sources are available for a blend right now.",
-                fonts::body(13.0),
-                ui::c(self.theme.text_3),
+                Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 24.0)),
+                &title,
+                fonts::semibold(17.0),
+                ui::c(self.theme.text),
             );
-            y += 56.0;
-        } else {
-            let mut x = inner.left();
-            for src in &sources {
-                let label = &src.label;
-                let tw = ui::text_width(ui, label, fonts::body(12.5));
-                let w = tw + 34.0;
-                if x + w > inner.right() {
-                    x = inner.left();
-                    y += 44.0;
-                }
-                let rect = Rect::from_min_size(pos2(x, y), vec2(w, 36.0));
-                let active = self.blend_source.as_deref() == Some(src.id.as_str());
-                let resp = ui
-                    .interact(rect, egui::Id::new(("blend-chip", &src.id)), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                painter.rect_filled(
-                    rect,
-                    ui::corner(18.0),
-                    if active {
-                        ui::scale_alpha(ui::c(self.theme.accent), 0.10)
-                    } else {
-                        ui::c(self.theme.elevated)
-                    },
-                );
-                if active {
-                    ui::outline_rect(painter, rect, 18.0, ui::c(self.theme.accent));
-                } else if resp.hovered() {
-                    ui::outline_rect(painter, rect, 18.0, ui::c(self.theme.border_strong));
-                }
-                ui::icon_center(
+            y += 28.0;
+            if let Some(sub) = &info.subtitle {
+                let h = ui::text_wrap(
                     painter,
-                    Rect::from_min_size(pos2(rect.left() + 8.0, rect.top()), vec2(16.0, 36.0)),
-                    if active {
-                        egui_phosphor::regular::CHECK
-                    } else {
-                        egui_phosphor::regular::WAVE_TRIANGLE
-                    },
-                    13.0,
-                    if active {
-                        ui::c(self.theme.accent_text)
-                    } else {
-                        ui::c(self.theme.text_2)
-                    },
+                    pos2(inner.left(), y),
+                    inner.width(),
+                    2,
+                    sub,
+                    fonts::body(12.5),
+                    ui::c(self.theme.text_2),
                 );
+                y += h + 10.0;
+            }
+            if let Some(page) = &info.page_type {
+                let label = page.replace('_', " ").to_lowercase();
                 ui::text_left(
                     painter,
-                    Rect::from_min_size(pos2(rect.left() + 26.0, rect.top()), vec2(w - 32.0, 36.0)),
-                    label,
-                    fonts::body(12.5),
-                    if active {
-                        ui::c(self.theme.text)
-                    } else {
-                        ui::c(self.theme.text_2)
-                    },
+                    Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 18.0)),
+                    &format!("Status: {label}"),
+                    fonts::body(12.0),
+                    ui::c(self.theme.text_3),
                 );
-                if resp.clicked() && !applying {
-                    self.blend_source = Some(src.id.clone());
-                }
-                x += w + 8.0;
+                y += 24.0;
             }
-            y += 48.0;
+            if let Some(url) = &info.invite_url {
+                let label = "Invite link";
+                ui::text_left(
+                    painter,
+                    Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 16.0)),
+                    label,
+                    fonts::body(11.5),
+                    ui::c(self.theme.text_3),
+                );
+                y += 20.0;
+                let box_rect =
+                    Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 44.0));
+                painter.rect_filled(box_rect, ui::corner(8.0), ui::c(self.theme.elevated));
+                ui::outline_rect(painter, box_rect, 8.0, ui::c(self.theme.border));
+                ui::text_left(
+                    painter,
+                    Rect::from_min_size(
+                        pos2(box_rect.left() + 10.0, box_rect.top()),
+                        vec2(box_rect.width() - 96.0, 44.0),
+                    ),
+                    url,
+                    fonts::body(11.5),
+                    ui::c(self.theme.text_2),
+                );
+                let copy_btn = Rect::from_min_size(
+                    pos2(box_rect.right() - 78.0, box_rect.top() + 7.0),
+                    vec2(70.0, 30.0),
+                );
+                let cresp = ui
+                    .interact(copy_btn, egui::Id::new("blend-copy-link"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                painter.rect_filled(copy_btn, ui::corner(7.0), ui::c(self.theme.fill));
+                ui::text_center(
+                    painter,
+                    copy_btn,
+                    "Copy",
+                    fonts::body(12.0),
+                    ui::c(self.theme.text),
+                );
+                if cresp.clicked() {
+                    action = Some(Action::CopyLink(url.clone()));
+                }
+                y += 54.0;
+            }
+            if !info.members.is_empty() {
+                let label = format!("Members · {}", info.members.len());
+                ui::text_left(
+                    painter,
+                    Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 16.0)),
+                    &label,
+                    fonts::body(11.5),
+                    ui::c(self.theme.text_3),
+                );
+                y += 22.0;
+                for member in info.members.iter().take(4) {
+                    let av = Rect::from_min_size(pos2(inner.left(), y), vec2(28.0, 28.0));
+                    if let Some(url) = &member.avatar {
+                        if let Some(tex) = self.covers.get(ui.ctx(), url) {
+                            ui::paint_cover_tex(painter, av, 14.0, &tex);
+                        } else {
+                            painter.circle_filled(av.center(), 14.0, ui::c(self.theme.elevated));
+                        }
+                    } else {
+                        painter.circle_filled(av.center(), 14.0, ui::c(self.theme.elevated));
+                    }
+                    ui::text_left(
+                        painter,
+                        Rect::from_min_size(
+                            pos2(av.right() + 10.0, y),
+                            vec2(inner.width() - 44.0, 28.0),
+                        ),
+                        &format!("{} (@{})", member.name, member.username),
+                        fonts::body(12.5),
+                        ui::c(self.theme.text_2),
+                    );
+                    y += 32.0;
+                }
+                y += 6.0;
+            }
+            if let Some(msg) = &dlg.blend_message {
+                if !dlg.error.is_empty() {
+                    ui::text_wrap(
+                        painter,
+                        pos2(inner.left(), y),
+                        inner.width(),
+                        2,
+                        msg,
+                        fonts::body(12.0),
+                        egui::Color32::from_rgb(0xf8, 0x90, 0x90),
+                    );
+                    y += 30.0;
+                }
+            }
+            let actions_y = inner.bottom() - BTN_H;
+            let close =
+                Rect::from_min_size(pos2(inner.right() - 190.0, actions_y), vec2(76.0, BTN_H));
+            if self.dialog_button(ui, painter, close, "Close", false, busy) {
+                return false;
+            }
+            if let Some(uri) = &info.playlist_uri {
+                let open =
+                    Rect::from_min_size(pos2(inner.right() - 106.0, actions_y), vec2(106.0, BTN_H));
+                if self.dialog_button(ui, painter, open, "Open playlist", true, busy) {
+                    if let Some(id) = uri.strip_prefix("spotify:playlist:") {
+                        action = Some(Action::Navigate(Route::Playlist(id.to_string())));
+                    } else {
+                        action = Some(Action::OpenLink(spotify_link(uri)));
+                    }
+                }
+                let leave = Rect::from_min_size(pos2(inner.left(), actions_y), vec2(96.0, BTN_H));
+                if self.dialog_button(
+                    ui,
+                    painter,
+                    leave,
+                    if busy { "Leaving…" } else { "Leave Blend" },
+                    false,
+                    busy,
+                ) {
+                    dlg.blend_pending = Some("leave".into());
+                    dlg.busy = true;
+                    return true;
+                }
+            }
+            if let Some(act) = action {
+                if let Action::Navigate(_) = act {
+                    self.dialog = None;
+                    self.apply_action(act);
+                    return false;
+                }
+                self.apply_action(act);
+            }
+            return true;
         }
-        // Status line.
-        let status = if applying {
-            "Starting your blend…".to_string()
-        } else if let Some(s) = &self.blend_status {
-            s.clone()
-        } else if sources.is_empty() {
-            "No sources available.".to_string()
-        } else {
-            "Sources are ready. Pick one and play your blend.".to_string()
-        };
-        if applying {
-            ui::spinner(
-                painter,
-                pos2(inner.left() + 8.0, y + 8.0),
-                6.0,
-                1.5,
-                ui::c(self.theme.text_3),
-                (now * 0.9) as f32,
-            );
-        } else {
-            ui::icon_center(
-                painter,
-                Rect::from_min_size(pos2(inner.left(), y), vec2(16.0, 16.0)),
-                egui_phosphor::regular::CHECK_CIRCLE,
-                13.0,
-                ui::c(self.theme.text_3),
-            );
-        }
-        ui::text_left(
+
+        // Create or join view.
+        let mut y = top;
+        ui::text_wrap(
             painter,
-            Rect::from_min_size(
-                pos2(inner.left() + 22.0, y),
-                vec2(inner.width() - 22.0, 18.0),
-            ),
-            &status,
+            pos2(inner.left(), y),
+            inner.width(),
+            3,
+            "Blend creates a shared Spotify playlist with a friend. This changes your Spotify account. It needs a signed-in web session (sp_dc cookie).",
             fonts::body(12.0),
             ui::c(self.theme.text_3),
         );
+        y += 58.0;
+
+        // Create Blend card.
+        let create_card = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 96.0));
+        painter.rect_filled(create_card, ui::corner(12.0), ui::c(self.theme.fill_subtle));
+        ui::outline_rect(painter, create_card, 12.0, ui::c(self.theme.border));
+        ui::text_left(
+            painter,
+            Rect::from_min_size(
+                pos2(create_card.left() + 14.0, create_card.top() + 12.0),
+                vec2(create_card.width() - 28.0, 20.0),
+            ),
+            "Create a Blend",
+            fonts::medium(14.0),
+            ui::c(self.theme.text),
+        );
         ui::text_wrap(
             painter,
-            pos2(inner.left(), y + 26.0),
-            inner.width(),
-            3,
-            "Blend uses a real Spotify source from the backend. No separate taste model is claimed.",
-            fonts::body(11.5),
+            pos2(create_card.left() + 14.0, create_card.top() + 36.0),
+            create_card.width() - 160.0,
+            2,
+            "Start a new Blend and share the invite link with a friend.",
+            fonts::body(12.0),
             ui::c(self.theme.text_3),
         );
-        let actions_y = inner.bottom() - BTN_H;
-        let cancel = Rect::from_min_size(pos2(inner.right() - 190.0, actions_y), vec2(76.0, BTN_H));
-        let play = Rect::from_min_size(pos2(inner.right() - 106.0, actions_y), vec2(106.0, BTN_H));
-        if self.dialog_button(ui, painter, cancel, "Cancel", false, applying) {
-            return false;
-        }
-        let can_play = !applying && self.blend_source.is_some();
-        let label = if applying {
-            "Applying…"
+        let create_btn = Rect::from_min_size(
+            pos2(create_card.right() - 136.0, create_card.top() + 30.0),
+            vec2(122.0, 36.0),
+        );
+        let create_label = if busy && dlg.blend_pending.as_deref() == Some("create") {
+            "Creating…"
         } else {
-            "Play blend"
+            "Create Blend"
         };
-        if custom_button(
+        if self.dialog_button(ui, painter, create_btn, create_label, true, busy) {
+            dlg.blend_pending = Some("create".into());
+            dlg.busy = true;
+            return true;
+        }
+        y = create_card.bottom() + 14.0;
+
+        // Join Blend card.
+        let join_card = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 152.0));
+        painter.rect_filled(join_card, ui::corner(12.0), ui::c(self.theme.fill_subtle));
+        ui::outline_rect(painter, join_card, 12.0, ui::c(self.theme.border));
+        ui::text_left(
+            painter,
+            Rect::from_min_size(
+                pos2(join_card.left() + 14.0, join_card.top() + 12.0),
+                vec2(join_card.width() - 28.0, 20.0),
+            ),
+            "Join a Blend",
+            fonts::medium(14.0),
+            ui::c(self.theme.text),
+        );
+        ui::text_left(
+            painter,
+            Rect::from_min_size(
+                pos2(join_card.left() + 14.0, join_card.top() + 34.0),
+                vec2(join_card.width() - 28.0, 16.0),
+            ),
+            "Paste an invite link or invite code.",
+            fonts::body(12.0),
+            ui::c(self.theme.text_3),
+        );
+        let input_rect = Rect::from_min_size(
+            pos2(join_card.left() + 14.0, join_card.top() + 58.0),
+            vec2(join_card.width() - 28.0, 42.0),
+        );
+        text_field(
             ui,
             painter,
-            play,
-            label,
-            ui::c(self.theme.accent),
-            ui::c(self.theme.btn_text),
-            !can_play,
-        ) {
-            if let Some(src) = self.blend_source.clone() {
-                match self.backend.start_blend(&src) {
-                    Ok(res) => {
-                        if res.started {
-                            self.blend_applying_until = Some(now + 0.8);
-                            self.blend_status =
-                                Some(res.message.unwrap_or_else(|| "Blend ready".into()));
-                            self.push_toast("Blend started", src, None, None);
-                        } else {
-                            self.blend_status = Some(res.message.unwrap_or_else(|| {
-                                "Blend creation is not available for this account.".into()
-                            }));
-                            self.push_toast(
-                                "Blend unavailable",
-                                self.blend_status.clone().unwrap_or_default(),
-                                None,
-                                None,
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        self.blend_status = Some(e);
-                    }
-                }
-            }
+            input_rect,
+            egui::Id::new("blend-invite-input"),
+            &mut dlg.input_query,
+            "https://open.spotify.com/blend/... or invite code",
+            &self.theme,
+            false,
+        );
+        let join_btn = Rect::from_min_size(
+            pos2(join_card.right() - 136.0, join_card.top() + 108.0),
+            vec2(122.0, 34.0),
+        );
+        let join_label = if busy && dlg.blend_pending.as_deref() == Some("join") {
+            "Joining…"
+        } else {
+            "Join Blend"
+        };
+        let can_join = !busy && !dlg.input_query.trim().is_empty();
+        if self.dialog_button(ui, painter, join_btn, join_label, true, !can_join) {
+            dlg.blend_pending = Some("join".into());
+            dlg.busy = true;
+            return true;
         }
-        if let Some(until) = self.blend_applying_until {
-            if now >= until {
-                self.blend_applying_until = None;
-                return false;
-            }
+        y = join_card.bottom() + 12.0;
+
+        if dlg.blend_message.as_deref().is_some_and(|m| !m.is_empty()) || !dlg.error.is_empty() {
+            let msg = if dlg.error.is_empty() {
+                dlg.blend_message.clone().unwrap_or_default()
+            } else {
+                dlg.error.clone()
+            };
+            let col = if dlg.error.is_empty() {
+                ui::c(self.theme.text_3)
+            } else {
+                egui::Color32::from_rgb(0xf8, 0x90, 0x90)
+            };
+            ui::text_wrap(
+                painter,
+                pos2(inner.left(), y),
+                inner.width(),
+                4,
+                &msg,
+                fonts::body(12.0),
+                col,
+            );
+            y += 44.0;
         }
-        let _ = dlg.input_name.len();
+        let _ = y;
+        let actions_y = inner.bottom() - BTN_H;
+        let cancel = Rect::from_min_size(pos2(inner.right() - 72.0, actions_y), vec2(72.0, BTN_H));
+        if self.dialog_button(ui, painter, cancel, "Close", false, busy) {
+            return false;
+        }
         true
     }
 
@@ -2010,7 +2200,8 @@ impl SplineApp {
             pos2(content.right() - 20.0, content.bottom() - 16.0),
         );
         let max_scroll = match self.settings_tab {
-            SettingsTab::Playback => 520.0_f32,
+            SettingsTab::Playback => 950.0_f32,
+            SettingsTab::Account => 220.0_f32,
             SettingsTab::Shortcuts => 360.0_f32,
             _ => 0.0,
         };
@@ -2052,7 +2243,7 @@ impl SplineApp {
             ui::c(self.theme.text),
         );
         let lead = match self.settings_tab {
-            SettingsTab::Account => "This is a read-only view of your Spotify identity. Account changes happen on Spotify.",
+            SettingsTab::Account => "Spotify identity, optional web session, and followed users. Account changes happen on Spotify.",
             SettingsTab::Appearance => "Theme, accent, and layout options apply immediately.",
             SettingsTab::Playback => "Audio settings save to the backend and apply to the integrated player.",
             SettingsTab::Shortcuts => "These shortcuts work while the Spotify window is focused. Changes save instantly.",
@@ -2123,6 +2314,8 @@ impl SplineApp {
     ) {
         let y = area.top();
         let profile = snap.profile.clone();
+        let account = self.account_info_cache.clone();
+        let account_ok = account.as_ref().and_then(|r| r.as_ref().ok());
         // Card behind 4 fixed rows (Profile, Account type, Followers, Account settings).
         let card = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 62.0 * 4.0));
         p.rect_filled(card, ui::corner(12.0), ui::c(self.theme.fill_subtle));
@@ -2176,37 +2369,38 @@ impl SplineApp {
             }
         }
         y = ny;
-        // Row 2: Account type.
-        let account_type = profile
-            .as_ref()
-            .ok()
-            .and_then(|u| u.product.clone())
-            .map_or_else(|| "Spotify".into(), |p| capitalize_label(&p));
-        let (row, ny) = settings_row(
-            p,
-            area,
-            y,
-            &self.theme,
-            "Account type",
-            "Plan managed by Spotify",
-        );
+        // Row 2: Account type / plan.
+        let account_type = account_ok
+            .and_then(|a| a.plan_name.clone())
+            .or_else(|| {
+                profile
+                    .as_ref()
+                    .ok()
+                    .and_then(|u| u.product.clone())
+                    .map(|p| capitalize_label(&p))
+            })
+            .unwrap_or_else(|| "Spotify".into());
+        let plan_desc = account_ok
+            .and_then(|a| a.plan_description.clone())
+            .unwrap_or_else(|| "Plan managed by Spotify".into());
+        let (row, ny) = settings_row(p, area, y, &self.theme, "Account type", &plan_desc);
+        let type_text = account_type;
         ui::text_right(
             p,
             Rect::from_min_size(
-                pos2(row.right() - 230.0, row.top()),
-                vec2(216.0, row.height()),
+                pos2(row.right() - 260.0, row.top()),
+                vec2(246.0, row.height()),
             ),
-            &account_type,
+            &type_text,
             fonts::body(12.5),
             ui::c(self.theme.text_2),
         );
         y = ny;
         // Row 3: Followers.
-        let followers = profile
-            .as_ref()
-            .ok()
-            .and_then(|u| u.followers)
-            .map_or_else(|| "Not shared".into(), format_commas);
+        let followers_n = account_ok
+            .and_then(|a| a.followers)
+            .or_else(|| profile.as_ref().ok().and_then(|u| u.followers));
+        let followers = followers_n.map_or_else(|| "Not shared".into(), format_commas);
         let (row, ny) = settings_row(
             p,
             area,
@@ -2315,6 +2509,275 @@ impl SplineApp {
         );
         if sresp.clicked() {
             self.do_logout();
+        }
+        y += 62.0;
+
+        // ----- Advanced account: optional sp_dc web cookie -----
+        let adv_h = 252.0;
+        let adv = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), adv_h));
+        p.rect_filled(adv, ui::corner(12.0), ui::c(self.theme.fill_subtle));
+        ui::outline_rect(p, adv, 12.0, ui::c(self.theme.border));
+        ui::icon_center(
+            p,
+            Rect::from_min_size(pos2(adv.left() + 14.0, adv.top() + 12.0), vec2(18.0, 18.0)),
+            egui_phosphor::regular::LOCK,
+            15.0,
+            ui::c(self.theme.accent_text),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(pos2(adv.left() + 38.0, adv.top() + 12.0), vec2(220.0, 20.0)),
+            "Advanced account",
+            fonts::semibold(14.5),
+            ui::c(self.theme.text),
+        );
+        // Status pill.
+        let status = self.backend.web_token_status();
+        let (status_label, status_tone) = match &status {
+            spline_core::models::WebTokenStatus::Missing => ("Missing".to_string(), 0u8),
+            spline_core::models::WebTokenStatus::Anonymous => ("Anonymous".to_string(), 1u8),
+            spline_core::models::WebTokenStatus::User { name } => {
+                let label = match name {
+                    Some(n) => format!("User · {n}"),
+                    None => "User".into(),
+                };
+                (label, 2u8)
+            }
+        };
+        let pill_w = ui::text_width(ui, &status_label, fonts::semibold(11.0)) + 22.0;
+        let pill = Rect::from_min_size(
+            pos2(adv.right() - pill_w - 14.0, adv.top() + 11.0),
+            vec2(pill_w, 22.0),
+        );
+        let (pill_bg, pill_fg) = match status_tone {
+            2 => (
+                ui::scale_alpha(egui::Color32::from_rgb(0x1e, 0xd7, 0x60), 0.18),
+                egui::Color32::from_rgb(0x6e, 0xe7, 0x9a),
+            ),
+            1 => (
+                ui::scale_alpha(ui::c(self.theme.accent), 0.16),
+                ui::c(self.theme.accent_text),
+            ),
+            _ => (ui::c(self.theme.fill), ui::c(self.theme.text_3)),
+        };
+        p.rect_filled(pill, ui::corner(11.0), pill_bg);
+        ui::text_center(p, pill, &status_label, fonts::semibold(11.0), pill_fg);
+        ui::text_wrap(
+            p,
+            pos2(adv.left() + 14.0, adv.top() + 38.0),
+            adv.width() - 28.0,
+            3,
+            "Optional Spotify web cookie (sp_dc). It unlocks Friend Activity, follow/unfollow, Blend, and account plan details. Stored only in the secure store, never shown again, and cleared when you sign out.",
+            fonts::body(11.5),
+            ui::c(self.theme.text_3),
+        );
+        // Secure masked input.
+        let input_rect = Rect::from_min_size(
+            pos2(adv.left() + 14.0, adv.top() + 98.0),
+            vec2(adv.width() - 152.0, 40.0),
+        );
+        let input_id = egui::Id::new("account-web-cookie");
+        let focused = ui.memory(|m| m.has_focus(input_id));
+        p.rect_filled(input_rect, ui::corner(10.0), ui::c(self.theme.fill));
+        if focused {
+            ui::stroke_rect(p, input_rect, 10.0, 1.0, ui::c(self.theme.border_strong));
+        }
+        ui::icon_center(
+            p,
+            Rect::from_min_size(
+                pos2(input_rect.left() + 8.0, input_rect.top()),
+                vec2(20.0, 40.0),
+            ),
+            egui_phosphor::regular::LOCK_SIMPLE,
+            14.0,
+            ui::c(self.theme.text_3),
+        );
+        let text_rect = Rect::from_min_max(
+            pos2(input_rect.left() + 32.0, input_rect.top() + 2.0),
+            pos2(input_rect.right() - 8.0, input_rect.bottom() - 2.0),
+        );
+        ui.put(
+            text_rect,
+            egui::TextEdit::singleline(&mut self.web_cookie_input)
+                .id(input_id)
+                .password(true)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::symmetric(0, 10))
+                .font(fonts::body(13.0))
+                .text_color(ui::c(self.theme.text))
+                .hint_text(
+                    egui::RichText::new("Paste sp_dc cookie value (masked)")
+                        .color(ui::c(self.theme.text_3))
+                        .font(fonts::body(13.0)),
+                )
+                .desired_width(text_rect.width()),
+        );
+        let save_label = if self.cookie_pending == Some(true) {
+            "Saving…"
+        } else {
+            "Save"
+        };
+        let save_btn = Rect::from_min_size(
+            pos2(input_rect.right() + 8.0, input_rect.top() + 2.0),
+            vec2(62.0, 36.0),
+        );
+        let save_disabled =
+            self.cookie_pending.is_some() || self.web_cookie_input.trim().is_empty();
+        if self.dialog_button(ui, p, save_btn, save_label, true, save_disabled) {
+            self.apply_action(Action::SaveWebCookie);
+        }
+        let clear_btn = Rect::from_min_size(
+            pos2(save_btn.right() + 6.0, save_btn.top()),
+            vec2(58.0, 36.0),
+        );
+        let clear_label = if self.cookie_pending == Some(false) {
+            "…"
+        } else {
+            "Clear"
+        };
+        if self.dialog_button(
+            ui,
+            p,
+            clear_btn,
+            clear_label,
+            false,
+            self.cookie_pending.is_some(),
+        ) {
+            self.apply_action(Action::ClearWebCookie);
+        }
+        // Session note and private session documentation row.
+        let note = match status_tone {
+            2 => "User web session active: friends, follows, Blend, and plan can load.",
+            1 => {
+                "Anonymous web token only. Paste sp_dc to unlock friends, follows, Blend, and plan."
+            }
+            _ => "No web token yet. Internal features need a network connection.",
+        };
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(adv.left() + 14.0, adv.top() + 148.0),
+                vec2(adv.width() - 28.0, 18.0),
+            ),
+            note,
+            fonts::body(11.5),
+            ui::c(self.theme.text_2),
+        );
+        p.rect_filled(
+            Rect::from_min_size(
+                pos2(adv.left() + 14.0, adv.top() + 176.0),
+                vec2(adv.width() - 28.0, 1.0),
+            ),
+            egui::CornerRadius::ZERO,
+            ui::c(self.theme.border),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(adv.left() + 14.0, adv.top() + 186.0),
+                vec2(adv.width() - 28.0, 18.0),
+            ),
+            "Private session",
+            fonts::medium(13.0),
+            ui::c(self.theme.text),
+        );
+        ui::text_wrap(
+            p,
+            pos2(adv.left() + 14.0, adv.top() + 206.0),
+            adv.width() - 28.0,
+            4,
+            "Not available: Spotify exposes no supported API for private session. Spline does not show a fake toggle.",
+            fonts::body(11.5),
+            ui::c(self.theme.text_3),
+        );
+        y = adv.bottom() + 14.0;
+
+        // ----- Followed users -----
+        let followed = self.followed_users_cache.clone();
+        let list = followed
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .cloned()
+            .unwrap_or_default();
+        let list_h = if list.is_empty() {
+            70.0
+        } else {
+            48.0 + list.len().min(6) as f32 * 38.0
+        };
+        let follow_card = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), list_h));
+        p.rect_filled(follow_card, ui::corner(12.0), ui::c(self.theme.fill_subtle));
+        ui::outline_rect(p, follow_card, 12.0, ui::c(self.theme.border));
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(follow_card.left() + 14.0, follow_card.top() + 12.0),
+                vec2(follow_card.width() - 28.0, 20.0),
+            ),
+            "Following",
+            fonts::semibold(14.5),
+            ui::c(self.theme.text),
+        );
+        if list.is_empty() {
+            let msg = match &followed {
+                Some(Err(_)) => {
+                    "Followed users need a signed-in web session. Add your sp_dc cookie above."
+                }
+                _ => "You are not following any users yet. Search the Users filter to find people.",
+            };
+            ui::text_wrap(
+                p,
+                pos2(follow_card.left() + 14.0, follow_card.top() + 38.0),
+                follow_card.width() - 28.0,
+                2,
+                msg,
+                fonts::body(11.5),
+                ui::c(self.theme.text_3),
+            );
+        } else {
+            let mut fy = follow_card.top() + 40.0;
+            for user in list.iter().take(6) {
+                let row = Rect::from_min_size(
+                    pos2(follow_card.left() + 8.0, fy),
+                    vec2(follow_card.width() - 16.0, 34.0),
+                );
+                let resp = ui
+                    .interact(row, egui::Id::new(("following", &user.id)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if resp.hovered() {
+                    p.rect_filled(row, ui::corner(7.0), ui::c(self.theme.hover));
+                }
+                let av =
+                    Rect::from_min_size(pos2(row.left() + 6.0, row.top() + 3.0), vec2(28.0, 28.0));
+                if let Some(tex) = self.covers.get(ui.ctx(), &user.avatar) {
+                    ui::paint_cover_tex(p, av, 14.0, &tex);
+                } else {
+                    p.circle_filled(av.center(), 14.0, ui::c(self.theme.panel));
+                }
+                let handle = user.uri.strip_prefix("spotify:user:").unwrap_or(&user.id);
+                ui::text_left(
+                    p,
+                    Rect::from_min_size(
+                        pos2(av.right() + 10.0, row.top()),
+                        vec2(row.width() - 60.0, 34.0),
+                    ),
+                    &format!("{} (@{})", user.name, handle),
+                    fonts::body(12.5),
+                    ui::c(self.theme.text),
+                );
+                ui::icon_center(
+                    p,
+                    Rect::from_min_size(pos2(row.right() - 24.0, row.top()), vec2(20.0, 34.0)),
+                    egui_phosphor::regular::CARET_RIGHT,
+                    13.0,
+                    ui::c(self.theme.text_3),
+                );
+                if resp.clicked() {
+                    self.settings_open = false;
+                    let target = handle.to_string();
+                    self.navigate(Route::User(target));
+                }
+                fy += 38.0;
+            }
         }
     }
 
@@ -2782,8 +3245,8 @@ impl SplineApp {
         }
         y = eq_card.bottom() + 14.0;
 
-        // Volume + advanced playback card: 62 + 62 + 96 + 96 + 62 = 378.
-        let card = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 378.0));
+        // Volume + advanced playback card: 62*4 + 96*3 = 536.
+        let card = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 536.0));
         p.rect_filled(card, ui::corner(12.0), ui::c(self.theme.fill_subtle));
         ui::outline_rect(p, card, 12.0, ui::c(self.theme.border));
 
@@ -2825,6 +3288,27 @@ impl SplineApp {
             self.audio_settings.gapless = !self.audio_settings.gapless;
             let next = self.audio_settings.clone();
             self.save_audio_settings(next);
+        }
+        y = ny;
+        let (row, ny) = settings_row(
+            p,
+            area,
+            y,
+            &self.theme,
+            "Autoplay",
+            "Continue with autoplay tracks when the queue and context end.",
+        );
+        if toggle(
+            ui,
+            p,
+            toggle_rect(row),
+            self.audio_settings.autoplay,
+            &self.theme,
+        ) {
+            let next = !self.audio_settings.autoplay;
+            self.audio_settings.autoplay = next;
+            let next_settings = self.audio_settings.clone();
+            self.save_audio_settings(next_settings);
         }
         y = ny;
 
@@ -2889,6 +3373,76 @@ impl SplineApp {
             ui::c(self.theme.border),
         );
         y = speed_row.bottom();
+
+        // Fade in/out (crossfade envelope) slider.
+        let fade_row = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 96.0));
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(fade_row.left() + 14.0, fade_row.top() + 12.0),
+                vec2(fade_row.width() - 300.0, 17.5),
+            ),
+            "Fade in/out",
+            fonts::medium(14.0),
+            ui::c(self.theme.text),
+        );
+        ui::text_wrap(
+            p,
+            pos2(fade_row.left() + 14.0, fade_row.top() + 31.5),
+            (fade_row.width() - 86.0).max(120.0),
+            2,
+            "0 to 12 s fade through silence between tracks. True overlapping crossfade is not available.",
+            fonts::body(12.0),
+            ui::c(self.theme.text_3),
+        );
+        let fade_slider = Rect::from_min_size(
+            pos2(fade_row.left() + 14.0, fade_row.top() + 62.0),
+            vec2((fade_row.width() - 104.0).max(120.0), 24.0),
+        );
+        let mut fade_s = self.audio_settings.crossfade_ms as f32 / 1000.0;
+        if drag_slider(
+            ui,
+            p,
+            fade_slider,
+            &mut fade_s,
+            0.0,
+            spline_core::models::CROSSFADE_MAX_MS as f32 / 1000.0,
+            0.5,
+            &self.theme,
+            dark,
+            egui::Id::new("playback-crossfade"),
+        ) {
+            let ms = (fade_s * 1000.0).round() as u32;
+            if ms != self.audio_settings.crossfade_ms {
+                self.audio_settings.crossfade_ms = ms;
+                let next = self.audio_settings.clone();
+                self.save_audio_settings(next);
+            }
+        }
+        let fade_label = if self.audio_settings.crossfade_ms == 0 {
+            "Off".to_string()
+        } else {
+            format!("{:.1} s", self.audio_settings.crossfade_ms as f32 / 1000.0)
+        };
+        ui::text_right(
+            p,
+            Rect::from_min_size(
+                pos2(fade_row.right() - 78.0, fade_row.top() + 66.0),
+                vec2(64.0, 18.0),
+            ),
+            &fade_label,
+            fonts::medium(13.0),
+            ui::c(self.theme.text),
+        );
+        p.rect_filled(
+            Rect::from_min_size(
+                pos2(fade_row.left(), fade_row.bottom() - 1.0),
+                vec2(fade_row.width(), 1.0),
+            ),
+            egui::CornerRadius::ZERO,
+            ui::c(self.theme.border),
+        );
+        y = fade_row.bottom();
 
         // Audio cache folder row.
         let cache_row = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 96.0));
@@ -3126,12 +3680,218 @@ impl SplineApp {
             );
         }
         y = ny + 12.0;
+
+        // Storage, cache, and offline card.
+        let cache_state = self.cache_info_cache.clone();
+        let cache_ok = cache_state.as_ref().and_then(|r| r.as_ref().ok());
+        let offline = self.backend.offline_state();
+        let storage_h = 322.0;
+        let storage = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), storage_h));
+        p.rect_filled(storage, ui::corner(12.0), ui::c(self.theme.fill_subtle));
+        ui::outline_rect(p, storage, 12.0, ui::c(self.theme.border));
+        ui::icon_center(
+            p,
+            Rect::from_min_size(
+                pos2(storage.left() + 14.0, storage.top() + 12.0),
+                vec2(18.0, 18.0),
+            ),
+            egui_phosphor::regular::HARD_DRIVES,
+            15.0,
+            ui::c(self.theme.accent_text),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(storage.left() + 38.0, storage.top() + 12.0),
+                vec2(280.0, 20.0),
+            ),
+            "Storage and offline",
+            fonts::semibold(14.5),
+            ui::c(self.theme.text),
+        );
+        // Offline state badge.
+        let (off_label, off_bg, off_fg) = if offline.offline {
+            (
+                "Offline",
+                ui::scale_alpha(egui::Color32::from_rgb(0xf8, 0x90, 0x90), 0.18),
+                egui::Color32::from_rgb(0xf8, 0x90, 0x90),
+            )
+        } else {
+            (
+                "Online",
+                ui::scale_alpha(egui::Color32::from_rgb(0x1e, 0xd7, 0x60), 0.16),
+                egui::Color32::from_rgb(0x6e, 0xe7, 0x9a),
+            )
+        };
+        let badge_w = ui::text_width(ui, off_label, fonts::semibold(11.0)) + 22.0;
+        let badge = Rect::from_min_size(
+            pos2(storage.right() - badge_w - 14.0, storage.top() + 11.0),
+            vec2(badge_w, 22.0),
+        );
+        p.rect_filled(badge, ui::corner(11.0), off_bg);
+        ui::text_center(p, badge, off_label, fonts::semibold(11.0), off_fg);
+
+        let cache_line = match &cache_state {
+            None => "Loading cache info…".to_string(),
+            Some(Err(e)) => format!("Cache unavailable: {e}"),
+            Some(Ok(info)) => {
+                let size = format_bytes(info.bytes);
+                let files = format!("{} files", info.files);
+                let limit = info
+                    .limit_bytes
+                    .map_or_default(|l| format!(" · limit {}", format_bytes(l)));
+                format!("{size} · {files}{limit} · {}", info.path)
+            }
+        };
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(storage.left() + 14.0, storage.top() + 40.0),
+                vec2(storage.width() - 28.0, 18.0),
+            ),
+            "Encrypted audio cache",
+            fonts::medium(12.5),
+            ui::c(self.theme.text),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(storage.left() + 14.0, storage.top() + 58.0),
+                vec2(storage.width() - 28.0, 18.0),
+            ),
+            &cache_line,
+            fonts::body(11.5),
+            ui::c(self.theme.text_2),
+        );
+        let note = cache_ok
+            .and_then(|i| i.note.clone())
+            .unwrap_or_else(|| {
+                "Encrypted cache speeds replay. Playback still needs a network connection; no offline downloads.".into()
+            });
+        ui::text_wrap(
+            p,
+            pos2(storage.left() + 14.0, storage.top() + 82.0),
+            storage.width() - 28.0,
+            2,
+            &note,
+            fonts::body(11.5),
+            ui::c(self.theme.text_3),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(storage.left() + 14.0, storage.top() + 124.0),
+                vec2(storage.width() - 28.0, 18.0),
+            ),
+            &format!(
+                "Streaming: {} · Local files: {} · Local files are the only offline-playable content.",
+                if offline.can_play_streaming { "ready" } else { "unavailable" },
+                if offline.can_play_local { "ready offline" } else { "unavailable" }
+            ),
+            fonts::body(11.5),
+            ui::c(self.theme.text_2),
+        );
+        if let Some(reason) = &offline.reason {
+            ui::text_left(
+                p,
+                Rect::from_min_size(
+                    pos2(storage.left() + 14.0, storage.top() + 142.0),
+                    vec2(storage.width() - 28.0, 18.0),
+                ),
+                reason,
+                fonts::body(11.0),
+                ui::c(self.theme.text_3),
+            );
+        }
+        // Keep cached action.
+        let prefetch_label = if self.prefetch_pending.is_some() {
+            "Caching…"
+        } else {
+            "Keep Liked Songs cached"
+        };
+        let prefetch_btn = Rect::from_min_size(
+            pos2(storage.left() + 14.0, storage.top() + 176.0),
+            vec2(196.0, 34.0),
+        );
+        if self.dialog_button(
+            ui,
+            p,
+            prefetch_btn,
+            prefetch_label,
+            false,
+            self.prefetch_pending.is_some(),
+        ) {
+            self.apply_action(Action::PrefetchLiked);
+        }
+        ui::text_wrap(
+            p,
+            pos2(prefetch_btn.right() + 12.0, storage.top() + 178.0),
+            storage.right() - prefetch_btn.right() - 26.0,
+            2,
+            "Warms the encrypted cache for Liked Songs. Tracks still need network keys to play.",
+            fonts::body(11.0),
+            ui::c(self.theme.text_3),
+        );
+        // Clear cache button with confirmation.
+        let clear_label = if self.cache_clear_pending {
+            "Clearing…"
+        } else {
+            "Clear cache"
+        };
+        let clear_btn = Rect::from_min_size(
+            pos2(storage.left() + 14.0, storage.top() + 228.0),
+            vec2(132.0, 34.0),
+        );
+        if self.dialog_button(
+            ui,
+            p,
+            clear_btn,
+            clear_label,
+            false,
+            self.cache_clear_pending,
+        ) {
+            self.apply_action(Action::Confirm {
+                title: "Clear audio cache?".into(),
+                desc: "Encrypted audio files in the cache folder are removed. They download again on replay.".into(),
+                confirm: "Clear cache".into(),
+                danger: true,
+                then: Action::ClearCache.then(),
+            });
+        }
+        let choose_cache = Rect::from_min_size(
+            pos2(clear_btn.right() + 8.0, clear_btn.top()),
+            vec2(122.0, 34.0),
+        );
+        if self.dialog_button(
+            ui,
+            p,
+            choose_cache,
+            "Choose folder",
+            false,
+            self.cache_clear_pending,
+        ) {
+            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                let s = path.to_string_lossy().to_string();
+                self.save_cache_path(Some(&s));
+            }
+        }
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(storage.left() + 14.0, storage.top() + 276.0),
+                vec2(storage.width() - 28.0, 18.0),
+            ),
+            "Offline downloads are not supported. Local files remain playable without a connection.",
+            fonts::body(11.5),
+            ui::c(self.theme.text_3),
+        );
+        y = storage.bottom() + 14.0;
         ui::text_wrap(
             p,
             pos2(area.left() + 4.0, y),
             area.width() - 8.0,
             2,
-            "Crossfade, offline downloads, and autoplay are not available in this player.",
+            "Fade in/out fades through silence; true overlapping crossfade and offline streaming are not available.",
             fonts::body(11.5),
             ui::c(self.theme.text_3),
         );
@@ -4169,6 +4929,33 @@ const LANGUAGES: [(&str, &str); 6] = [
     ("ja", "日本語"),
     ("uk", "Українська"),
 ];
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB {
+        format!("{bytes} B")
+    } else if b < KB * KB {
+        format!("{:.1} KB", b / KB)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.2} GB", b / (KB * KB * KB))
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::format_bytes;
+
+    #[test]
+    fn byte_sizes_scale_and_round() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(734_003_200), "700.0 MB");
+        assert_eq!(format_bytes(5 * 1024 * 1024 * 1024), "5.00 GB");
+    }
+}
 
 fn format_commas(n: u64) -> String {
     let s = n.to_string();

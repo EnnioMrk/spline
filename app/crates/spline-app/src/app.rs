@@ -207,6 +207,52 @@ pub struct SplineApp {
     pub blend_status: Option<String>,
     pub state_override: Option<String>,
 
+    // Feature caches for browse, radio, profiles, credits, panels and friends.
+    pub browse_cache: Option<Result<BrowseAll, String>>,
+    pub browse_page_cache: Option<Result<BrowsePage, String>>,
+    pub browse_page_key: String,
+    pub browse_more_pending: Option<(String, String, u32)>,
+    pub browse_scroll: ScrollState,
+    pub browse_page_scroll: ScrollState,
+    pub radio_details: Option<PlaylistDetails>,
+    pub radio_pending: Option<(String, String)>,
+    pub recommendations_cache: Option<Result<Vec<Track>, String>>,
+    pub recommendations_key: String,
+    pub related_cache: Option<Result<Vec<Artist>, String>>,
+    pub related_key: String,
+    pub credits_cache: Option<Result<TrackCredits, String>>,
+    pub credits_key: String,
+    pub user_profile_cache: Option<Result<UserProfile, String>>,
+    pub user_profile_key: String,
+    pub user_scroll: ScrollState,
+    pub followed_users_cache: Option<Result<Vec<UserRef>, String>>,
+    pub followed_at: f64,
+    pub follow_pending: Option<(String, bool)>,
+    pub account_info_cache: Option<Result<AccountInfo, String>>,
+    pub account_at: f64,
+    pub web_cookie_input: String,
+    pub cookie_pending: Option<bool>,
+    pub side_open: bool,
+    pub side_t: f32,
+    pub side_tab: SideTab,
+    pub side_scroll: ScrollState,
+    pub side_was_open: bool,
+    pub friends_cache: Option<Result<Vec<FriendActivity>, String>>,
+    pub friends_at: f64,
+    pub friends_loaded: bool,
+    pub friends_was_focused: bool,
+    pub friend_hidden: BTreeMap<String, FriendHiddenState>,
+    pub friend_hide_pending: Option<(String, bool)>,
+    pub npv_cache: Option<Result<NpvPanel, String>>,
+    pub npv_key: String,
+    pub cache_info_cache: Option<Result<CacheInfo, String>>,
+    pub cache_at: f64,
+    pub cache_clear_pending: bool,
+    pub prefetch_pending: Option<Vec<Track>>,
+    pub queue_clear_pending: bool,
+    pub queue_reorder_pending: Option<(usize, usize)>,
+    pub queue_undo_pending: Option<UndoRemoveItem>,
+
     // Motion tracking for cover/text swap.
     pub last_track_uri: String,
     pub track_changed_at: f64,
@@ -460,6 +506,62 @@ impl SplineApp {
             blend_applying_until: None,
             blend_status: None,
             state_override: std::env::var("SPLINE_STATE").ok(),
+            browse_cache: None,
+            browse_page_cache: None,
+            browse_page_key: String::new(),
+            browse_more_pending: None,
+            browse_scroll: ScrollState {
+                tag: 20,
+                ..Default::default()
+            },
+            browse_page_scroll: ScrollState {
+                tag: 21,
+                ..Default::default()
+            },
+            radio_details: None,
+            radio_pending: None,
+            recommendations_cache: None,
+            recommendations_key: String::new(),
+            related_cache: None,
+            related_key: String::new(),
+            credits_cache: None,
+            credits_key: String::new(),
+            user_profile_cache: None,
+            user_profile_key: String::new(),
+            user_scroll: ScrollState {
+                tag: 22,
+                ..Default::default()
+            },
+            followed_users_cache: None,
+            followed_at: -100.0,
+            follow_pending: None,
+            account_info_cache: None,
+            account_at: -100.0,
+            web_cookie_input: String::new(),
+            cookie_pending: None,
+            side_open: false,
+            side_t: 0.0,
+            side_tab: SideTab::NowPlaying,
+            side_scroll: ScrollState {
+                tag: 23,
+                ..Default::default()
+            },
+            side_was_open: false,
+            friends_cache: None,
+            friends_at: -100.0,
+            friends_loaded: false,
+            friends_was_focused: false,
+            friend_hidden: BTreeMap::new(),
+            friend_hide_pending: None,
+            npv_cache: None,
+            npv_key: String::new(),
+            cache_info_cache: None,
+            cache_at: -100.0,
+            cache_clear_pending: false,
+            prefetch_pending: None,
+            queue_clear_pending: false,
+            queue_reorder_pending: None,
+            queue_undo_pending: None,
             last_track_uri: first_uri,
             track_changed_at: start_time - 1.0,
             last_cover_url: first_cover.clone(),
@@ -586,6 +688,18 @@ impl SplineApp {
                 "settings" => self.open_settings(self.now),
                 "profile" => self.open_profile(self.now),
                 "miniplayer" => self.mini_open = true,
+                "nowplaying" => {
+                    self.side_open = true;
+                    self.side_was_open = true;
+                    self.side_tab = SideTab::NowPlaying;
+                    self.side_t = 1.0;
+                }
+                "friends" => {
+                    self.side_open = true;
+                    self.side_was_open = true;
+                    self.side_tab = SideTab::Friends;
+                    self.side_t = 1.0;
+                }
                 _ => {}
             }
         }
@@ -645,6 +759,15 @@ impl SplineApp {
                 _ => SettingsTab::Account,
             };
         }
+        if let Ok(tab) = std::env::var("SPLINE_SIDE_TAB") {
+            self.side_open = true;
+            self.side_was_open = true;
+            self.side_t = 1.0;
+            self.side_tab = match tab.as_str() {
+                "friends" => SideTab::Friends,
+                _ => SideTab::NowPlaying,
+            };
+        }
         if std::env::var("SPLINE_TOAST").is_ok() {
             self.push_toast(
                 "Link copied",
@@ -702,9 +825,82 @@ impl SplineApp {
                 "importtracks" | "import" => DialogKind::ImportTracks {
                     playlist_id: "late-night-focus".into(),
                 },
+                "credits" => DialogKind::Credits {
+                    track_uri: track.as_ref().map_or_default(|t| t.uri.clone()),
+                    track_name: track.as_ref().map_or_default(|t| t.name.clone()),
+                },
                 _ => DialogKind::CreatePlaylist { tracks: vec![] },
             };
+            let prev_dialog = self.dialog.as_ref().map(|d| d.kind.clone());
             self.open_dialog(kind, self.now);
+            if dialog == "credits" && prev_dialog.is_none() {
+                // Credits data is fetched through the normal frame poll.
+            }
+            if matches!(dialog.as_str(), "blend" | "blend-joined")
+                && std::env::var("SPLINE_BLEND_JOINED").is_ok()
+            {
+                if let Ok(info) = self
+                    .backend
+                    .blend_join("https://open.spotify.com/blend/taste-match/SplineMockBlend01")
+                {
+                    if let Some(d) = self.dialog.as_mut() {
+                        d.blend_info = Some(info);
+                    }
+                }
+            }
+        }
+        if spec_text.trim() == "radio" {
+            let seed = self.backend.player_state().track.as_ref().map_or_else(
+                || ("spotify:track:glass-01".into(), "Neon".into()),
+                |t| (t.uri.clone(), t.name.clone()),
+            );
+            match self.backend.radio_for_seed(&seed.0) {
+                Ok(details) => {
+                    let id = details
+                        .playlist
+                        .uri
+                        .strip_prefix("spotify:playlist:")
+                        .unwrap_or(&details.playlist.id)
+                        .to_string();
+                    self.radio_details = Some(details);
+                    let route = Route::Playlist(id);
+                    self.route = route.clone();
+                    self.history = vec![route];
+                    self.history_index = 0;
+                }
+                Err(err) if is_loading_error(&err) => {
+                    self.radio_pending = Some(seed);
+                }
+                Err(err) => {
+                    self.push_toast("Could not start radio", err, None, None);
+                }
+            }
+        }
+        if let Ok(v) = std::env::var("SPLINE_ARTIST_SCROLL") {
+            if let Ok(scroll) = v.parse::<f32>() {
+                self.artist_scroll.offset = scroll;
+            }
+        }
+        if let Ok(v) = std::env::var("SPLINE_COLLECTION_SCROLL") {
+            if let Ok(scroll) = v.parse::<f32>() {
+                self.collection_scroll.offset = scroll;
+            }
+        }
+        if let Ok(v) = std::env::var("SPLINE_BROWSE_SCROLL") {
+            if let Ok(scroll) = v.parse::<f32>() {
+                self.browse_page_scroll.offset = scroll;
+                self.browse_scroll.offset = scroll;
+            }
+        }
+        if let Ok(v) = std::env::var("SPLINE_USER_SCROLL") {
+            if let Ok(scroll) = v.parse::<f32>() {
+                self.user_scroll.offset = scroll;
+            }
+        }
+        if let Ok(v) = std::env::var("SPLINE_SIDE_SCROLL") {
+            if let Ok(scroll) = v.parse::<f32>() {
+                self.side_scroll.offset = scroll;
+            }
         }
     }
 
@@ -783,6 +979,8 @@ impl SplineApp {
                     s.offset = 0.0;
                 }
             }
+            Route::Browse => self.browse_scroll.offset = 0.0,
+            Route::BrowsePage(_) => self.browse_page_scroll.offset = 0.0,
             Route::Library => self.library_scroll.offset = 0.0,
             Route::Playlist(_) | Route::Album(_) | Route::Liked => {
                 self.collection_scroll.offset = 0.0;
@@ -790,6 +988,7 @@ impl SplineApp {
             Route::Artist(_) => self.artist_scroll.offset = 0.0,
             Route::Show(_) | Route::Audiobook(_) => self.collection_scroll.offset = 0.0,
             Route::LocalFiles => self.local_scroll.offset = 0.0,
+            Route::User(_) => self.user_scroll.offset = 0.0,
         }
     }
 
@@ -1063,6 +1262,14 @@ impl SplineApp {
             self.local_cache = None;
             self.show_cache = None;
             self.audiobook_cache = None;
+            self.recommendations_cache = None;
+            self.recommendations_key.clear();
+            self.related_cache = None;
+            self.related_key.clear();
+            self.user_profile_cache = None;
+            self.user_profile_key.clear();
+            self.credits_cache = None;
+            self.credits_key.clear();
         }
 
         match &self.route {
@@ -1071,6 +1278,10 @@ impl SplineApp {
                     self.playlist_cache = Some(Err("Could not load this playlist.".into()));
                 } else if self.state_is("loading") {
                     self.playlist_cache = None;
+                } else if let Some(details) = self.radio_details.as_ref().filter(|d| {
+                    d.playlist.id == *id || d.playlist.uri == format!("spotify:playlist:{id}")
+                }) {
+                    self.playlist_cache = Some(Ok(details.clone()));
                 } else {
                     let res = self.backend.playlist_get(id);
                     self.playlist_cache = match res {
@@ -1195,6 +1406,7 @@ impl SplineApp {
                 }
             }
         }
+        self.refresh_feature_caches(now, &player, &queue);
         let _ = now;
         Snapshot {
             player,
@@ -1238,6 +1450,212 @@ impl SplineApp {
                 _ => None,
             },
         }
+    }
+
+    pub(crate) fn refresh_feature_caches(
+        &mut self,
+        now: f64,
+        player: &PlaybackState,
+        queue: &QueueState,
+    ) {
+        // Browse: category grid.
+        if self.route == Route::Browse && self.browse_cache.is_none() {
+            match self.backend.browse_all() {
+                Ok(all) => self.browse_cache = Some(Ok(all)),
+                Err(err) if is_loading_error(&err) => {}
+                Err(err) => self.browse_cache = Some(Err(err)),
+            }
+        }
+        // Browse category page.
+        if let Route::BrowsePage(uri) = self.route.clone() {
+            if self.browse_page_key != uri {
+                self.browse_page_key = uri.clone();
+                self.browse_page_cache = None;
+            }
+            if self.browse_page_cache.is_none() {
+                match self.backend.browse_page(&uri, 0, 0) {
+                    Ok(page) => self.browse_page_cache = Some(Ok(page)),
+                    Err(err) if is_loading_error(&err) => {}
+                    Err(err) => self.browse_page_cache = Some(Err(err)),
+                }
+            }
+        }
+        if let Some((page_uri, section_uri, offset)) = self.browse_more_pending.clone() {
+            match self.backend.browse_section(&section_uri, offset, 10) {
+                Ok(more) => {
+                    self.browse_more_pending = None;
+                    if let Some(Ok(mut page)) = self.browse_page_cache.clone() {
+                        if let Some(section) = page.sections.iter_mut().find(|s| {
+                            s.uri.as_deref() == Some(section_uri.as_str()) || s.id == section_uri
+                        }) {
+                            section.items.extend(more.items);
+                            section.next_offset = more.next_offset;
+                        }
+                        let _ = page_uri;
+                        self.browse_page_cache = Some(Ok(page));
+                    }
+                }
+                Err(err) if is_loading_error(&err) => {}
+                Err(err) => {
+                    self.browse_more_pending = None;
+                    self.push_toast("Could not load more", err, None, None);
+                }
+            }
+        }
+        // Playlist recommendations.
+        if let Some(Ok(details)) = &self.playlist_cache {
+            let is_radio = self.radio_details.as_ref().is_some_and(|r| {
+                r.playlist.id == details.playlist.id || r.playlist.uri == details.playlist.uri
+            });
+            if is_radio {
+                self.recommendations_key.clear();
+                self.recommendations_cache = None;
+            } else {
+                let key = format!("{}|{}", details.playlist.id, details.playlist.uri);
+                if self.recommendations_key != key {
+                    self.recommendations_key = key;
+                    self.recommendations_cache = None;
+                }
+                if self.recommendations_cache.is_none() {
+                    match self
+                        .backend
+                        .playlist_recommendations(&details.playlist.uri, 10)
+                    {
+                        Ok(tracks) => self.recommendations_cache = Some(Ok(tracks)),
+                        Err(err) if is_loading_error(&err) => {}
+                        Err(err) => self.recommendations_cache = Some(Err(err)),
+                    }
+                }
+            }
+        }
+        // Related artists on artist pages.
+        if let Route::Artist(id) = self.route.clone() {
+            if self.related_key != id {
+                self.related_key = id.clone();
+                self.related_cache = None;
+            }
+            if self.related_cache.is_none() {
+                match self.backend.related_artists(&id) {
+                    Ok(list) => self.related_cache = Some(Ok(list)),
+                    Err(err) if is_loading_error(&err) => {}
+                    Err(err) => self.related_cache = Some(Err(err)),
+                }
+            }
+        }
+        // Credits dialog.
+        if let Some(dlg) = &self.dialog {
+            if let DialogKind::Credits { track_uri, .. } = &dlg.kind {
+                if self.credits_key != *track_uri {
+                    self.credits_key = track_uri.clone();
+                    self.credits_cache = None;
+                }
+                if self.credits_cache.is_none() {
+                    match self.backend.track_credits(track_uri) {
+                        Ok(credits) => self.credits_cache = Some(Ok(credits)),
+                        Err(err) if is_loading_error(&err) => {}
+                        Err(err) => self.credits_cache = Some(Err(err)),
+                    }
+                }
+            }
+        }
+        // User profile page.
+        if let Route::User(id) = self.route.clone() {
+            if self.user_profile_key != id {
+                self.user_profile_key = id.clone();
+                self.user_profile_cache = None;
+            }
+            if self.user_profile_cache.is_none() {
+                match self.backend.user_profile(&id) {
+                    Ok(profile) => self.user_profile_cache = Some(Ok(profile)),
+                    Err(err) if is_loading_error(&err) => {}
+                    Err(err) => self.user_profile_cache = Some(Err(err)),
+                }
+            }
+            if self.followed_users_cache.is_none() && now - self.followed_at > 30.0 {
+                self.followed_at = now;
+                match self.backend.followed_users() {
+                    Ok(list) => self.followed_users_cache = Some(Ok(list)),
+                    Err(err) if is_loading_error(&err) => self.followed_at = -100.0,
+                    Err(err) => self.followed_users_cache = Some(Err(err)),
+                }
+            }
+        }
+        // Account settings data.
+        if self.settings_open && self.settings_tab == SettingsTab::Account {
+            if self.followed_users_cache.is_none() && now - self.followed_at > 30.0 {
+                self.followed_at = now;
+                match self.backend.followed_users() {
+                    Ok(list) => self.followed_users_cache = Some(Ok(list)),
+                    Err(err) if is_loading_error(&err) => self.followed_at = -100.0,
+                    Err(err) => self.followed_users_cache = Some(Err(err)),
+                }
+            }
+            if self.account_info_cache.is_none() && now - self.account_at > 4.0 {
+                self.account_at = now;
+                match self.backend.account_info() {
+                    Ok(info) => self.account_info_cache = Some(Ok(info)),
+                    Err(err) if is_loading_error(&err) => self.account_at = -100.0,
+                    Err(err) => self.account_info_cache = Some(Err(err)),
+                }
+            }
+        }
+        // Cache and offline panel.
+        if self.settings_open && self.settings_tab == SettingsTab::Playback {
+            if self.cache_info_cache.is_none() && now - self.cache_at > 2.0 {
+                self.cache_at = now;
+                match self.backend.cache_info() {
+                    Ok(info) => self.cache_info_cache = Some(Ok(info)),
+                    Err(err) if is_loading_error(&err) => self.cache_at = -100.0,
+                    Err(err) => self.cache_info_cache = Some(Err(err)),
+                }
+            }
+        }
+        // Now Playing side panel.
+        if self.side_open && self.side_tab == SideTab::NowPlaying {
+            if let Some(track) = &player.track {
+                let artist_uri = track.artists.first().map(|a| a.uri.clone());
+                let key = format!("{}|{}", track.uri, artist_uri.as_deref().unwrap_or(""));
+                if self.npv_key != key {
+                    self.npv_key = key;
+                    self.npv_cache = None;
+                }
+                if self.npv_cache.is_none() {
+                    match self
+                        .backend
+                        .now_playing_panel(&track.uri, artist_uri.as_deref())
+                    {
+                        Ok(panel) => self.npv_cache = Some(Ok(panel)),
+                        Err(err) if is_loading_error(&err) => {}
+                        Err(err) => self.npv_cache = Some(Err(err)),
+                    }
+                }
+            } else {
+                self.npv_key.clear();
+                self.npv_cache = None;
+            }
+        }
+        // Friend activity poll: every 60 s while visible, refreshed on focus.
+        if self.side_open && self.side_tab == SideTab::Friends {
+            let due = !self.friends_loaded || now - self.friends_at >= 60.0;
+            if due {
+                match self.backend.friend_activity() {
+                    Ok(list) => {
+                        self.friends_cache = Some(Ok(list));
+                        self.friends_loaded = true;
+                        self.friends_at = now;
+                    }
+                    Err(err) if is_loading_error(&err) => {}
+                    Err(err) => {
+                        if self.friends_cache.is_none() || !self.friends_loaded {
+                            self.friends_cache = Some(Err(err));
+                        }
+                        self.friends_loaded = true;
+                        self.friends_at = now;
+                    }
+                }
+            }
+        }
+        let _ = queue;
     }
 
     fn finish_local_scan(&mut self, result: BackendResult<Vec<Track>>) {
@@ -1507,6 +1925,24 @@ impl SplineApp {
             egui_phosphor::regular::DISC,
             Action::Navigate(Route::Album(track.album.id.clone())),
         ));
+        items.push(MenuItem::new(
+            "radio",
+            "Go to radio",
+            egui_phosphor::regular::RADIO,
+            Action::GoToRadio {
+                seed_uri: track.uri.clone(),
+                name: track.name.clone(),
+            },
+        ));
+        items.push(MenuItem::new(
+            "credits",
+            "Show credits",
+            egui_phosphor::regular::USERS_THREE,
+            Action::OpenCredits {
+                track_uri: track.uri.clone(),
+                track_name: track.name.clone(),
+            },
+        ));
         items.push(
             MenuItem::new(
                 "copy",
@@ -1605,6 +2041,15 @@ impl SplineApp {
                 "Go to album",
                 egui_phosphor::regular::DISC,
                 Action::Navigate(Route::Album(album.id.clone())),
+            ),
+            MenuItem::new(
+                "radio",
+                "Go to radio",
+                egui_phosphor::regular::RADIO,
+                Action::GoToRadio {
+                    seed_uri: album.uri.clone(),
+                    name: album.name.clone(),
+                },
             ),
             MenuItem::new(
                 "share",
@@ -1747,6 +2192,15 @@ impl SplineApp {
                 "Go to artist",
                 egui_phosphor::regular::USER,
                 Action::Navigate(Route::Artist(artist.id.clone())),
+            ),
+            MenuItem::new(
+                "radio",
+                "Go to radio",
+                egui_phosphor::regular::RADIO,
+                Action::GoToRadio {
+                    seed_uri: artist.uri.clone(),
+                    name: artist.name.clone(),
+                },
             ),
             MenuItem::new(
                 "follow",
@@ -2047,7 +2501,12 @@ impl SplineApp {
                 }
             }
             Action::QueueUndo(undo) => match self.backend.queue_undo_remove(undo.clone()) {
-                Ok(_) => self.push_toast("Restored to queue", &undo.track.name, None, None),
+                Ok(_) => {
+                    self.push_toast("Restored to queue", &undo.track.name, None, None);
+                }
+                Err(e) if is_loading_error(&e) => {
+                    self.queue_undo_pending = Some(undo);
+                }
                 Err(e) => self.push_toast("Could not restore", e, None, None),
             },
             Action::Share(name, uri) => {
@@ -2278,7 +2737,407 @@ impl SplineApp {
                 next.playback_speed = speed;
                 self.save_audio_settings(next);
             }
+            Action::GoToRadio { seed_uri, name } => match self.backend.radio_for_seed(&seed_uri) {
+                Ok(details) => {
+                    let id = details
+                        .playlist
+                        .uri
+                        .strip_prefix("spotify:playlist:")
+                        .unwrap_or(&details.playlist.id)
+                        .to_string();
+                    self.radio_details = Some(details);
+                    self.push_toast("Radio ready", &name, None, None);
+                    self.navigate(Route::Playlist(id));
+                }
+                Err(e) if is_loading_error(&e) => {
+                    self.radio_pending = Some((seed_uri, name));
+                }
+                Err(e) => self.push_toast("Could not start radio", e, None, None),
+            },
+            Action::OpenUserProfile(id) => {
+                self.settings_open = false;
+                self.profile_open = false;
+                self.search_open = false;
+                self.side_open = false;
+                self.navigate(Route::User(id));
+            }
+            Action::FollowUser { id, follow } => {
+                self.follow_pending = Some((id, follow));
+                self.poll_follow_pending();
+            }
+            Action::OpenCredits {
+                track_uri,
+                track_name,
+            } => {
+                self.open_dialog(
+                    DialogKind::Credits {
+                        track_uri,
+                        track_name,
+                    },
+                    now,
+                );
+            }
+            Action::PrefetchLiked => {
+                self.prefetch_pending = Some(Vec::new());
+                self.poll_prefetch_pending();
+            }
+            Action::ClearCache => {
+                self.cache_clear_pending = true;
+                self.poll_cache_clear_pending();
+            }
+            Action::SaveWebCookie => {
+                let val = self.web_cookie_input.trim().to_string();
+                if val.is_empty() {
+                    self.push_toast(
+                        "Cookie is empty",
+                        "Paste your sp_dc value from open.spotify.com.",
+                        None,
+                        None,
+                    );
+                } else {
+                    self.cookie_pending = Some(true);
+                    self.poll_cookie_pending();
+                }
+            }
+            Action::ClearWebCookie => {
+                self.cookie_pending = Some(false);
+                self.poll_cookie_pending();
+            }
+            Action::FriendSetHidden { username, hide } => {
+                self.friend_hide_pending = Some((username, hide));
+                self.poll_friend_hide_pending();
+            }
+            Action::BlendCreate => {
+                if let Some(dlg) = self.dialog.as_mut() {
+                    dlg.blend_pending = Some("create".into());
+                    dlg.busy = true;
+                }
+            }
+            Action::BlendJoin(invite) => {
+                if let Some(dlg) = self.dialog.as_mut() {
+                    dlg.input_query = invite;
+                    dlg.blend_pending = Some("join".into());
+                    dlg.busy = true;
+                }
+            }
+            Action::BlendLeave(_uri) => {
+                if let Some(dlg) = self.dialog.as_mut() {
+                    dlg.blend_pending = Some("leave".into());
+                    dlg.busy = true;
+                }
+            }
+            Action::SetAutoplay(on) => {
+                self.audio_settings.autoplay = on;
+                let next = self.audio_settings.clone();
+                self.save_audio_settings(next);
+                self.push_toast(
+                    if on { "Autoplay on" } else { "Autoplay off" },
+                    "Saved in audio settings.",
+                    None,
+                    None,
+                );
+            }
+            Action::OpenSide(tab) => {
+                self.open_side(tab);
+            }
+            Action::ToggleSide(tab) => {
+                if self.side_open && self.side_tab == tab {
+                    self.side_open = false;
+                } else {
+                    self.open_side(tab);
+                }
+            }
+            Action::RefreshFriends => {
+                self.friends_cache = None;
+                self.friends_at = -100.0;
+                self.friends_loaded = false;
+            }
             Action::Toast(title, desc) => self.push_toast(title, desc, None, None),
+        }
+    }
+
+    pub fn open_side(&mut self, tab: SideTab) {
+        self.side_open = true;
+        self.side_tab = tab;
+        self.queue_open = false;
+        if tab == SideTab::Friends {
+            self.friends_at = -100.0;
+            if !self.friends_loaded {
+                self.friends_cache = None;
+            }
+        }
+    }
+
+    fn poll_follow_pending(&mut self) {
+        let Some((id, follow)) = self.follow_pending.clone() else {
+            return;
+        };
+        let res = if follow {
+            self.backend.follow_user(&id)
+        } else {
+            self.backend.unfollow_user(&id)
+        };
+        match res {
+            Ok(()) => {
+                self.follow_pending = None;
+                self.followed_users_cache = None;
+                self.followed_at = -100.0;
+                self.user_profile_cache = None;
+                self.push_toast(
+                    if follow { "Following" } else { "Unfollowed" },
+                    &id,
+                    None,
+                    None,
+                );
+            }
+            Err(e) if is_loading_error(&e) => {}
+            Err(e) => {
+                self.follow_pending = None;
+                self.push_toast(
+                    if follow {
+                        "Could not follow user"
+                    } else {
+                        "Could not unfollow user"
+                    },
+                    e,
+                    None,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn poll_cache_clear_pending(&mut self) {
+        if !self.cache_clear_pending {
+            return;
+        }
+        match self.backend.clear_cache() {
+            Ok(()) => {
+                self.cache_clear_pending = false;
+                self.cache_info_cache = None;
+                self.cache_at = -100.0;
+                self.push_toast(
+                    "Audio cache cleared",
+                    "Encrypted audio files removed.",
+                    None,
+                    None,
+                );
+            }
+            Err(e) if is_loading_error(&e) => {}
+            Err(e) => {
+                self.cache_clear_pending = false;
+                self.push_toast("Could not clear cache", e, None, None);
+            }
+        }
+    }
+
+    fn poll_prefetch_pending(&mut self) {
+        let Some(tracks) = self.prefetch_pending.clone() else {
+            return;
+        };
+        let tracks = if tracks.is_empty() {
+            match self.backend.liked_details() {
+                Ok(details) => details.track_list,
+                Err(e) if is_loading_error(&e) => return,
+                Err(e) => {
+                    self.prefetch_pending = None;
+                    self.push_toast("Could not read Liked Songs", e, None, None);
+                    return;
+                }
+            }
+        } else {
+            tracks
+        };
+        if tracks.is_empty() {
+            self.prefetch_pending = None;
+            self.push_toast("No liked songs to cache", "", None, None);
+            return;
+        }
+        match self.backend.prefetch(&tracks) {
+            Ok(report) => {
+                self.prefetch_pending = None;
+                self.cache_info_cache = None;
+                self.cache_at = -100.0;
+                let desc = report.message.unwrap_or_else(|| {
+                    format!(
+                        "Kept {} of {} tracks in the encrypted cache.",
+                        report.accepted, report.requested
+                    )
+                });
+                self.push_toast("Keep cached", desc, None, None);
+            }
+            Err(e) if is_loading_error(&e) => {
+                self.prefetch_pending = Some(tracks);
+            }
+            Err(e) => {
+                self.prefetch_pending = None;
+                self.push_toast("Could not prefetch tracks", e, None, None);
+            }
+        }
+    }
+
+    fn poll_cookie_pending(&mut self) {
+        let Some(save) = self.cookie_pending else {
+            return;
+        };
+        let res = if save {
+            let val = self.web_cookie_input.trim().to_string();
+            if val.is_empty() {
+                self.cookie_pending = None;
+                return;
+            }
+            self.backend.set_web_cookie(Some(&val))
+        } else {
+            self.backend.clear_web_cookie()
+        };
+        match res {
+            Ok(()) => {
+                self.cookie_pending = None;
+                if save {
+                    self.web_cookie_input.clear();
+                    self.push_toast(
+                        "Web session saved",
+                        "Optional cookie stored in the secure store. Sign out clears it.",
+                        None,
+                        None,
+                    );
+                } else {
+                    self.push_toast(
+                        "Web session cleared",
+                        "Stored sp_dc cookie removed.",
+                        None,
+                        None,
+                    );
+                }
+                self.account_info_cache = None;
+                self.account_at = -100.0;
+                self.followed_users_cache = None;
+                self.friends_cache = None;
+                self.friends_loaded = false;
+                self.friends_at = -100.0;
+            }
+            Err(e) if is_loading_error(&e) => {}
+            Err(e) => {
+                self.cookie_pending = None;
+                self.push_toast(
+                    if save {
+                        "Could not save web session"
+                    } else {
+                        "Could not clear web session"
+                    },
+                    e,
+                    None,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn poll_friend_hide_pending(&mut self) {
+        let Some((username, hide)) = self.friend_hide_pending.clone() else {
+            return;
+        };
+        match self.backend.friend_hide(&username, hide) {
+            Ok(()) => {
+                self.friend_hide_pending = None;
+                self.friend_hidden.insert(
+                    username.clone(),
+                    FriendHiddenState {
+                        state: if hide {
+                            "HIDDEN_CAN_UNHIDE".into()
+                        } else {
+                            "VISIBLE_CAN_HIDE".into()
+                        },
+                        hidden: hide,
+                        can_hide: !hide,
+                        can_unhide: hide,
+                    },
+                );
+                self.friends_cache = None;
+                self.friends_at = -100.0;
+                self.push_toast(
+                    if hide {
+                        "Activity hidden from friend"
+                    } else {
+                        "Activity visible to friend"
+                    },
+                    &username,
+                    None,
+                    None,
+                );
+            }
+            Err(e) if is_loading_error(&e) => {}
+            Err(e) => {
+                self.friend_hide_pending = None;
+                self.push_toast("Could not update listening activity privacy", e, None, None);
+            }
+        }
+    }
+
+    fn poll_feature_actions(&mut self) {
+        if let Some((seed_uri, name)) = self.radio_pending.clone() {
+            match self.backend.radio_for_seed(&seed_uri) {
+                Ok(details) => {
+                    self.radio_pending = None;
+                    let id = details
+                        .playlist
+                        .uri
+                        .strip_prefix("spotify:playlist:")
+                        .unwrap_or(&details.playlist.id)
+                        .to_string();
+                    self.radio_details = Some(details);
+                    self.push_toast("Radio ready", &name, None, None);
+                    self.navigate(Route::Playlist(id));
+                }
+                Err(e) if is_loading_error(&e) => {}
+                Err(e) => {
+                    self.radio_pending = None;
+                    self.push_toast("Could not start radio", e, None, None);
+                }
+            }
+        }
+        self.poll_follow_pending();
+        self.poll_cache_clear_pending();
+        self.poll_prefetch_pending();
+        self.poll_cookie_pending();
+        self.poll_friend_hide_pending();
+        if let Some((from, to)) = self.queue_reorder_pending {
+            match self.backend.queue_reorder(from, to) {
+                Ok(_) => {
+                    self.queue_reorder_pending = None;
+                }
+                Err(e) if is_loading_error(&e) => {}
+                Err(e) => {
+                    self.queue_reorder_pending = None;
+                    self.push_toast("Could not reorder queue", e, None, None);
+                }
+            }
+        }
+        if let Some(undo) = self.queue_undo_pending.clone() {
+            match self.backend.queue_undo_remove(undo.clone()) {
+                Ok(_) => {
+                    self.queue_undo_pending = None;
+                    self.push_toast("Restored to queue", &undo.track.name, None, None);
+                }
+                Err(e) if is_loading_error(&e) => {}
+                Err(e) => {
+                    self.queue_undo_pending = None;
+                    self.push_toast("Could not restore", e, None, None);
+                }
+            }
+        }
+        if self.queue_clear_pending {
+            match self.backend.queue_clear() {
+                Ok(()) => {
+                    self.queue_clear_pending = false;
+                    self.push_toast("Queue cleared", "", None, None);
+                }
+                Err(e) if is_loading_error(&e) => {}
+                Err(e) => {
+                    self.queue_clear_pending = false;
+                    self.push_toast("Could not clear queue", e, None, None);
+                }
+            }
         }
     }
 
@@ -2327,6 +3186,8 @@ impl SplineApp {
                 self.fullscreen_open = false;
             } else if self.queue_open {
                 self.queue_open = false;
+            } else if self.side_open {
+                self.side_open = false;
             } else if !typing && self.can_back() {
                 self.go_back();
             } else if typing && self.search_open {
@@ -2502,8 +3363,13 @@ impl SplineApp {
                 }
             }
             "user" => {
+                let id = item
+                    .uri
+                    .strip_prefix("spotify:user:")
+                    .unwrap_or(&item.id)
+                    .to_string();
                 self.close_search(self.now);
-                self.open_profile(self.now);
+                self.navigate(Route::User(id));
             }
             _ => {}
         }
@@ -2550,12 +3416,19 @@ impl SplineApp {
 
         // Navigation items 44x36 radius 9 with 8px gap, top after logo+9.
         let mut y = rail.top() + 11.0 + 28.0 + 9.0 + 8.0;
-        let nav: [(&str, &str, &str, bool, &str); 4] = [
+        let nav: [(&str, &str, &str, bool, &str); 5] = [
             (
                 egui_phosphor::regular::HOUSE,
                 "Home",
                 "home",
                 self.route == Route::Home,
+                "",
+            ),
+            (
+                egui_phosphor::regular::COMPASS,
+                "Browse",
+                "browse",
+                matches!(self.route, Route::Browse | Route::BrowsePage(_)),
                 "",
             ),
             (
@@ -2636,6 +3509,7 @@ impl SplineApp {
             if resp.clicked() {
                 match id_key {
                     "home" => self.navigate(Route::Home),
+                    "browse" => self.navigate(Route::Browse),
                     "search" => {
                         if self.search_open {
                             self.close_search(now);
@@ -2656,7 +3530,7 @@ impl SplineApp {
         let divider = Rect::from_center_size(
             pos2(
                 cx,
-                rail.top() + 11.0 + 28.0 + 9.0 + 8.0 + 4.0 * 36.0 + 3.0 * 8.0 + 14.0,
+                rail.top() + 11.0 + 28.0 + 9.0 + 8.0 + 5.0 * 36.0 + 4.0 * 8.0 + 14.0,
             ),
             vec2(26.0, 1.0),
         );
@@ -3115,11 +3989,13 @@ impl SplineApp {
             vec2(mw, mh),
         );
         let queue_inset = 446.0 * ui::ease_out_calm(self.queue_t);
-        let page = if queue_inset > 0.5 {
+        let side_inset = 386.0 * ui::ease_out_calm(self.side_t);
+        let inset = queue_inset.max(side_inset);
+        let page = if inset > 0.5 {
             Rect::from_min_max(
                 full_page.min,
                 pos2(
-                    (full_page.right() - queue_inset).max(full_page.left() + 10.0),
+                    (full_page.right() - inset).max(full_page.left() + 10.0),
                     full_page.bottom(),
                 ),
             )
@@ -3153,6 +4029,8 @@ impl SplineApp {
         let before_route = self.route.clone();
         match before_route {
             Route::Home => self.paint_home(ui, &p, page, snap, now, entry, slide),
+            Route::Browse => self.paint_browse(ui, &p, page, snap, now),
+            Route::BrowsePage(uri) => self.paint_browse_page(ui, &p, page, snap, now, &uri),
             Route::Library => self.paint_library(ui, &p, page, snap, now),
             Route::Playlist(id) => {
                 self.paint_collection(ui, &p, page, snap, now, CollectionRef::Playlist(id));
@@ -3165,9 +4043,13 @@ impl SplineApp {
             Route::Show(_) => self.paint_show(ui, &p, page, snap, now),
             Route::Audiobook(_) => self.paint_audiobook(ui, &p, page, snap, now),
             Route::LocalFiles => self.paint_local_files(ui, &p, page, snap, now),
+            Route::User(id) => self.paint_user_profile(ui, &p, page, snap, now, &id),
         }
         if self.queue_t > 0.01 || self.queue_open {
             self.paint_queue(ui, snap, full_page, now);
+        }
+        if self.side_t > 0.01 || self.side_open {
+            self.paint_side(ui, snap, full_page, now);
         }
     }
 
@@ -3805,9 +4687,9 @@ impl SplineApp {
             }
         }
 
-        // Right tools: Miniplayer 30, Queue 30, Volume (mute 28 + rail 80),
-        // Fullscreen 30, right padding 12, gaps 4 (224px total).
-        let tools_w = 224.0_f32;
+        // Right tools: Miniplayer 30, Queue 30, Now Playing panel 30,
+        // Volume (mute 28 + rail 80), Fullscreen 30, right padding 12.
+        let tools_w = 258.0_f32;
         let tools_x = bar.right() - 12.0 - tools_w;
         let tools_y = bar.center().y;
         let mini_rect = Rect::from_center_size(pos2(tools_x + 15.0, tools_y), vec2(30.0, 30.0));
@@ -3865,15 +4747,50 @@ impl SplineApp {
             self.tip(ui, "Queue", queue_rect);
         }
         if q_resp.clicked() {
+            if !self.queue_open {
+                self.side_open = false;
+            }
             self.queue_open = !self.queue_open;
+        }
+        let side_rect = Rect::from_center_size(
+            pos2(tools_x + 34.0 + 34.0 + 15.0, tools_y),
+            vec2(30.0, 30.0),
+        );
+        let side_resp = ui
+            .interact(side_rect, egui::Id::new("player-side"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if side_resp.hovered() || self.side_open {
+            painter.rect_filled(side_rect, corner(8.0), hover_bg);
+        }
+        ui::icon_center(
+            painter,
+            side_rect,
+            egui_phosphor::regular::WAVE_SINE,
+            18.0,
+            if self.side_open {
+                c(self.theme.accent_text)
+            } else if side_resp.hovered() {
+                c(self.theme.text)
+            } else {
+                icon_col
+            },
+        );
+        if side_resp.hovered() {
+            self.tip(ui, "Now Playing panel", side_rect);
+        }
+        if side_resp.clicked() {
+            if !self.side_open {
+                self.queue_open = false;
+            }
+            self.side_open = !self.side_open;
         }
 
         // Volume.
         let mute_rect = Rect::from_center_size(
-            pos2(tools_x + 34.0 + 34.0 + 14.0, tools_y),
+            pos2(tools_x + 34.0 + 34.0 + 34.0 + 14.0, tools_y),
             vec2(28.0, 30.0),
         );
-        let vol_x = tools_x + 34.0 + 34.0 + 28.0 + 4.0;
+        let vol_x = tools_x + 34.0 + 34.0 + 34.0 + 28.0 + 4.0;
         let vol_w = 80.0_f32;
         let vol_rail_rect =
             Rect::from_center_size(pos2(vol_x + vol_w / 2.0, tools_y), vec2(vol_w, 4.0));
@@ -3980,7 +4897,7 @@ impl SplineApp {
         }
 
         let fs_rect = Rect::from_center_size(
-            pos2(tools_x + 34.0 + 150.0 + 15.0, tools_y),
+            pos2(tools_x + 34.0 + 34.0 + 150.0 + 15.0, tools_y),
             vec2(30.0, 30.0),
         );
         let fs_resp = ui
@@ -4464,7 +5381,7 @@ impl SplineApp {
         let rail_search = Rect::from_center_size(
             pos2(
                 shell.left() + 28.0,
-                shell.top() + 11.0 + 28.0 + 9.0 + 36.0 + 8.0 + 18.0,
+                shell.top() + 11.0 + 28.0 + 9.0 + 8.0 + 2.0 * 44.0 + 18.0,
             ),
             vec2(44.0, 36.0),
         );
@@ -4952,15 +5869,21 @@ impl eframe::App for SplineApp {
         if let Some((qid, due, undo, idx)) = self.queue_remove_pending.clone() {
             if now >= due {
                 let result = self.backend.queue_remove(&qid);
-                self.queue_remove_pending = None;
                 match result {
-                    Ok(()) => self.push_toast(
-                        "Removed from queue",
-                        undo.track.name.clone(),
-                        Some("Undo"),
-                        Some(Action::QueueUndo(undo)),
-                    ),
+                    Ok(()) => {
+                        self.queue_remove_pending = None;
+                        self.push_toast(
+                            "Removed from queue",
+                            undo.track.name.clone(),
+                            Some("Undo"),
+                            Some(Action::QueueUndo(undo)),
+                        );
+                    }
+                    Err(err) if is_loading_error(&err) => {
+                        let _ = idx;
+                    }
                     Err(err) => {
+                        self.queue_remove_pending = None;
                         let _ = idx;
                         self.push_toast("Could not remove from queue", err, None, None);
                     }
@@ -4978,6 +5901,15 @@ impl eframe::App for SplineApp {
         );
         if !self.queue_open && self.queue_t < 0.01 {
             self.queue_t = 0.0;
+        }
+        self.side_t = approach(
+            self.side_t,
+            if self.side_open { 1.0 } else { 0.0 },
+            if self.reduced() { 60.0 } else { 16.0 },
+            dt,
+        );
+        if !self.side_open && self.side_t < 0.01 {
+            self.side_t = 0.0;
         }
         self.search_t = approach(
             self.search_t,
@@ -5040,6 +5972,17 @@ impl eframe::App for SplineApp {
         self.poll_search_more();
         self.poll_local_scan();
         self.poll_paging();
+        self.poll_feature_actions();
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if focused
+            && !self.friends_was_focused
+            && self.side_open
+            && self.side_tab == SideTab::Friends
+        {
+            self.friends_at = -100.0;
+            self.friends_loaded = false;
+        }
+        self.friends_was_focused = focused;
 
         // Track change animations.
         let snap_before = self.backend.player_state();

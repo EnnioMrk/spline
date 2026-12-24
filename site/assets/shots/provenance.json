@@ -7,8 +7,8 @@
     "host": "Xvfb 1440x900x24, Linux",
     "viewport": "1440x900 window",
     "date": "2026-12-24",
-    "binary": "Final v0.1.2 release build (non-blocking real backend worker; app version 0.1.2).",
-    "set": "114 app screenshots recaptured from the final release binary; 2 harness PNGs kept (116 PNGs total). Site uses the 12 selected below.",
+    "binary": "v0.2.0 release build (About shows Version 0.2.0; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
+    "set": "156 app screenshots recaptured from the v0.2.0 release binary; 2 harness PNGs kept (158 PNGs total). Site uses the 20 selected below.",
     "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
   },
   "files": [
@@ -50,7 +50,7 @@
     {
       "file": "assets/shots/app-settings-playback-dark.png",
       "sourceFile": "app/docs/screenshots/settings-playback-1440-dark.png",
-      "state": "Settings > Playback with 6-band EQ, normalize, gapless, and speed, dark theme"
+      "state": "Settings > Playback with 6-band EQ, normalize, gapless, autoplay, and speed, dark theme"
     },
     {
       "file": "assets/shots/app-local-files-dark.png",
@@ -71,6 +71,46 @@
       "file": "assets/shots/app-auth-gate-dark.png",
       "sourceFile": "app/docs/screenshots/gate-1440-dark.png",
       "state": "Sign-in gate, mock signed-out state, dark theme"
+    },
+    {
+      "file": "assets/shots/app-browse-dark.png",
+      "sourceFile": "app/docs/screenshots/browse-1440-dark.png",
+      "state": "Browse page with Music/New Releases cards, Made for you, and New releases, dark theme"
+    },
+    {
+      "file": "assets/shots/app-nowplaying-dark.png",
+      "sourceFile": "app/docs/screenshots/nowplaying-1440-dark.png",
+      "state": "Now Playing side panel with about the artist, credits, and next in queue, dark theme"
+    },
+    {
+      "file": "assets/shots/app-friends-dark.png",
+      "sourceFile": "app/docs/screenshots/friends-1440-dark.png",
+      "state": "Friend Activity drawer tab with listening activity, dark theme"
+    },
+    {
+      "file": "assets/shots/app-settings-crossfade-dark.png",
+      "sourceFile": "app/docs/screenshots/settings-playback-crossfade-1440-dark.png",
+      "state": "Settings > Playback with autoplay and Fade in/out 0-12 s, dark theme"
+    },
+    {
+      "file": "assets/shots/app-credits-dark.png",
+      "sourceFile": "app/docs/screenshots/dialog-credits-1440-dark.png",
+      "state": "Track credits dialog, dark theme"
+    },
+    {
+      "file": "assets/shots/app-user-profile-dark.png",
+      "sourceFile": "app/docs/screenshots/user-profile-1440-dark.png",
+      "state": "Public user profile with Follow/Unfollow and public playlists, dark theme"
+    },
+    {
+      "file": "assets/shots/app-blend-dark.png",
+      "sourceFile": "app/docs/screenshots/dialog-blend-1440-dark.png",
+      "state": "Blend create/join dialog, dark theme"
+    },
+    {
+      "file": "assets/shots/app-settings-storage-dark.png",
+      "sourceFile": "app/docs/screenshots/settings-storage-1440-dark.png",
+      "state": "Settings > Playback storage and offline card with encrypted cache info and Clear cache, dark theme"
     }
   ]
 }

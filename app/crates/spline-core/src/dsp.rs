@@ -267,6 +267,127 @@ impl SpeedResampler {
     }
 }
 
+/// Smooth fade-out/fade-in envelope driven by playback position and duration.
+///
+/// The envelope fades in from silence at the start of a track and fades out
+/// over the last `crossfade_ms` before the track duration. It is applied by
+/// the DSP sink and works with gapless transitions because a new track resets
+/// the timeline. It does not overlap two tracks.
+#[derive(Clone, Debug)]
+pub struct FadeEnvelope {
+    crossfade_ms: u32,
+    position_ms: f64,
+    duration_ms: f64,
+    fade_in_active: bool,
+}
+
+impl FadeEnvelope {
+    #[must_use]
+    pub fn new(crossfade_ms: u32) -> Self {
+        Self {
+            crossfade_ms: crossfade_ms.min(crate::models::CROSSFADE_MAX_MS),
+            position_ms: 0.0,
+            duration_ms: 0.0,
+            fade_in_active: false,
+        }
+    }
+
+    pub fn set_crossfade_ms(&mut self, crossfade_ms: u32) {
+        self.crossfade_ms = crossfade_ms.min(crate::models::CROSSFADE_MAX_MS);
+    }
+
+    /// Arm the envelope for a new track that starts at `position_ms`.
+    pub fn on_track_start(&mut self, position_ms: u64, duration_ms: u64) {
+        self.position_ms = position_ms as f64;
+        if duration_ms > 0 {
+            self.duration_ms = duration_ms as f64;
+        }
+        self.fade_in_active = self.crossfade_ms > 0;
+    }
+
+    /// Update duration when the player loads a new track; fade-in arms on Playing.
+    pub fn on_track_changed(&mut self, duration_ms: u64) {
+        if duration_ms > 0 {
+            self.duration_ms = duration_ms as f64;
+        }
+        self.position_ms = 0.0;
+        self.fade_in_active = false;
+    }
+
+    /// Sync the timeline from a playback position event.
+    pub fn on_position(&mut self, position_ms: u64, duration_ms: u64) {
+        self.position_ms = position_ms as f64;
+        if duration_ms > 0 {
+            self.duration_ms = duration_ms as f64;
+        }
+        if self.position_ms >= f64::from(self.crossfade_ms) {
+            self.fade_in_active = false;
+        }
+    }
+
+    pub fn on_stopped(&mut self) {
+        self.fade_in_active = false;
+    }
+
+    /// Gain at a given track position.
+    #[must_use]
+    pub fn gain_at(&self, position_ms: f64) -> f64 {
+        let cf = f64::from(self.crossfade_ms);
+        if cf <= 0.0 {
+            return 1.0;
+        }
+        let fade_in = if self.fade_in_active && position_ms < cf {
+            smoothstep((position_ms / cf).clamp(0.0, 1.0))
+        } else {
+            1.0
+        };
+        let fade_out = if self.duration_ms > 0.0 {
+            let remaining = self.duration_ms - position_ms;
+            if remaining < cf {
+                smoothstep((remaining / cf).clamp(0.0, 1.0))
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        fade_in * fade_out
+    }
+
+    /// Apply the envelope to interleaved stereo samples. `source_delta_ms` is
+    /// the track-timeline span covered by this block.
+    pub fn process(&mut self, samples: &mut [f64], source_delta_ms: f64) {
+        if self.crossfade_ms == 0 || samples.is_empty() {
+            return;
+        }
+        let frames = samples.len() / DSP_CHANNELS;
+        if frames == 0 {
+            return;
+        }
+        let start = self.position_ms;
+        let delta = source_delta_ms.max(0.0);
+        for (index, frame) in samples
+            .as_chunks_mut::<DSP_CHANNELS>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let t = (index as f64 + 0.5) / frames as f64;
+            let gain = self.gain_at(start + delta * t);
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+        self.position_ms = start + delta;
+        if self.position_ms >= f64::from(self.crossfade_ms) {
+            self.fade_in_active = false;
+        }
+    }
+}
+
+fn smoothstep(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Full DSP chain driven by [`AudioSettings`].
 pub struct DspChain {
     settings: AudioSettings,
@@ -274,6 +395,7 @@ pub struct DspChain {
     eq: Option<Equalizer>,
     normalizer: Option<Normalizer>,
     resampler: SpeedResampler,
+    fade: FadeEnvelope,
 }
 
 impl DspChain {
@@ -286,12 +408,14 @@ impl DspChain {
             .then(|| Equalizer::new(&settings.eq_bands_db, sample_rate));
         let normalizer = settings.normalize_volume.then(Normalizer::new);
         let resampler = SpeedResampler::new(settings.playback_speed);
+        let fade = FadeEnvelope::new(settings.crossfade_ms);
         Self {
             settings,
             sample_rate,
             eq,
             normalizer,
             resampler,
+            fade,
         }
     }
 
@@ -311,11 +435,34 @@ impl DspChain {
         if (settings.playback_speed - self.settings.playback_speed).abs() > 1e-9 {
             self.resampler.set_speed(settings.playback_speed);
         }
+        if settings.crossfade_ms != self.settings.crossfade_ms {
+            self.fade.set_crossfade_ms(settings.crossfade_ms);
+        }
         self.settings = settings;
+    }
+
+    /// Arm fade-in for a new track that starts playing at `position_ms`.
+    pub fn on_track_start(&mut self, position_ms: u64, duration_ms: u64) {
+        self.fade.on_track_start(position_ms, duration_ms);
+    }
+
+    /// Update the track duration before the first Playing event.
+    pub fn on_track_changed(&mut self, duration_ms: u64) {
+        self.fade.on_track_changed(duration_ms);
+    }
+
+    /// Sync the fade timeline from a playback position event.
+    pub fn on_position(&mut self, position_ms: u64, duration_ms: u64) {
+        self.fade.on_position(position_ms, duration_ms);
+    }
+
+    pub fn on_stopped(&mut self) {
+        self.fade.on_stopped();
     }
 
     /// Process interleaved stereo samples in place.
     pub fn process(&mut self, samples: &mut Vec<f64>) {
+        let input_frames = samples.len() / DSP_CHANNELS;
         if let Some(eq) = self.eq.as_mut() {
             eq.process(samples);
         }
@@ -324,6 +471,10 @@ impl DspChain {
         }
         if let Some(normalizer) = self.normalizer.as_mut() {
             normalizer.process(samples);
+        }
+        let source_delta_ms = input_frames as f64 * 1000.0 / self.sample_rate;
+        if self.settings.crossfade_ms > 0 {
+            self.fade.process(samples, source_delta_ms);
         }
     }
 
@@ -488,6 +639,8 @@ mod tests {
             normalize_volume: true,
             gapless: true,
             playback_speed: 2.0,
+            crossfade_ms: 0,
+            autoplay: true,
         }
         .validated();
         assert_eq!(settings.eq_bands_db.len(), 6);
@@ -509,6 +662,8 @@ mod tests {
             normalize_volume: false,
             gapless: false,
             playback_speed: 20.0,
+            crossfade_ms: 0,
+            autoplay: true,
         }
         .validated();
         assert_eq!(clamped.eq_bands_db.len(), 6);
@@ -516,5 +671,85 @@ mod tests {
         assert_eq!(clamped.eq_bands_db[1], -12.0);
         assert_eq!(clamped.eq_bands_db[2], 0.0);
         assert_eq!(clamped.playback_speed, 3.5);
+    }
+
+    #[test]
+    fn fade_envelope_is_smooth_and_matches_timing() {
+        let mut fade = FadeEnvelope::new(2000);
+        fade.on_track_changed(10_000);
+        fade.on_track_start(0, 10_000);
+        assert!(fade.gain_at(0.0).abs() < 1e-9);
+        let quarter = fade.gain_at(500.0);
+        assert!(quarter > 0.0 && quarter < 0.2, "quarter gain {quarter}");
+        assert!((fade.gain_at(1000.0) - 0.5).abs() < 0.05);
+        assert!((fade.gain_at(2000.0) - 1.0).abs() < 1e-9);
+        assert!((fade.gain_at(5000.0) - 1.0).abs() < 1e-9);
+        assert!((fade.gain_at(8000.0) - 1.0).abs() < 1e-9);
+        let near_end = fade.gain_at(9500.0);
+        assert!(near_end > 0.0 && near_end < 0.5, "near end {near_end}");
+        assert!((fade.gain_at(9000.0) - 0.5).abs() < 0.05);
+        assert!(fade.gain_at(10_000.0).abs() < 1e-9);
+
+        // Zero crossfade is unity everywhere.
+        let unity = FadeEnvelope::new(0);
+        assert_eq!(unity.gain_at(0.0), 1.0);
+        assert_eq!(unity.gain_at(5000.0), 1.0);
+    }
+
+    #[test]
+    fn fade_process_scales_synthetic_pcm_and_advances_timeline() {
+        let mut fade = FadeEnvelope::new(1000);
+        fade.on_track_changed(2000);
+        fade.on_track_start(0, 2000);
+        // 100 stereo frames spanning 1000 ms of track time.
+        let mut samples = vec![1.0_f64; 200];
+        fade.process(&mut samples, 1000.0);
+        assert!(samples[0] < 0.01, "first sample should be near silence");
+        assert!(
+            samples[198] > 0.9,
+            "last fade-in sample should be near unity"
+        );
+        // Position is now at the fade boundary, gain is unity in the middle.
+        assert!((fade.gain_at(1000.0) - 1.0).abs() < 1e-9);
+
+        // Fade-out over the last second.
+        fade.on_position(1000, 2000);
+        let mut tail = vec![1.0_f64; 200];
+        fade.process(&mut tail, 1000.0);
+        assert!(tail[0] > 0.9);
+        assert!(tail[198] < 0.01, "track end must reach silence");
+    }
+
+    #[test]
+    fn dsp_chain_applies_fade_from_settings_and_track_events() {
+        let settings = AudioSettings {
+            eq_enabled: false,
+            eq_bands_db: vec![0.0; 6],
+            normalize_volume: false,
+            gapless: true,
+            playback_speed: 1.0,
+            crossfade_ms: 1000,
+            autoplay: true,
+        }
+        .validated();
+        let mut chain = DspChain::new(settings, DSP_SAMPLE_RATE);
+        // A track is 44.1 kHz for 1 s = 44100 frames.
+        chain.on_track_changed(1000);
+        chain.on_track_start(0, 1000);
+        let mut start_block = vec![0.5_f64; 882]; // 10 ms of stereo
+        chain.process(&mut start_block);
+        let first = start_block[0].abs();
+        let last = start_block[start_block.len() - 1].abs();
+        assert!(first < 0.01, "fade-in start {first}");
+        assert!(last > first, "fade-in must rise");
+
+        // Position near the track end fades out.
+        chain.on_position(990, 1000);
+        let mut tail_block = vec![0.5_f64; 882];
+        chain.process(&mut tail_block);
+        assert!(
+            tail_block[tail_block.len() - 1].abs() < 0.01,
+            "tail must reach silence near duration"
+        );
     }
 }

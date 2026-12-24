@@ -753,7 +753,7 @@ impl SplineApp {
             "artist" => "Artist".to_string(),
             "album" => format!("Album • {clean_sub}"),
             "playlist" => "Playlist".to_string(),
-            "user" => "Profile".to_string(),
+            "user" => clean_sub,
             "show" => {
                 if clean_sub.to_lowercase().starts_with("podcast") {
                     clean_sub
@@ -873,8 +873,13 @@ impl SplineApp {
                 self.close_search(now);
             }
             "user" => {
+                let id = item
+                    .uri
+                    .strip_prefix("spotify:user:")
+                    .unwrap_or(&item.id)
+                    .to_string();
                 self.close_search(now);
-                self.open_profile(now);
+                self.navigate(Route::User(id));
             }
             _ => {}
         }
@@ -917,6 +922,27 @@ impl SplineApp {
                 if let Ok(details) = self.backend.audiobook_details(&item.id) {
                     return self.audiobook_menu(&details.audiobook);
                 }
+            }
+            "user" => {
+                let id = item
+                    .uri
+                    .strip_prefix("spotify:user:")
+                    .unwrap_or(&item.id)
+                    .to_string();
+                return vec![
+                    MenuItem::new(
+                        "open-profile",
+                        "Open profile",
+                        egui_phosphor::regular::USER,
+                        Action::OpenUserProfile(id),
+                    ),
+                    MenuItem::new(
+                        "copy",
+                        "Copy link",
+                        egui_phosphor::regular::LINK,
+                        Action::CopyLink(item.uri.clone()),
+                    ),
+                ];
             }
             _ => {}
         }

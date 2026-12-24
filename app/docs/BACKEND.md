@@ -204,9 +204,12 @@ pushed live to the running chain through `StreamingEngine::set_audio_settings`.
   raises duration. True time-stretch without pitch shift is not implemented.
 - `normalize_volume` uses the Spline RMS/limiter DSP (target -20 dBFS, ceiling
   -1 dBFS). librespot's own normalisation is disabled to avoid double gain.
-- Crossfade is deliberately NOT in `AudioSettings`: librespot plays one track
-  at a time and exposes no overlapping stream or next-track cue, so a
-  crossfade setting would be a fake switch. No crossfade field exists.
+- Crossfade is `AudioSettings.crossfade_ms` (0..=12000, default 0). Strand s18
+  ships option 1: a smooth fade-out over the last `crossfade_ms` before track
+  end and fade-in on the new track start, driven by player position/duration
+  events in `DspChain`/`FadeEnvelope`. It works with gapless transitions. It is
+  fade-through-silence, NOT overlapping crossfade; librespot still plays one
+  track at a time and option 2 (dual Player mixer) is not shipped.
 - EQ band and speed math are unit tested with synthetic PCM; audible output
   on a real device remains LIVE-UNTESTED.
 
@@ -219,12 +222,16 @@ librespot stores encrypted audio files there. Changing the path stops the
 running engine; the new folder applies on the next play request.
 
 What the cache does: librespot reuses cached encrypted audio files when the
-same file is needed again, and evicts the oldest files above 5 GiB.
+same file is needed again, and evicts the oldest files above 5 GiB. Strand s18
+adds background encrypted-cache prefetch, cache statistics, and cache contents
+clear (strand s18 section below).
 What it does NOT do: Spline still needs a valid OAuth token, a network session,
-and Web API metadata/playback commands. There is no Offline Mode, no download
-status, and no user-visible download management. Spline makes no claim that
-tracks play with the network off. Only Spotify-permitted encrypted librespot
-audio is cached; nothing is exported or decrypted.
+and Web API metadata/playback commands. Encrypted cache bytes speed up replay
+only; every play still fetches the audio key online. There is no Offline Mode,
+no download status, and no user-visible download management. Spline makes no
+claim that tracks play with the network off. Only Spotify-permitted encrypted
+librespot audio is cached; nothing is exported or decrypted and no audio key is
+saved.
 
 ### Local folder scan (strand s7)
 
@@ -322,12 +329,16 @@ manually before release:
 
 Known unsupported operations (return a clear `spotify unsupported` error):
 
-- `queue_remove`, `queue_reorder`, `queue_undo_remove`: the Web API has no
+- `queue_remove`, `queue_reorder`, `queue_undo_remove`, `queue_clear`: in the
+  real backend these work while the integrated Spline engine is the active
+  device (local overlay, strand s18). Without the integrated engine (remote
+  Web API mode) they return `spotify unsupported` because the Web API has no
   queue mutation endpoints.
 - `start_blend`: returns `started: false` with a message; Spotify has no public
   Blend creation endpoint.
-- `queue_state` reports `previous: []`, `can_reorder: false`,
-  `can_undo_remove: false`.
+- In remote mode `queue_state` reports `previous: []`, `can_reorder: false`,
+  `can_undo_remove: false`. With the integrated engine active the local queue
+  overlay sets both capability flags to true.
 
 ## Non-blocking login and auth gate (strand s5)
 
@@ -476,11 +487,12 @@ Honest API limits added in strand s7:
   filter shows an honest partial warning.
 - Playlist delete is unfollow/remove-from-library only; no public endpoint
   deletes a playlist owned by the user.
-- Queue mutations stay unsupported (`queue_remove`, `queue_reorder`,
-  `queue_undo_remove`); `queue_add("next")` and `queue_add("end")` both call
-  `POST /me/player/queue` because the Web API only appends. The real cache
-  does not fake a local queue.
-- Crossfade is not available in the librespot single-track player.
+- Without the integrated Spline engine, queue mutations stay unsupported
+  (`queue_remove`, `queue_reorder`, `queue_undo_remove`, `queue_clear`); the
+  Web API only appends with `POST /me/player/queue`. With the engine active,
+  strand s18 uses a local queue overlay (see below).
+- Overlapping crossfade is not available in the librespot single-track player.
+  Strand s18 ships fade-through-silence only.
 
 ## UI coverage of every Backend method (strand s5)
 
@@ -626,7 +638,7 @@ cargo build --release -p spline-app
 
 - Local files play one at a time; the local path does not apply EQ, speed, or
   normalization. No offline download mode exists.
-- Crossfade and autoplay remain absent; no fake toggles are shown.
+- Crossfade and autoplay were absent in strand s9; strand s18 adds fade-through-silence crossfade and queue-end autoplay.
 - Playlist delete on Spotify removes the playlist from the user's library; the
   public API has no permanent delete.
 - Global hotkeys use X11 on Linux only. Tray needs StatusNotifierItem and
@@ -636,3 +648,408 @@ cargo build --release -p spline-app
   harness settings.
 - Cover upload is JPEG only, up to 256 KiB, validated by the backend. Import
   accepts playlist, album, or track links/URIs.
+
+## Strand s16 additions: internal web-player API
+
+This strand adds the first-party web-player API layer from `docs/INTERNAL-API.md`.
+It covers browse, radio and recommendations, related artists, track credits,
+public profiles and user search, the Now Playing panel, and the optional
+user-token features.
+
+### Module map additions
+
+```
+crates/spline-core/src/spotify/internal.rs       token minting, TOTP, bundle cache, pathfinder/spclient HTTP
+crates/spline-core/src/spotify/internal_pq.rs    persisted-query operation table, body builder, error detection
+crates/spline-core/src/spotify/internal_api.rs   pure JSON/protobuf mapping into models
+crates/spline-core/examples/internal_live_probe.rs  opt-in live anonymous probe
+crates/spline-core/tests/internal_api_tests.rs   offline fixture, local-server, and mock tests
+crates/spline-core/tests/fixtures/internal/      captured research response fixtures
+```
+
+New dependencies in `crates/spline-core/Cargo.toml`: `hmac = "0.12"`,
+`sha1 = "0.10"`, and `regex = "1"`. `app/Cargo.lock` was updated.
+
+### Token flow and transport
+
+- The anonymous web-player token is minted live from the current web-player
+  bundle. The client fetches `https://open.spotify.com/`, extracts the main
+  bundle URL, downloads the bundle, and takes the highest
+  `secret:"...",version:N` pair. The TOTP key uses per-character
+  `ord(ch) ^ (i % 33 + 9)` with decimal concatenation. The code is a 6-digit
+  HMAC-SHA1 30 s TOTP. The client then calls `/api/server-time`, then
+  `/api/token?reason=init&productType=web-player&totp=...&totpServer=...&totpVer=N`.
+- An optional client token is fetched from `clienttoken.spotify.com/v1/clienttoken`.
+  A failure to get it is not fatal. It is sent as `client-token` when present.
+- Bundle cache: parsed secret/version live in memory. The bundle JS and a small
+  meta JSON are also stored under `$XDG_CACHE_HOME/spline/internal` (or
+  `~/.cache/spline/internal`; override with `SPLINE_INTERNAL_CACHE`). The cache
+  lives for 12 hours. A refused token request refetches the bundle once, then
+  fails with a clear message. No TOTP secret is hardcoded.
+- Access tokens refresh 120 s before expiry. Tokens, TOTP secrets, and the
+  `sp_dc` cookie are never logged. `WebToken` and `BundleSecret` Debug output
+  redacts secrets.
+- Request headers: browser-like user agent, `app-platform: WebPlayer`,
+  `spotify-app-version`, `origin`/`referer: https://open.spotify.com/`,
+  `accept-language: en`, `Authorization: Bearer`, optional `client-token`,
+  and `sec-ch-ua*`. The HTTP client uses rustls with 20 s timeout and 10 s
+  connect timeout.
+- One retry is allowed on HTTP 429, with a short `Retry-After` wait (max 10 s).
+  HTTP 403 is not retried in a loop; it returns a clear "blocked on this
+  network" error. One token refresh retry is allowed on HTTP 401.
+- Persisted queries post to
+  `https://api-partner.spotify.com/pathfinder/v2/query` with the
+  `extensions.persistedQuery` shape from the research spec. All hashes are in
+  `PERSISTED_QUERIES` in `spotify/internal_pq.rs` (web-player build
+  `1.3.16.2457.g754b8193fabf`). The table includes fallback operation names.
+  `PersistedQueryNotFound` returns an error that names the operation and says
+  to refresh the hashes in `internal_pq.rs`.
+- spclient helpers cover GET/POST/PUT JSON and POST protobuf. A separate
+  buddy-list GET helper uses `guc-spclient.spotify.com`.
+
+### User token (`sp_dc` cookie)
+
+- `Backend::set_web_cookie(Option<&str>)` stores or clears the cookie.
+  `clear_web_cookie()` clears it. The cookie goes only into `SecretStore` under
+  key `spotify.web.sp_dc`. `logout()` clears it. It is never returned by a
+  getter, shown in UI, or written to logs.
+- Accepted input: a bare value or text that contains `sp_dc=...`. Newlines and
+  invalid characters are rejected.
+- User token mint: `/api/token?reason=transport&productType=web_player` with
+  `Cookie: sp_dc=...`. If the primary call returns 400/403/404, the client tries
+  `/get_access_token?reason=transport&productType=web_player` once. If the
+  server returns an anonymous token for the cookie, the method returns a clear
+  "cookie not accepted" error.
+- User-scoped methods without a cookie return:
+  "This Spotify feature needs a signed-in web session. In Settings > Account >
+  Advanced account, paste your sp_dc cookie from open.spotify.com ...".
+- `web_token_status()` returns `Missing`, `Anonymous`, or `User { name }`.
+- Mock backend returns `User { name: Some("Alex Rivera") }` when signed in,
+  `Anonymous` after `set_web_cookie` in signed-out mode, and `Missing` when
+  neither applies.
+
+### New Backend trait methods
+
+All methods have defaults in `backend/mod.rs`, so old callers and
+`spline-app` compile without changes.
+
+| Method | Auth | Notes |
+| --- | --- | --- |
+| `set_web_cookie(Option<&str>)`, `clear_web_cookie()` | none | Stores only in `SecretStore` (`spotify.web.sp_dc`). |
+| `web_token_status()` | none | Best effort status enum. |
+| `browse_all()` | anon | `browseAll`; cache 15 min. |
+| `browse_page(uri, page_offset, section_offset)` | anon | `browsePage`; cache 15 min per key. |
+| `browse_section(uri, offset, limit)` | anon | `browseSection`; limit 1..50; cache 15 min. |
+| `radio_for_seed(seed_uri)` | anon | `inspiredby-mix/v2/seed_to_playlist` then existing playlist API. Seed must be track/artist/album URI. |
+| `playlist_recommendations(playlist_uri, limit)` | anon for public playlists | `playlistextender/extendp/`; limit 1..50. |
+| `related_artists(artist_id)` | anon | `queryArtistRelated`; cache 24 h. |
+| `track_credits(track_uri)` | anon | `queryTrackCreditsGroupedModal`; cache 24 h; groups, roles, URI, AI flag, sources. |
+| `user_profile(user_id_or_uri)` | anon | `user-profile-view/v3/profile/{id}` JSON; cache 5 min. |
+| `search_users(query)` | anon | `searchUsers`; limit 20. |
+| `follow_user(id)`, `unfollow_user(id)` | user | `followUsers` / `unfollowUsers` mutation. |
+| `followed_users()` | user | Own username from `profileAttributes`, then `/profile/{me}/following`. |
+| `now_playing_panel(track_uri, artist_uri)` | anon | `queryNpvArtist`, `npvV2TrackSupplementalSections`, optional `queryArtistAboutModal` when bio is missing, `trackPreview`, `canvas`, credits fallback; cache 24 h. |
+| `friend_activity()` | user | `listening-activity/v1/feed`, then buddy-list fallback; cache 30 s; enriches tracks via Web API and names via profile endpoint. |
+| `friend_hidden_state(username)` | user | `listening-activity/v1/hidden/state`. |
+| `friend_hide(username, hide)` | user | `PUT listening-activity/v1/hide`. |
+| `account_info()` | user | `profileAttributes`, optional `accountAttributes`, public profile counts. Plan name falls back to product name when account attributes have no plan. |
+| `set_private_session(on)` | none | Honest unsupported error. No web API exists; no fake toggle. |
+| `blend_create()` | user | `blend-invitation/v1/generate`. |
+| `blend_join(invite)` | user | `blend-invitation/v2/join/{id}`. Invite URL or ID accepted. |
+| `blend_leave(playlist_uri)` | user | `PUT blend-invitation/v1/leave`. |
+| `autoplay_context(last_track_uri)` | user or anon | `context-resolve/v1/autoplay` when user token exists; falls back to track radio. Returns `AutoplayPlan`. |
+| `queue_clear()` | none | Mock clears next queue. Real backend returns honest unsupported until engine exposes local queue / `set_queue`. |
+| `cache_info()` | none | Reads configured cache folder: path, exists, bytes, files, 5 GiB limit, note. |
+| `clear_cache()` | none | Stops engine, guards root/home/symlink, removes configured cache folder. |
+| `prefetch(tracks)` | none | Real backend returns honest unsupported until engine exposes its libresound session. Mock simulates cache growth. |
+| `offline_state()` | none | Uses engine status and last error when running; otherwise reports no engine and local playback available. |
+| `search_web_tracks(query, offset, limit)` | anon | `searchDesktop` with limit up to 50; returns `SearchResultSet`. |
+| `search_page(query, "users", ...)` | anon | Routes to `search_users` and maps to `SearchItem` kind `user`; Web API `/search` never gets `type=user`. |
+
+### Models added (`models.rs`)
+
+`WebTokenStatus`, `BrowseCategory`, `BrowseCard`, `BrowseSection`, `BrowseAll`,
+`BrowsePage`, `CreditContributor`, `CreditGroup`, `TrackCredits`, `UserProfile`,
+`ArtistCity`, `Concert`, `MerchItem`, `RelatedVideo`, `ExternalLink`,
+`ArtistPanel`, `NpvPanel`, `FriendActivity`, `FriendHiddenState`, `AccountInfo`,
+`BlendMember`, `BlendInfo`, `AutoplayPlan`, `CacheInfo`, `PrefetchReport`, and
+`OfflineState`. All use camelCase serde names.
+
+### Cache policy
+
+- In-memory in `RealBackend` (`InternalCache`):
+  browse responses 15 min; public profiles 5 min; related artists, credits, and
+  Now Playing panels 24 h; friend activity 30 s.
+- Token cache: per token type until 120 s before expiry.
+- Bundle cache: disk + parsed memory cache for 12 h; force refresh on a refused
+  token request.
+- Friend activity is not persisted to disk. Cache clears on cookie change,
+  cookie clear, and logout.
+- Radio mixes are not cached (each seed gives a fresh mix).
+
+### Rate limits and network policy
+
+- No background scraping. Internal calls happen only on user actions or
+  engine calls that request them.
+- One retry for 429; no retry loop for 403.
+- Browse, profile, related, credits, and panel results are cached to keep
+  request count low.
+- Internal failures show typed errors. A 403 reports that the network may block
+  internal features.
+
+### Live verification (2026-12-24, anonymous token, Rust client)
+
+Command:
+
+```bash
+cargo run -p spline-core --no-default-features --features mock --example internal_live_probe
+```
+
+Output:
+
+```
+anonymous token: OK (anonymous=true, expires_in=1979s)
+browseAll: OK (categories=70, sections=1)
+queryArtistRelated: OK (artists=40)
+queryTrackCreditsGroupedModal: OK (contributors=17, groups=4)
+searchUsers: OK (users=6)
+user-profile-view spotify: OK (followers=Some(12147086), playlists=3)
+inspiredby-mix seed_to_playlist: OK (playlist=Some("spotify:playlist:37i9dQZF1E8NRjNUGTUFgD"))
+playlistextender: OK (tracks=5)
+```
+
+The Rust reqwest/rustls client with browser headers and HTTP/2 passed live
+without a 403. `client-token` was fetched and sent. Headers and persisted-query
+request shape are covered by the local-server tests.
+
+### Live-verified vs untested
+
+Live-verified with anonymous token (Rust probe plus captured fixtures):
+anonymous token mint, `browseAll`, `queryArtistRelated`,
+`queryTrackCreditsGroupedModal`, `searchUsers`, `user-profile-view`,
+`inspiredby-mix/seed_to_playlist`, `playlistextender/extendp`.
+`browsePage`, `browseSection`, `searchDesktop`, `queryNpvArtist`,
+`npvV2TrackSupplementalSections`, `queryArtistAboutModal`, `trackPreview`,
+and `canvas` map captured responses and their request shapes match the research
+spec; the Rust probe did not call each one live (the captured probes are Node
+calls).
+
+Untested live because no `sp_dc` cookie or Premium account was available:
+
+- user token mint from `sp_dc`, user token refresh, `/get_access_token`
+  fallback on production, and rejected-cookie behavior;
+- `followUsers`, `unfollowUsers`, `followed_users`;
+- `friend_activity` feed with real friends, `hidden/state`, `/hide`;
+- `accountAttributes` shape and plan card on production;
+- Blend generate/join/leave on production (request bodies and response shapes
+  are inferred from SpotAPI/spotifusion and documented in the research file);
+- `context-resolve/v1/autoplay` protobuf response parsing. The URI extractor
+  walks length-delimited protobuf fields generically and has unit tests, but a
+  real user-token response is not captured. The radio fallback is live-verified.
+- `search_users` paging beyond 20 (method uses limit 20 at offset 0).
+- The account overview web page plan card (SpotAPI path) is not implemented.
+
+### Engine and UI work still needed
+
+- Strand s18 engine work closes the queue, prefetch, autoplay hook, and
+  fade-through-silence crossfade gaps (see "Strand s18 additions" below).
+- `set_private_session` remains unsupported. It needs either a patched librespot
+  `DeviceInfo.is_private_session` or a clearly labelled local-only setting.
+- The UI strand must add screens/actions for browse, radio/recommendations,
+  related artists, credits, profiles/user search/follow, Now Playing panel,
+  friend activity, account card, Blend, cache/offline, crossfade/autoplay
+  controls, and web cookie settings. `spline-app` was not edited by this
+  strand.
+
+### Privacy and security
+
+- `sp_dc` is a long-lived web login secret. Store it only in `SecretStore`,
+  never log it, never display it, and send it only to `open.spotify.com`.
+- Bundle and token requests go only to Spotify hosts from `InternalEndpoints`
+  (overridable only by tests). No proxy service is used.
+- Friend activity is other users' data. Do not persist it; the cache is 30 s
+  memory only.
+- Canvas URLs are public Spotify CDN URLs; do not cache or re-host them.
+- Mutations (follow, hide, Blend, future queue clear) require an explicit user
+  click and must show failures, not optimistic success.
+
+### Automated tests
+
+- `cargo test -p spline-core --no-default-features --features mock`: all pass.
+  New file `tests/internal_api_tests.rs` has 23 tests:
+  - fixture mapping for browseAll, browsePage, browseSection, related artists,
+    credits, searchUsers, public profile, Now Playing artist/about/supplemental/
+    preview/canvas, merch and related-video documented shapes, searchDesktop
+    tracks, radio seed, extendp recommendations, friend feed, buddy list,
+    hidden states, Blend create/join/view, account attributes, operation table,
+    TOTP vector, and Debug redaction;
+  - local HTTP server tests for token mint, TOTP query, headers, client token,
+    persisted-query body, disk bundle cache, cookie storage and secret-store
+    isolation, user token fallback, refresh before expiry, 403 no-loop, 429
+    retry once, `PersistedQueryNotFound`, RealBackend caching and routing,
+    `search_page("users")`, autoplay fallback, and logout cookie clearing;
+  - mock backend feature coverage and signed-out auth-required behavior.
+- New unit tests in `internal_pq.rs`, `internal.rs`, and `internal_api.rs`.
+- `tests/support/mod.rs` now injects a local-server `InternalClient` into
+  `RealBackend` test helpers, so existing tests never call production internal
+  endpoints.
+
+
+## Strand s18 additions: engine queue, autoplay, cache/prefetch, crossfade
+
+Scope: `spline-core` only (`spotify/streaming.rs`, `dsp.rs`, `queue.rs`,
+`prefetch.rs`, `backend/real.rs`, `models.rs`). `spline-app` and `site/` were
+not edited. Version stays 0.1.2. Feature flags stay backward compatible;
+`streaming` now also enables `librespot-audio`, `librespot-metadata`, and
+`http` (already transitive dependencies).
+
+### Queue (D8/D9)
+
+- New `src/queue.rs` `QueueOverlay` is the local source of truth for Spline's
+  own playback queue. It stores `QueueEntry { queue_id, track, provider, uid }`
+  and keeps provider names (`context`, `queue`, `autoplay`) from the Connect
+  `SetQueue` player event (enabled through `ConnectConfig.emit_set_queue_events`).
+- Seeding: `RealBackend::refresh_queue` still reads `GET /me/player/queue` for
+  full track metadata. While the integrated engine runs it seeds the overlay
+  instead of the old read-only `QueueState`, and maps server providers from the
+  engine queue snapshot by URI. Local edits mark the overlay dirty and periodic
+  polls do not overwrite them until a track/context synchronization.
+- `queue_state` returns the overlay with `can_reorder = true` and
+  `can_undo_remove = true` while the integrated engine is running. Remote-only
+  real mode keeps both false.
+- `queue_remove(queue_id)` removes from the upcoming queue and stores
+  `(index, entry)` for undo. `queue_reorder(from, to)` mutates the overlay.
+  `queue_undo_remove(item)` restores the last removed item when the queue id
+  matches. `queue_clear()` follows the Spotify desktop/SpotAPI clear semantics:
+  it drops manually queued entries (`provider == "queue"`) and keeps context
+  and autoplay entries. `queue_add("next" | "end")` updates the overlay as well
+  as calling the Web API append endpoint.
+- Every local mutation pushes the full next/previous list with a best-effort
+  Connect `set_queue` command (`POST
+  /connect-state/v1/player/command/from/{id}/to/{id}`) from the engine session
+  to our own device id, using the last queue revision hash computed with the
+  same algorithm as librespot Spirc. The request uses the engine's own
+  librespot session token, not the OAuth Web API token. A failed push is stored
+  in `EngineStatus.last_queue_push_error` and does not fail the local edit.
+- `next()` and `back()` (when position < 3 s) drive the librespot `Spirc` thread
+  from the overlay through new `EngineCommand::PlayQueue`:
+  `Spirc::load(LoadRequest::from_tracks(remaining_overlay_uris, ...))`, which
+  makes the pending overlay queue the actual playback context. Automatic Spirc
+  track advances are synchronized back into the overlay; if a local queue edit
+  is dirty and Spirc auto-advances to a different track than the overlay's
+  first pending item, the engine is redirected to the overlay next item.
+- Without the integrated engine (remote Web API mode, or builds without the
+  `streaming` feature), queue mutations still return `spotify unsupported`.
+- `QueueOverlay` unit tests in `queue.rs` cover remove/reorder/undo/clear,
+  capabilities, track-change sync, autoplay append, provider sync, and a fake
+  engine that records `PlayQueueRequest` and push effects.
+- Limits / LIVE-UNTESTED: `set_queue` from our device to our device with a
+  computed revision is not verified against a real Spotify account. If Spotify
+  rejects it, local overlay still drives Spline next/back and redirects wrong
+  auto advances, but other Spotify clients may not see queue edits. Queue state
+  is not persisted across engine restarts, and after engine restart the overlay
+  is reseeded from the Web API queue.
+
+### Autoplay (B5)
+
+- `AudioSettings.autoplay` (serde default true) is persisted with the other
+  audio settings. `StreamingEngine::start` passes
+  `SessionConfig { autoplay: Some(settings.autoplay), .. }`. Changing the
+  autoplay toggle stops the running engine through `shutdown_engine` so the
+  next play starts it with the new session config (changing it while playing
+  interrupts playback).
+- On a queue end (`EngineStatus.last_event == "stopped"` with the overlay
+  seeded and its upcoming queue empty), `RealBackend::tick` calls the existing
+  `autoplay_context(last_track_uri)` (user token -> `context-resolve/v1/autoplay`,
+  else radio via `seed_to_playlist`) once per stopped event sequence, appends
+  the returned tracks to the overlay with provider `autoplay`, and plays the
+  first through the engine overlay play path. `track_radio` fallback already
+  works anonymously; native `context-resolve` needs a user web cookie and is
+  LIVE-UNTESTED.
+- Tests: `engine_tests.rs` checks anonymous radio fallback vs signed-in
+  context-resolve on the mock backend; `internal_api_tests.rs` covers real
+  radio fallback. Engine stop-to-autoplay playback on a live device is
+  LIVE-UNTESTED.
+
+### Cache / offline / prefetch (N1)
+
+- `cache_info` reports the configured folder path, existence, total bytes,
+  file count, 5 GiB limit, and the caveat note. `clear_cache` now removes only
+  the directory contents (files, symlinks, subdirectories inside the cache
+  folder) and keeps the cache folder itself; it refuses empty/root/shallow
+  system paths, the home directory, and a symlinked cache path. It stops the
+  engine first.
+- `prefetch(tracks)` filters/deduplicates/caps to 20 Spotify track/episode URIs
+  (`src/prefetch.rs`), requires the integrated engine running with an audio
+  cache folder, cancels an older prefetch job, and warms the encrypted cache in
+  the background with concurrency 2. It fetches metadata with
+  `AudioItem::get_file`, picks a format using the same bitrate preference as
+  librespot's player, then calls `AudioFile::open(session, file_id,
+  bytes_per_second)` and drains the stream loader with
+  `fetch_next_and_wait` so librespot saves the encrypted file to its cache.
+  It does not request audio keys, does not decrypt, and does not save keys.
+  With no engine, no cache folder, streaming off, or an empty/non-Spotify list
+  it returns an honest error. `PrefetchReport.accepted` is the number of URIs
+  queued for background warming, not a completion count.
+- `offline_state` reports engine connection/error state when the engine runs;
+  without an engine it reports `engine_connected: None` and auth-gated
+  streaming availability. Local files stay playable. There is NO offline
+  streaming claim, no decrypted audio saved, and no key storage. Encrypted cache
+  speeds up replay only; playback still fetches audio keys online.
+- Tests: `engine_tests.rs` covers cache stats/clear in a temp dir (directory
+  kept, files/subdir removed, unsafe paths refused), honest prefetch errors
+  without engine/session, offline state auth/no-engine. `prefetch.rs` unit
+  tests cover URI planning and format preference. Live cache warming with a
+  real Spotify session is LIVE-UNTESTED.
+
+### Crossfade (M2)
+
+- Shipped option 1 only: `AudioSettings.crossfade_ms` (serde default 0,
+  clamped 0..=12000) drives a real fade envelope in `DspChain`
+  (`FadeEnvelope`). Fade-in starts at a new track's `Playing` event; fade-out
+  uses the track duration from `TrackChanged` and the playback position events
+  (interval reduced to 500 ms for finer sync). The envelope uses a smoothstep
+  curve, advances per processed source frame (speed resampler aware), and runs
+  after the normalizer so the limiter does not undo fades. A gapless track
+  transition resets the envelope on the next `TrackChanged`/`Playing` pair.
+  `set_audio_settings` updates the running DSP chain live.
+- Option 2 (dual librespot `Player` shared mixer overlap) was not shipped: it
+  needs a shared mixer sink and coordinated pause/seek/volume/skip/Spirc state
+  and could not be verified without a real audio device. No half-wired code
+  remains. This is fade-through-silence, not overlapping crossfade.
+- Tests: `dsp.rs` unit tests cover smoothstep timing, fade-in/out gain values,
+  synthetic PCM scaling, position advancement, zero-crossfade unity, and
+  DspChain integration from settings/track events. Audible output on real
+  hardware and gapless boundary behavior are LIVE-UNTESTED.
+
+### Strand s18 verification and live-untested list
+
+Commands checked from `app/`:
+
+```
+cargo fmt -p spline-core -- --check
+cargo clippy -p spline-core --all-targets -- -D warnings
+cargo clippy -p spline-core --no-default-features --features mock --all-targets -- -D warnings
+cargo test -p spline-core
+cargo test -p spline-core --no-default-features --features mock
+cargo build --release -p spline-core
+cargo check -p spline-app
+```
+
+LIVE-UNTESTED (engine s18):
+
+1. Connect `set_queue` from/to our own device id with computed `queue_revision`
+   on a real account, and whether Spotify pushes the edit to the local Spirc
+   queue and other Spotify clients. Local overlay fallback is unit tested.
+2. Actual next/back/auto-advance playback from overlay through librespot
+   `Spirc::load` and the wrong-auto-advance redirect on a real audio device.
+3. `SessionConfig.autoplay = Some(bool)` behaviour plus our queue-end autoplay
+   hook on a real account (including user-token `context-resolve` autoplay).
+4. Encrypted cache prefetch through `AudioFile::open`/`fetch_next_and_wait`
+   with a live session, cache save timing, and format/rate selection on real
+   tracks. No offline playback is claimed.
+5. Audible crossfade quality, fade timing against real track durations,
+   gapless transition envelope resets, and pause/seek interactions on real
+   output hardware.
+6. `clear_cache` while a real engine was writing cache files (engine is
+   stopped first, but live filesystem timing is untested).

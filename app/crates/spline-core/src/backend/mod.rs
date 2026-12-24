@@ -277,6 +277,173 @@ pub trait Backend: Send {
         Ok(())
     }
 
+    // internal web-player API (unofficial, strand s16)
+    /// Store or clear the optional `sp_dc` web cookie (stored only in `SecretStore`).
+    fn set_web_cookie(&mut self, cookie: Option<&str>) -> BackendResult<()> {
+        let _ = cookie;
+        Err("web session cookie is not supported by this backend".into())
+    }
+    /// Remove the stored `sp_dc` web cookie.
+    fn clear_web_cookie(&mut self) -> BackendResult<()> {
+        self.set_web_cookie(None)
+    }
+    /// Report whether an anonymous or user web token is available.
+    fn web_token_status(&self) -> WebTokenStatus {
+        WebTokenStatus::Missing
+    }
+
+    // browse (internal browseAll / browsePage / browseSection)
+    fn browse_all(&self) -> BackendResult<BrowseAll> {
+        Err("browse categories are not supported by this backend".into())
+    }
+    fn browse_page(
+        &self,
+        uri: &str,
+        page_offset: u32,
+        section_offset: u32,
+    ) -> BackendResult<BrowsePage> {
+        let _ = (uri, page_offset, section_offset);
+        Err("browse pages are not supported by this backend".into())
+    }
+    fn browse_section(&self, uri: &str, offset: u32, limit: u32) -> BackendResult<BrowseSection> {
+        let _ = (uri, offset, limit);
+        Err("browse sections are not supported by this backend".into())
+    }
+
+    // radio and recommendations
+    fn radio_for_seed(&self, seed_uri: &str) -> BackendResult<PlaylistDetails> {
+        let _ = seed_uri;
+        Err("radio is not supported by this backend".into())
+    }
+    fn playlist_recommendations(
+        &self,
+        playlist_uri: &str,
+        limit: u32,
+    ) -> BackendResult<Vec<Track>> {
+        let _ = (playlist_uri, limit);
+        Err("playlist recommendations are not supported by this backend".into())
+    }
+
+    // related artists and credits
+    fn related_artists(&self, artist_id: &str) -> BackendResult<Vec<Artist>> {
+        let _ = artist_id;
+        Err("related artists are not supported by this backend".into())
+    }
+    fn track_credits(&self, track_uri: &str) -> BackendResult<TrackCredits> {
+        let _ = track_uri;
+        Err("track credits are not supported by this backend".into())
+    }
+
+    // users
+    fn user_profile(&self, user_id_or_uri: &str) -> BackendResult<UserProfile> {
+        let _ = user_id_or_uri;
+        Err("user profiles are not supported by this backend".into())
+    }
+    fn search_users(&self, query: &str) -> BackendResult<Vec<UserRef>> {
+        let _ = query;
+        Err("user search is not supported by this backend".into())
+    }
+    fn follow_user(&mut self, user_id_or_uri: &str) -> BackendResult<()> {
+        let _ = user_id_or_uri;
+        Err("following users is not supported by this backend".into())
+    }
+    fn unfollow_user(&mut self, user_id_or_uri: &str) -> BackendResult<()> {
+        let _ = user_id_or_uri;
+        Err("following users is not supported by this backend".into())
+    }
+    fn followed_users(&self) -> BackendResult<Vec<UserRef>> {
+        Err("followed users are not supported by this backend".into())
+    }
+
+    // now playing panel
+    fn now_playing_panel(
+        &self,
+        track_uri: &str,
+        artist_uri: Option<&str>,
+    ) -> BackendResult<NpvPanel> {
+        let _ = (track_uri, artist_uri);
+        Err("the Now Playing panel is not supported by this backend".into())
+    }
+
+    // friend / listening activity
+    fn friend_activity(&self) -> BackendResult<Vec<FriendActivity>> {
+        Err("friend activity is not supported by this backend".into())
+    }
+    fn friend_hidden_state(&self, username: &str) -> BackendResult<FriendHiddenState> {
+        let _ = username;
+        Err("friend activity privacy is not supported by this backend".into())
+    }
+    fn friend_hide(&mut self, username: &str, hide: bool) -> BackendResult<()> {
+        let _ = (username, hide);
+        Err("friend activity privacy is not supported by this backend".into())
+    }
+
+    // account
+    fn account_info(&self) -> BackendResult<AccountInfo> {
+        Err("account info is not supported by this backend".into())
+    }
+    /// Private session. Spotify's web player has no supported API for it; the
+    /// default is an honest unsupported error (no fake toggle).
+    fn set_private_session(&mut self, on: bool) -> BackendResult<()> {
+        let _ = on;
+        Err("Private session is not available: Spotify's web player exposes no supported API for it, and the Connect device flag needs a patched librespot. A local history toggle is a separate setting.".into())
+    }
+
+    // Blend
+    fn blend_create(&mut self) -> BackendResult<BlendInfo> {
+        Err("Blend creation is not supported by this backend".into())
+    }
+    fn blend_join(&mut self, invite: &str) -> BackendResult<BlendInfo> {
+        let _ = invite;
+        Err("Blend joining is not supported by this backend".into())
+    }
+    fn blend_leave(&mut self, playlist_uri: &str) -> BackendResult<()> {
+        let _ = playlist_uri;
+        Err("Blend leaving is not supported by this backend".into())
+    }
+
+    // autoplay
+    fn autoplay_context(&self, last_track_uri: &str) -> BackendResult<AutoplayPlan> {
+        let _ = last_track_uri;
+        Err("autoplay is not supported by this backend".into())
+    }
+
+    // queue clear
+    fn queue_clear(&mut self) -> BackendResult<()> {
+        Err("queue clear is not supported by this backend".into())
+    }
+
+    // cache / offline
+    fn cache_info(&self) -> BackendResult<CacheInfo> {
+        Err("cache info is not supported by this backend".into())
+    }
+    fn clear_cache(&mut self) -> BackendResult<()> {
+        Err("cache clear is not supported by this backend".into())
+    }
+    fn prefetch(&mut self, tracks: &[Track]) -> BackendResult<PrefetchReport> {
+        let _ = tracks;
+        Err("prefetch is not supported by this backend".into())
+    }
+    fn offline_state(&self) -> OfflineState {
+        OfflineState {
+            offline: false,
+            reason: None,
+            engine_connected: None,
+            can_play_streaming: true,
+            can_play_local: true,
+        }
+    }
+
+    // search: internal 50-limit track search
+    fn search_web_tracks(
+        &self,
+        query: &str,
+        offset: u32,
+        limit: u32,
+    ) -> BackendResult<SearchResultSet> {
+        self.search_page(query, "tracks", offset, limit.min(50))
+    }
+
     // platform
     fn platform_info(&self) -> PlatformInfo;
 

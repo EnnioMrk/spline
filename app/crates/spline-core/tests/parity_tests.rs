@@ -588,6 +588,8 @@ fn audio_settings_and_cache_path_persist_in_storage() {
         normalize_volume: true,
         gapless: false,
         playback_speed: 1.25,
+        crossfade_ms: 0,
+        autoplay: true,
     };
     backend.set_audio_settings(settings.clone()).unwrap();
     assert_eq!(backend.get_audio_settings(), settings);
@@ -602,6 +604,8 @@ fn audio_settings_and_cache_path_persist_in_storage() {
             normalize_volume: false,
             gapless: true,
             playback_speed: 9.0,
+            crossfade_ms: 0,
+            autoplay: true,
         })
         .unwrap();
     let clamped = backend.get_audio_settings();
@@ -651,6 +655,8 @@ fn settings_persist_in_file_secret_store() {
             normalize_volume: true,
             gapless: true,
             playback_speed: 0.75,
+            crossfade_ms: 0,
+            autoplay: true,
         })
         .unwrap();
     backend.set_cache_path(Some("/tmp/spline-cache-2")).unwrap();
@@ -898,6 +904,8 @@ fn mock_audio_settings_cache_and_local_scan() {
             normalize_volume: true,
             gapless: false,
             playback_speed: 5.0,
+            crossfade_ms: 0,
+            autoplay: true,
         })
         .unwrap();
     let saved = backend.get_audio_settings();
@@ -945,6 +953,8 @@ fn dsp_math_works_on_public_api_with_synthetic_pcm() {
             normalize_volume: true,
             gapless: true,
             playback_speed: 1.5,
+            crossfade_ms: 0,
+            autoplay: true,
         },
         DSP_SAMPLE_RATE,
     );
@@ -1087,6 +1097,8 @@ fn new_models_serde_roundtrip_camel_case() {
         normalize_volume: true,
         gapless: false,
         playback_speed: 1.25,
+        crossfade_ms: 0,
+        autoplay: true,
     };
     let value = serde_json::to_value(&settings).unwrap();
     assert_eq!(value["eqEnabled"], true);
@@ -1239,6 +1251,8 @@ fn audio_settings_json_round_trip_and_clamp() {
         normalize_volume: true,
         gapless: false,
         playback_speed: 9.0,
+        crossfade_ms: 0,
+        autoplay: true,
     }
     .validated();
     assert_eq!(

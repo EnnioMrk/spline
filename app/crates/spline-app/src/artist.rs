@@ -274,6 +274,50 @@ impl SplineApp {
             self.apply_action(Action::FollowArtist(artist.clone(), !following));
         }
         ax += fw + 8.0;
+        // Start radio glass button.
+        let radio_label = "Start radio";
+        let radio_tw = ui::text_width(ui, radio_label, fonts::body(13.0));
+        let radio_w = 32.0 + 14.0 + 7.0 + radio_tw;
+        let radio_btn = Rect::from_min_size(pos2(ax, actions_top), vec2(radio_w, 32.0));
+        let ra_resp = ui
+            .interact(radio_btn, egui::Id::new("artist-radio"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        p.rect_filled(
+            radio_btn,
+            ui::corner(9.0),
+            if ra_resp.hovered() {
+                glass_hover
+            } else {
+                glass_bg
+            },
+        );
+        ui::icon_center(
+            p,
+            Rect::from_min_size(
+                pos2(radio_btn.left() + 12.0, radio_btn.top()),
+                vec2(14.0, 32.0),
+            ),
+            egui_phosphor::regular::RADIO,
+            14.0,
+            ui::c(self.theme.text),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(radio_btn.left() + 32.0, radio_btn.top()),
+                vec2(radio_tw + 4.0, 32.0),
+            ),
+            radio_label,
+            fonts::body(13.0),
+            ui::c(self.theme.text),
+        );
+        if ra_resp.clicked() {
+            self.apply_action(Action::GoToRadio {
+                seed_uri: artist.uri.clone(),
+                name: artist.name.clone(),
+            });
+        }
+        ax += radio_w + 8.0;
         let share = Rect::from_min_size(pos2(ax, actions_top), vec2(52.0, 32.0));
         let s_resp = ui
             .interact(share, egui::Id::new("artist-share"), Sense::click())
@@ -566,6 +610,106 @@ impl SplineApp {
             y = row_y + 40.0;
         }
 
+        // Fans also like (related artists).
+        {
+            let related = self.related_cache.clone();
+            let was_loading = related.is_none();
+            let items: Vec<spline_core::models::Artist> = match related {
+                Some(Ok(list)) => list,
+                Some(Err(_)) | None => Vec::new(),
+            };
+            if items.is_empty() {
+                if was_loading {
+                    ui::text_left(
+                        p,
+                        Rect::from_min_size(pos2(left, y), vec2(260.0, 20.0)),
+                        "Loading related artists…",
+                        fonts::body(12.0),
+                        ui::c(self.theme.text_3),
+                    );
+                    y += 30.0;
+                }
+            } else {
+                ui::text_left(
+                    p,
+                    Rect::from_min_size(pos2(left, y), vec2(320.0, 30.8)),
+                    "Fans also like",
+                    fonts::medium(22.0),
+                    ui::c(self.theme.text),
+                );
+                y += 30.8 + 16.0;
+                let card_w = 160.0;
+                let gap = 20.0;
+                let max_cards = (((page.width() - 48.0) / (card_w + gap)).floor() as usize).max(1);
+                let mut chosen: Option<Route> = None;
+                let mut menu_pending: Option<(egui::Pos2, Vec<MenuItem>)> = None;
+                for (i, rel) in items.iter().take(max_cards).enumerate() {
+                    let card_x = left + i as f32 * (card_w + gap);
+                    let art = Rect::from_min_size(pos2(card_x, y), vec2(card_w, card_w));
+                    let resp = ui
+                        .interact(
+                            art,
+                            egui::Id::new(("related-artist", &rel.id)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    let avatar_url = if rel.avatar.is_empty() {
+                        rel.cover.as_str()
+                    } else {
+                        rel.avatar.as_str()
+                    };
+                    if let Some(tex) = self.covers.get(&ctx, avatar_url) {
+                        ui::paint_cover_tex(p, art, card_w / 2.0, &tex);
+                    } else {
+                        p.circle_filled(art.center(), card_w / 2.0, ui::c(self.theme.elevated));
+                        ui::icon_center(
+                            p,
+                            art,
+                            egui_phosphor::regular::USER,
+                            40.0,
+                            ui::c(self.theme.text_3),
+                        );
+                    }
+                    if resp.hovered() {
+                        p.circle_stroke(
+                            art.center(),
+                            card_w / 2.0 - 1.0,
+                            egui::Stroke::new(2.0, ui::c(self.theme.border_strong)),
+                        );
+                    }
+                    if resp.clicked() {
+                        chosen = Some(Route::Artist(rel.id.clone()));
+                    }
+                    if resp.secondary_clicked() {
+                        let pos = resp.interact_pointer_pos().unwrap_or(art.center());
+                        menu_pending = Some((pos, self.artist_menu(rel)));
+                    }
+                    ui::text_left(
+                        p,
+                        Rect::from_min_size(pos2(card_x, art.bottom() + 8.0), vec2(card_w, 18.0)),
+                        &rel.name,
+                        fonts::medium(14.0),
+                        ui::c(self.theme.text),
+                    );
+                    ui::text_left(
+                        p,
+                        Rect::from_min_size(pos2(card_x, art.bottom() + 26.0), vec2(card_w, 16.0)),
+                        "Artist",
+                        fonts::body(13.0),
+                        ui::c(self.theme.text_3),
+                    );
+                }
+                y += card_w + 46.0 + 40.0;
+                if let Some(route) = chosen {
+                    self.navigate(route);
+                    return;
+                }
+                if let Some((pos, menu)) = menu_pending {
+                    self.open_context_menu(pos, menu, now);
+                }
+            }
+        }
+
         // Albums and singles shelves.
         for (section_title, albums) in [
             ("Albums", &details.albums),
@@ -750,7 +894,7 @@ impl SplineApp {
         let _ = theme_support(self.theme_mode);
 
         // Content height.
-        let total = y + 20.0 - page.top();
+        let total = y + 20.0 - page.top() + off;
         self.artist_scroll.max = (total - page.height()).max(0.0);
         self.artist_scroll.offset = self.artist_scroll.offset.clamp(0.0, self.artist_scroll.max);
 
