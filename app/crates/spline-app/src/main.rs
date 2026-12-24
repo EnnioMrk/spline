@@ -1,4 +1,5 @@
 //! Spline desktop app entry point (native Rust, eframe/egui + wgpu).
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #![allow(deprecated)]
 #![allow(dead_code)]
 #![allow(unused_assignments)]
@@ -67,6 +68,7 @@ mod app;
 mod artist;
 mod assets;
 mod auth;
+mod backend_worker;
 mod collection;
 mod covers;
 mod effects;
@@ -111,6 +113,11 @@ fn main() -> eframe::Result {
     let use_mock = backend::use_mock_from_env();
     let mock_signed_out = use_mock && backend::mock_signed_out_from_env();
     let backend = backend::create(use_mock);
+    let backend: Box<dyn backend::Backend> = if use_mock {
+        backend
+    } else {
+        Box::new(backend_worker::WorkerBackend::spawn(backend))
+    };
     let mode = std::env::var("SPLINE_THEME")
         .ok()
         .and_then(|v| ThemeMode::parse(&v))

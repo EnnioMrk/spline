@@ -23,6 +23,7 @@ pub struct AuthGate {
     pub help_open: bool,
     pub seen_events: usize,
     pub opened_at: f64,
+    pub signed_out_seen: bool,
 }
 
 impl Default for AuthGate {
@@ -33,6 +34,7 @@ impl Default for AuthGate {
             help_open: false,
             seen_events: 0,
             opened_at: 0.0,
+            signed_out_seen: false,
         }
     }
 }
@@ -104,8 +106,13 @@ impl SplineApp {
             if self.auth_gate.error.is_some() && !events.iter().any(|e| e.kind == "auth_error") {
                 self.auth_gate.error = None;
             }
+            if self.auth_gate.signed_out_seen {
+                self.auth_gate.signed_out_seen = false;
+                self.after_sign_in(now);
+            }
             return false;
         }
+        self.auth_gate.signed_out_seen = true;
         if self.auth_gate.opened_at == 0.0 {
             self.auth_gate.opened_at = now;
         }
@@ -149,6 +156,7 @@ impl SplineApp {
     }
 
     fn after_sign_in(&mut self, now: f64) {
+        self.auth_gate.signed_out_seen = false;
         self.route = Route::Home;
         self.history = vec![Route::Home];
         self.history_index = 0;

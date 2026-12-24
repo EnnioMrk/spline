@@ -1,0 +1,2332 @@
+//! Non-blocking backend proxy.
+//!
+//! The real Spotify backend does blocking HTTP. `WorkerBackend` owns that
+//! backend on a dedicated worker thread. UI reads are served from a local
+//! cache. Cache misses enqueue a prefetch job. Mutations enqueue a command.
+//! The UI thread never waits on a network call.
+
+use std::any::Any;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use spline_core::backend::{Backend, BackendResult, TickOutcome};
+use spline_core::models::*;
+
+/// Sentinel error returned while a background fetch is still running.
+pub const LOADING_ERROR: &str = "__spline_loading__";
+
+/// True when an error means "still loading", not a real failure.
+#[must_use]
+pub fn is_loading_error(err: &str) -> bool {
+    err == LOADING_ERROR
+}
+
+type Job = Box<dyn FnOnce(&mut Box<dyn Backend>, &Arc<Mutex<Shared>>) + Send>;
+
+enum Message {
+    Command(Job),
+    Tick(u64),
+    Prefetch(Job),
+}
+
+struct CacheEntry {
+    value: Option<Box<dyn Any + Send + Sync>>,
+    loading: bool,
+    loaded_at: Option<Instant>,
+    is_error: bool,
+}
+
+impl CacheEntry {
+    fn empty() -> Self {
+        Self {
+            value: None,
+            loading: false,
+            loaded_at: None,
+            is_error: false,
+        }
+    }
+}
+
+struct Shared {
+    entries: HashMap<String, CacheEntry>,
+    epoch: u64,
+    generation: u64,
+    player: PlaybackState,
+    player_at: Instant,
+    queue: QueueState,
+    auth_status: AuthStatus,
+    auth_events: Vec<AuthEvent>,
+    search_history: SearchHistory,
+    audio_settings: AudioSettings,
+    cache_path: Option<String>,
+    platform: PlatformInfo,
+    providers: Vec<LyricsProviderOption>,
+    queue_prepend_supported: bool,
+    liked_uris: HashSet<String>,
+    saved_uris: HashSet<String>,
+    episode_saved_uris: HashSet<String>,
+    liked_checked: HashSet<String>,
+    saved_checked: HashSet<String>,
+    episode_checked: HashSet<String>,
+    login_started: bool,
+    login_poll_result: Option<LoginPoll>,
+    login_poll_in_flight: bool,
+}
+
+impl Shared {
+    fn mark_stale(&mut self, key: &str) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.loaded_at = None;
+        }
+    }
+
+    fn mark_stale_prefix(&mut self, prefix: &str) {
+        for (key, entry) in &mut self.entries {
+            if key.starts_with(prefix) {
+                entry.loaded_at = None;
+            }
+        }
+    }
+
+    fn clear_data(&mut self) {
+        self.entries.clear();
+        self.liked_uris.clear();
+        self.saved_uris.clear();
+        self.episode_saved_uris.clear();
+        self.liked_checked.clear();
+        self.saved_checked.clear();
+        self.episode_checked.clear();
+        self.queue = empty_queue_state();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
+        self.login_poll_result = None;
+        self.login_poll_in_flight = false;
+    }
+}
+
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn empty_queue_state() -> QueueState {
+    QueueState {
+        current: None,
+        previous: vec![],
+        next: vec![],
+        context_name: String::new(),
+        context_uri: String::new(),
+        loading: false,
+        can_reorder: false,
+        can_undo_remove: false,
+    }
+}
+
+fn default_player() -> PlaybackState {
+    PlaybackState {
+        track: None,
+        paused: true,
+        loading: false,
+        buffering: false,
+        progress_ms: 0,
+        duration_ms: 0,
+        volume: 0.72,
+        muted: false,
+        shuffle: false,
+        repeat: "off".into(),
+        context: None,
+    }
+}
+
+fn store_result<T>(
+    shared: &Arc<Mutex<Shared>>,
+    key: &str,
+    epoch: u64,
+    res: BackendResult<T>,
+    after: impl FnOnce(&mut Shared, &BackendResult<T>),
+) where
+    T: Send + Sync + 'static,
+{
+    let is_error = res.is_err();
+    let mut state = lock(shared);
+    if state.epoch != epoch {
+        return;
+    }
+    after(&mut state, &res);
+    let entry = state
+        .entries
+        .entry(key.to_string())
+        .or_insert_with(CacheEntry::empty);
+    entry.value = Some(Box::new(res));
+    entry.loading = false;
+    entry.loaded_at = Some(Instant::now());
+    entry.is_error = is_error;
+    state.generation = state.generation.wrapping_add(1);
+}
+
+pub struct WorkerBackend {
+    shared: Arc<Mutex<Shared>>,
+    tx: Sender<Message>,
+    tick_accum_ms: u64,
+    tick_sent_at: Instant,
+}
+
+impl WorkerBackend {
+    /// Move `backend` to a worker thread and return a non-blocking proxy.
+    #[must_use]
+    pub fn spawn(backend: Box<dyn Backend>) -> Self {
+        // Only cheap, local state is read here. No network call runs on the
+        // UI thread.
+        let player = backend.player_state();
+        let audio_settings = backend.get_audio_settings();
+        let cache_path = backend.get_cache_path();
+        let platform = backend.platform_info();
+        let search_history = backend.search_history();
+        let auth_status = backend.auth_status();
+        let auth_events = backend.auth_events();
+        let providers = backend.lyrics_providers();
+        let queue_prepend_supported = backend.queue_prepend_supported();
+        let mut initial_queue = empty_queue_state();
+        initial_queue.loading = true;
+        let shared = Arc::new(Mutex::new(Shared {
+            entries: HashMap::new(),
+            epoch: 0,
+            generation: 0,
+            player,
+            player_at: Instant::now(),
+            queue: initial_queue,
+            auth_status,
+            auth_events,
+            search_history,
+            audio_settings,
+            cache_path,
+            platform,
+            providers,
+            queue_prepend_supported,
+            liked_uris: HashSet::new(),
+            saved_uris: HashSet::new(),
+            episode_saved_uris: HashSet::new(),
+            liked_checked: HashSet::new(),
+            saved_checked: HashSet::new(),
+            episode_checked: HashSet::new(),
+            login_started: false,
+            login_poll_result: None,
+            login_poll_in_flight: false,
+        }));
+        let (tx, rx) = mpsc::channel::<Message>();
+        let shared_worker = Arc::clone(&shared);
+        let _ = thread::Builder::new()
+            .name("spline-backend-worker".into())
+            .spawn(move || worker_loop(backend, shared_worker, rx));
+        Self {
+            shared,
+            tx,
+            tick_accum_ms: 0,
+            tick_sent_at: Instant::now(),
+        }
+    }
+
+    fn send_command<F>(&self, job: F)
+    where
+        F: FnOnce(&mut Box<dyn Backend>) + Send + 'static,
+    {
+        let _ = self
+            .tx
+            .send(Message::Command(Box::new(move |backend, _shared| {
+                job(backend);
+            })));
+    }
+
+    fn fetch_cached<T, F>(&self, key: String, ttl: Duration, fetch: F) -> BackendResult<T>
+    where
+        T: Clone + Send + Sync + 'static,
+        F: FnOnce(&dyn Backend) -> BackendResult<T> + Send + 'static,
+    {
+        self.fetch_cached_after(key, ttl, fetch, |_, _| {})
+    }
+
+    fn fetch_cached_after<T, F, A>(
+        &self,
+        key: String,
+        ttl: Duration,
+        fetch: F,
+        after: A,
+    ) -> BackendResult<T>
+    where
+        T: Clone + Send + Sync + 'static,
+        F: FnOnce(&dyn Backend) -> BackendResult<T> + Send + 'static,
+        A: FnOnce(&mut Shared, &BackendResult<T>) + Send + 'static,
+    {
+        let (cached, need_fetch, epoch) = {
+            let mut state = lock(&self.shared);
+            let state_epoch = state.epoch;
+            let entry = state
+                .entries
+                .entry(key.clone())
+                .or_insert_with(CacheEntry::empty);
+            let now = Instant::now();
+            let fresh = entry.loaded_at.is_some_and(|at| {
+                let effective = if entry.is_error {
+                    ttl.min(Duration::from_secs(2))
+                } else {
+                    ttl
+                };
+                now.duration_since(at) < effective
+            });
+            let need_fetch = !entry.loading && !fresh;
+            if need_fetch {
+                entry.loading = true;
+            }
+            let cached = entry
+                .value
+                .as_ref()
+                .and_then(|value| value.downcast_ref::<BackendResult<T>>().cloned());
+            (cached, need_fetch, state_epoch)
+        };
+        if need_fetch {
+            let shared = Arc::clone(&self.shared);
+            let key_worker = key.clone();
+            let job: Job = Box::new(move |backend, _| {
+                if lock(&shared).epoch != epoch {
+                    return;
+                }
+                let res = fetch(&**backend);
+                store_result(&shared, &key_worker, epoch, res, after);
+            });
+            let _ = self.tx.send(Message::Prefetch(job));
+        }
+        match cached {
+            Some(Ok(value)) => Ok(value),
+            Some(Err(err)) => Err(err),
+            None => Err(LOADING_ERROR.to_string()),
+        }
+    }
+
+    /// Submit a one-shot mutation and return its cached result on later polls.
+    fn submit_cached_result<T, F>(&self, key: String, job: F) -> BackendResult<T>
+    where
+        T: Send + Sync + 'static,
+        F: FnOnce(&mut Box<dyn Backend>) -> BackendResult<T> + Send + 'static,
+    {
+        let epoch = {
+            let mut state = lock(&self.shared);
+            if let Some(entry) = state.entries.remove(&key) {
+                if entry.loading {
+                    state.entries.insert(key.clone(), entry);
+                    return Err(LOADING_ERROR.to_string());
+                }
+                if let Some(value) = entry.value {
+                    if let Ok(boxed) = value.downcast::<BackendResult<T>>() {
+                        return *boxed;
+                    }
+                }
+            }
+            state.entries.insert(
+                key.clone(),
+                CacheEntry {
+                    value: None,
+                    loading: true,
+                    loaded_at: None,
+                    is_error: false,
+                },
+            );
+            state.epoch
+        };
+        let shared = Arc::clone(&self.shared);
+        let key_worker = key;
+        let _ = self.tx.send(Message::Command(Box::new(move |backend, _| {
+            let res = job(backend);
+            store_result(&shared, &key_worker, epoch, res, |_, _| {});
+        })));
+        Err(LOADING_ERROR.to_string())
+    }
+}
+
+fn run_tick(
+    backend: &mut Box<dyn Backend>,
+    shared: &Arc<Mutex<Shared>>,
+    elapsed_ms: u64,
+    last_queue_sync: &mut Instant,
+) {
+    let _ = backend.tick(elapsed_ms);
+    sync_player(backend, shared);
+    if last_queue_sync.elapsed() >= Duration::from_secs(5) {
+        sync_queue(backend, shared);
+        *last_queue_sync = Instant::now();
+    }
+    sync_meta(backend, shared);
+}
+
+fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiver<Message>) {
+    let mut backend = backend;
+    let mut pending_prefetch: VecDeque<Job> = VecDeque::new();
+    let mut pending_tick_ms = 0u64;
+    let mut last_queue_sync = Instant::now();
+    let mut last_tick_run = Instant::now()
+        .checked_sub(Duration::from_secs(10))
+        .unwrap_or_else(Instant::now);
+    loop {
+        // Drain pending messages. Commands run first. Ticks coalesce and
+        // prefetches wait in FIFO order.
+        loop {
+            match rx.try_recv() {
+                Ok(Message::Command(job)) => {
+                    job(&mut backend, &shared);
+                    sync_player(&backend, &shared);
+                    sync_queue(&backend, &shared);
+                    sync_meta(&backend, &shared);
+                    last_queue_sync = Instant::now();
+                }
+                Ok(Message::Tick(elapsed_ms)) => {
+                    pending_tick_ms = pending_tick_ms.saturating_add(elapsed_ms);
+                }
+                Ok(Message::Prefetch(job)) => pending_prefetch.push_back(job),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if pending_prefetch.is_empty() && pending_tick_ms == 0 {
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
+        let tick_due = pending_tick_ms >= 1000 && last_tick_run.elapsed() >= Duration::from_secs(1);
+        if tick_due {
+            let elapsed = std::mem::take(&mut pending_tick_ms);
+            last_tick_run = Instant::now();
+            run_tick(&mut backend, &shared, elapsed, &mut last_queue_sync);
+            continue;
+        }
+        if let Some(job) = pending_prefetch.pop_front() {
+            job(&mut backend, &shared);
+            sync_player(&backend, &shared);
+            continue;
+        }
+        if pending_tick_ms > 0 && last_tick_run.elapsed() >= Duration::from_millis(250) {
+            let elapsed = std::mem::take(&mut pending_tick_ms);
+            last_tick_run = Instant::now();
+            run_tick(&mut backend, &shared, elapsed, &mut last_queue_sync);
+            continue;
+        }
+        match rx.recv() {
+            Ok(Message::Command(job)) => {
+                job(&mut backend, &shared);
+                sync_player(&backend, &shared);
+                sync_queue(&backend, &shared);
+                sync_meta(&backend, &shared);
+                last_queue_sync = Instant::now();
+            }
+            Ok(Message::Tick(elapsed_ms)) => {
+                pending_tick_ms = pending_tick_ms.saturating_add(elapsed_ms);
+            }
+            Ok(Message::Prefetch(job)) => pending_prefetch.push_back(job),
+            Err(_) => return,
+        }
+    }
+}
+
+fn sync_player(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
+    let player = backend.player_state();
+    let mut state = lock(shared);
+    state.player = player;
+    state.player_at = Instant::now();
+}
+
+fn sync_queue(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
+    let queue = backend.queue_state();
+    let mut state = lock(shared);
+    state.queue = queue;
+}
+
+fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
+    let auth_status = backend.auth_status();
+    let auth_events = backend.auth_events();
+    let search_history = backend.search_history();
+    let platform = backend.platform_info();
+    let audio_settings = backend.get_audio_settings();
+    let cache_path = backend.get_cache_path();
+    let mut state = lock(shared);
+    state.auth_status = auth_status;
+    state.auth_events = auth_events;
+    state.search_history = search_history;
+    state.platform = platform;
+    state.audio_settings = audio_settings;
+    state.cache_path = cache_path;
+}
+
+fn invalidate_library_related(state: &mut Shared) {
+    state.mark_stale("library");
+    state.mark_stale("home");
+}
+
+fn invalidate_playlist(state: &mut Shared, id: &str) {
+    state.mark_stale(&format!("playlist:{id}"));
+    invalidate_library_related(state);
+}
+
+fn log_mutation_error(label: &str, err: String) {
+    eprintln!("spline: backend command failed ({label}): {err}");
+}
+
+impl WorkerBackend {
+    fn progress_extrapolated(&self) -> (u64, u64, bool) {
+        let state = lock(&self.shared);
+        let player = &state.player;
+        let mut progress = player.progress_ms;
+        if player.track.is_some() && !player.paused {
+            let elapsed = state.player_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let next = progress.saturating_add(elapsed);
+            progress = if player.duration_ms > 0 {
+                next.min(player.duration_ms)
+            } else {
+                next
+            };
+        }
+        (progress, player.duration_ms, player.paused)
+    }
+}
+
+impl Backend for WorkerBackend {
+    fn player_state(&self) -> PlaybackState {
+        let state = lock(&self.shared);
+        let mut player = state.player.clone();
+        if player.track.is_some() && !player.paused {
+            let elapsed = state.player_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let next = player.progress_ms.saturating_add(elapsed);
+            player.progress_ms = if player.duration_ms > 0 {
+                next.min(player.duration_ms)
+            } else {
+                next
+            };
+        }
+        player
+    }
+
+    fn play(&mut self) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.player.paused = false;
+            state.player_at = Instant::now();
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.play() {
+                log_mutation_error("play", err);
+            }
+            let mut state = lock(&shared);
+            state.player.paused = false;
+        });
+        Ok(())
+    }
+
+    fn pause(&mut self) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.player.paused = true;
+            state.player_at = Instant::now();
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.pause() {
+                log_mutation_error("pause", err);
+            }
+            let mut state = lock(&shared);
+            state.player.paused = true;
+        });
+        Ok(())
+    }
+
+    fn toggle_play(&mut self) -> BackendResult<()> {
+        let paused = {
+            let mut state = lock(&self.shared);
+            state.player.paused = !state.player.paused;
+            state.player_at = Instant::now();
+            state.player.paused
+        };
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.toggle_play() {
+                log_mutation_error("toggle_play", err);
+            }
+            let mut state = lock(&shared);
+            state.player.paused = paused;
+        });
+        Ok(())
+    }
+
+    fn next(&mut self) -> BackendResult<()> {
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.next() {
+                log_mutation_error("next", err);
+            }
+            let mut state = lock(&shared);
+            state.player.progress_ms = 0;
+            state.player_at = Instant::now();
+        });
+        Ok(())
+    }
+
+    fn back(&mut self) -> BackendResult<()> {
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.back() {
+                log_mutation_error("back", err);
+            }
+            let mut state = lock(&shared);
+            state.player.progress_ms = 0;
+            state.player_at = Instant::now();
+        });
+        Ok(())
+    }
+
+    fn seek(&mut self, ms: u64) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            let duration = state.player.duration_ms;
+            state.player.progress_ms = if duration > 0 { ms.min(duration) } else { ms };
+            state.player_at = Instant::now();
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.seek(ms) {
+                log_mutation_error("seek", err);
+            }
+            let mut state = lock(&shared);
+            let duration = state.player.duration_ms;
+            state.player.progress_ms = if duration > 0 { ms.min(duration) } else { ms };
+            state.player_at = Instant::now();
+        });
+        Ok(())
+    }
+
+    fn set_volume(&mut self, volume: f64) -> BackendResult<()> {
+        let clamped = volume.clamp(0.0, 1.0);
+        {
+            let mut state = lock(&self.shared);
+            state.player.volume = clamped;
+            state.player.muted = clamped == 0.0;
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.set_volume(clamped) {
+                log_mutation_error("set_volume", err);
+            }
+            let mut state = lock(&shared);
+            state.player.volume = clamped;
+            state.player.muted = clamped == 0.0;
+        });
+        Ok(())
+    }
+
+    fn toggle_mute(&mut self) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.player.muted = !state.player.muted;
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.toggle_mute() {
+                log_mutation_error("toggle_mute", err);
+            }
+            let mut state = lock(&shared);
+            state.player.muted = !state.player.muted;
+        });
+        Ok(())
+    }
+
+    fn set_shuffle(&mut self, on: bool) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.player.shuffle = on;
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.set_shuffle(on) {
+                log_mutation_error("set_shuffle", err);
+            }
+            let mut state = lock(&shared);
+            state.player.shuffle = on;
+        });
+        Ok(())
+    }
+
+    fn set_repeat(&mut self, mode: &str) -> BackendResult<()> {
+        if !matches!(mode, "off" | "context" | "track") {
+            return Err(format!("Invalid repeat mode: {mode}"));
+        }
+        let mode_owned = mode.to_string();
+        {
+            let mut state = lock(&self.shared);
+            state.player.repeat = mode_owned.clone();
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.set_repeat(&mode_owned) {
+                log_mutation_error("set_repeat", err);
+            }
+            let mut state = lock(&shared);
+            state.player.repeat = mode_owned;
+        });
+        Ok(())
+    }
+
+    fn set_liked(&mut self, uri: &str, liked: bool) -> BackendResult<()> {
+        let key = uri.to_string();
+        let liked_key = key.clone();
+        {
+            let mut state = lock(&self.shared);
+            if liked {
+                state.liked_uris.insert(liked_key.clone());
+            } else {
+                state.liked_uris.remove(&liked_key);
+            }
+            state.liked_checked.insert(liked_key);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.set_liked(&key, liked) {
+                log_mutation_error("set_liked", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale("liked_details");
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn play_uri(&mut self, uri: &str, context: Option<&str>) -> BackendResult<()> {
+        let uri = uri.to_string();
+        let context = context.map(str::to_string);
+        {
+            let mut state = lock(&self.shared);
+            state.player.paused = false;
+            state.player_at = Instant::now();
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.play_uri(&uri, context.as_deref()) {
+                log_mutation_error("play_uri", err);
+            }
+            let mut state = lock(&shared);
+            state.player.paused = false;
+        });
+        Ok(())
+    }
+
+    fn progress_ms(&mut self) -> u64 {
+        self.progress_extrapolated().0
+    }
+
+    fn duration_ms(&self) -> u64 {
+        lock(&self.shared).player.duration_ms
+    }
+
+    fn is_liked(&self, uri: &str) -> bool {
+        {
+            let state = lock(&self.shared);
+            if state.liked_uris.contains(uri) {
+                return true;
+            }
+            if state.liked_checked.contains(uri) {
+                return false;
+            }
+        }
+        {
+            let mut state = lock(&self.shared);
+            state.liked_checked.insert(uri.to_string());
+        }
+        let uri_owned = uri.to_string();
+        let shared = Arc::clone(&self.shared);
+        let job: Job = Box::new(move |backend, _| {
+            if backend.is_liked(&uri_owned) {
+                let mut state = lock(&shared);
+                state.liked_uris.insert(uri_owned);
+                state.generation = state.generation.wrapping_add(1);
+            }
+        });
+        let _ = self.tx.send(Message::Prefetch(job));
+        false
+    }
+
+    fn queue_state(&self) -> QueueState {
+        lock(&self.shared).queue.clone()
+    }
+
+    fn queue_add(&mut self, track: Track, position: &str) -> BackendResult<()> {
+        if !matches!(position, "next" | "end") {
+            return Err(format!("Invalid queue position: {position}"));
+        }
+        let position = position.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.queue_add(track, &position) {
+                log_mutation_error("queue_add", err);
+            }
+            let mut state = lock(&shared);
+            state.generation = state.generation.wrapping_add(1);
+        });
+        Ok(())
+    }
+
+    fn queue_prepend_supported(&self) -> bool {
+        lock(&self.shared).queue_prepend_supported
+    }
+
+    fn queue_remove(&mut self, _queue_id: &str) -> BackendResult<()> {
+        Err("Spotify Web API cannot remove items from the active device queue".into())
+    }
+
+    fn queue_reorder(&mut self, _from: usize, _to: usize) -> BackendResult<bool> {
+        Err("Spotify Web API cannot reorder items in the active device queue".into())
+    }
+
+    fn queue_undo_remove(&mut self, _item: UndoRemoveItem) -> BackendResult<bool> {
+        Err("Spotify Web API cannot restore removed queue items".into())
+    }
+
+    fn library_state(&self) -> LibraryData {
+        match self.library_result() {
+            Ok(data) => data,
+            Err(_) => crate::app::empty_library(),
+        }
+    }
+
+    fn library_result(&self) -> BackendResult<LibraryData> {
+        self.fetch_cached_after(
+            "library".into(),
+            Duration::from_secs(30),
+            |backend| backend.library_result(),
+            |state, res| {
+                if let Ok(data) = res {
+                    state.saved_uris.retain(|uri| {
+                        !uri.starts_with("spotify:playlist:")
+                            && !uri.starts_with("spotify:album:")
+                            && !uri.starts_with("spotify:artist:")
+                    });
+                    state
+                        .saved_uris
+                        .extend(data.playlists.iter().map(|p| p.uri.clone()));
+                    state
+                        .saved_uris
+                        .extend(data.albums.iter().map(|a| a.uri.clone()));
+                    state
+                        .saved_uris
+                        .extend(data.artists.iter().map(|a| a.uri.clone()));
+                }
+            },
+        )
+    }
+
+    fn save_track(&mut self, track: Track) -> BackendResult<()> {
+        let uri = track.uri.clone();
+        {
+            let mut state = lock(&self.shared);
+            state.liked_uris.insert(uri.clone());
+            state.liked_checked.insert(uri);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.save_track(track) {
+                log_mutation_error("save_track", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale("liked_details");
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn remove_track(&mut self, track: Track) -> BackendResult<()> {
+        let uri = track.uri.clone();
+        {
+            let mut state = lock(&self.shared);
+            state.liked_uris.remove(&uri);
+            state.liked_checked.insert(uri);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.remove_track(track) {
+                log_mutation_error("remove_track", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale("liked_details");
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn save_album(&mut self, album: Album) -> BackendResult<()> {
+        let uri = album.uri.clone();
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.insert(uri.clone());
+            state.saved_checked.insert(uri);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.save_album(album) {
+                log_mutation_error("save_album", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn remove_album(&mut self, album: Album) -> BackendResult<()> {
+        let uri = album.uri.clone();
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.remove(&uri);
+            state.saved_checked.insert(uri);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.remove_album(album) {
+                log_mutation_error("remove_album", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn follow_artist(&mut self, artist: Artist) -> BackendResult<()> {
+        let uri = artist.uri.clone();
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.insert(uri.clone());
+            state.saved_checked.insert(uri);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.follow_artist(artist) {
+                log_mutation_error("follow_artist", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn unfollow_artist(&mut self, artist: Artist) -> BackendResult<()> {
+        let uri = artist.uri.clone();
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.remove(&uri);
+            state.saved_checked.insert(uri);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.unfollow_artist(artist) {
+                log_mutation_error("unfollow_artist", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn is_saved(&self, uri: &str) -> bool {
+        {
+            let state = lock(&self.shared);
+            if state.liked_uris.contains(uri) || state.saved_uris.contains(uri) {
+                return true;
+            }
+            if state.saved_checked.contains(uri) {
+                return false;
+            }
+        }
+        {
+            let mut state = lock(&self.shared);
+            state.saved_checked.insert(uri.to_string());
+        }
+        let uri_owned = uri.to_string();
+        let shared = Arc::clone(&self.shared);
+        let job: Job = Box::new(move |backend, _| {
+            if backend.is_saved(&uri_owned) {
+                let mut state = lock(&shared);
+                if uri_owned.starts_with("spotify:track:") {
+                    state.liked_uris.insert(uri_owned);
+                } else {
+                    state.saved_uris.insert(uri_owned);
+                }
+                state.generation = state.generation.wrapping_add(1);
+            }
+        });
+        let _ = self.tx.send(Message::Prefetch(job));
+        false
+    }
+
+    fn playlist_get(&self, id: &str) -> BackendResult<PlaylistDetails> {
+        let key = format!("playlist:{id}");
+        let id_owned = id.to_string();
+        self.fetch_cached(key, Duration::from_secs(30), move |backend| {
+            backend.playlist_get(&id_owned)
+        })
+    }
+
+    fn playlist_create(
+        &mut self,
+        name: &str,
+        description: Option<&str>,
+    ) -> BackendResult<Playlist> {
+        let key = format!(
+            "create-playlist:{}|{}",
+            name,
+            description.unwrap_or_default()
+        );
+        let name = name.to_string();
+        let description = description.map(str::to_string);
+        self.submit_cached_result(key, move |backend| {
+            backend.playlist_create(&name, description.as_deref())
+        })
+    }
+
+    fn playlist_update_details(&mut self, id: &str, patch: PlaylistPatch) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_update_details(&id_owned, patch) {
+                log_mutation_error("playlist_update_details", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_playlist(&mut state, &id_owned);
+        });
+        Ok(())
+    }
+
+    fn playlist_add_tracks(&mut self, id: &str, tracks: Vec<Track>) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_add_tracks(&id_owned, tracks) {
+                log_mutation_error("playlist_add_tracks", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_playlist(&mut state, &id_owned);
+        });
+        Ok(())
+    }
+
+    fn playlist_remove_tracks(&mut self, id: &str, indices: Vec<usize>) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_remove_tracks(&id_owned, indices) {
+                log_mutation_error("playlist_remove_tracks", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_playlist(&mut state, &id_owned);
+        });
+        Ok(())
+    }
+
+    fn playlist_reorder(&mut self, id: &str, from: usize, to: usize) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_reorder(&id_owned, from, to) {
+                log_mutation_error("playlist_reorder", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_playlist(&mut state, &id_owned);
+        });
+        Ok(())
+    }
+
+    fn playlist_save(&mut self, id: &str) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let uri = format!(
+            "spotify:playlist:{}",
+            id.trim_start_matches("spotify:playlist:")
+        );
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.insert(uri);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_save(&id_owned) {
+                log_mutation_error("playlist_save", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_playlist(&mut state, &id_owned);
+        });
+        Ok(())
+    }
+
+    fn playlist_unsave(&mut self, id: &str) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let uri = format!(
+            "spotify:playlist:{}",
+            id.trim_start_matches("spotify:playlist:")
+        );
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.remove(&uri);
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_unsave(&id_owned) {
+                log_mutation_error("playlist_unsave", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_playlist(&mut state, &id_owned);
+        });
+        Ok(())
+    }
+
+    fn liked_details(&self) -> BackendResult<PlaylistDetails> {
+        self.fetch_cached_after(
+            "liked_details".into(),
+            Duration::from_secs(30),
+            |backend| backend.liked_details(),
+            |state, res| {
+                if let Ok(details) = res {
+                    state.liked_uris = details
+                        .track_list
+                        .iter()
+                        .filter(|t| !t.is_local)
+                        .map(|t| t.uri.clone())
+                        .collect();
+                    state.liked_checked.clear();
+                }
+            },
+        )
+    }
+
+    fn local_tracks(&self) -> BackendResult<Vec<Track>> {
+        self.fetch_cached("local_tracks".into(), Duration::from_secs(60), |backend| {
+            backend.local_tracks()
+        })
+    }
+
+    fn get_album(&self, id: &str) -> BackendResult<AlbumDetails> {
+        let key = format!("album:{id}");
+        let id_owned = id.to_string();
+        self.fetch_cached(key, Duration::from_secs(30), move |backend| {
+            backend.get_album(&id_owned)
+        })
+    }
+
+    fn get_artist(&self, id: &str) -> BackendResult<ArtistDetails> {
+        let key = format!("artist:{id}");
+        let id_owned = id.to_string();
+        self.fetch_cached(key, Duration::from_secs(30), move |backend| {
+            backend.get_artist(&id_owned)
+        })
+    }
+
+    fn get_track(&self, id: &str) -> BackendResult<Option<Track>> {
+        let key = format!("track:{id}");
+        let id_owned = id.to_string();
+        self.fetch_cached(key, Duration::from_secs(60), move |backend| {
+            backend.get_track(&id_owned)
+        })
+    }
+
+    fn show_details(&self, id: &str) -> BackendResult<ShowDetails> {
+        let key = format!("show_details:{id}");
+        let id_owned = id.to_string();
+        self.fetch_cached_after(
+            key,
+            Duration::from_secs(30),
+            move |backend| backend.show_details(&id_owned),
+            |state, res| {
+                if let Ok(details) = res {
+                    match details.saved.or(details.show.is_saved) {
+                        Some(true) => {
+                            state.saved_uris.insert(details.show.uri.clone());
+                        }
+                        Some(false) => {
+                            state.saved_uris.remove(&details.show.uri);
+                        }
+                        None => {}
+                    }
+                }
+            },
+        )
+    }
+
+    fn show_episodes(&self, id: &str, offset: u32, limit: u32) -> BackendResult<ShowEpisodes> {
+        let key = format!("show_episodes:{id}|{offset}|{limit}");
+        let id_owned = id.to_string();
+        let id_after = id.to_string();
+        self.fetch_cached_after(
+            key,
+            Duration::from_secs(60),
+            move |backend| backend.show_episodes(&id_owned, offset, limit),
+            move |state, res| {
+                if let Ok(page) = res {
+                    let details_key = format!("show_details:{id_after}");
+                    if let Some(entry) = state.entries.get_mut(&details_key) {
+                        if let Some(Ok(details)) = entry
+                            .value
+                            .as_mut()
+                            .and_then(|value| value.downcast_mut::<BackendResult<ShowDetails>>())
+                        {
+                            let known: HashSet<String> =
+                                details.episodes.iter().map(|e| e.id.clone()).collect();
+                            for episode in &page.items {
+                                if !known.contains(&episode.id) {
+                                    details.episodes.push(episode.clone());
+                                }
+                            }
+                            details.offset = page.offset;
+                            details.limit = page.limit;
+                            details.total_episodes = page.total;
+                            details.next_offset = page.next_offset;
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    fn episode(&self, id: &str) -> BackendResult<EpisodeDetails> {
+        let key = format!("episode:{id}");
+        let id_owned = id.to_string();
+        self.fetch_cached(key, Duration::from_secs(30), move |backend| {
+            backend.episode(&id_owned)
+        })
+    }
+
+    fn saved_shows(&self) -> BackendResult<Vec<Show>> {
+        self.fetch_cached_after(
+            "saved_shows".into(),
+            Duration::from_secs(30),
+            |backend| backend.saved_shows(),
+            |state, res| {
+                if let Ok(shows) = res {
+                    state
+                        .saved_uris
+                        .retain(|uri| !uri.starts_with("spotify:show:"));
+                    state
+                        .saved_uris
+                        .extend(shows.iter().map(|show| show.uri.clone()));
+                }
+            },
+        )
+    }
+
+    fn save_show(&mut self, show: Show) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.insert(show.uri.clone());
+            state.saved_checked.insert(show.uri.clone());
+        }
+        let key = format!("show_details:{}", show.id);
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.save_show(show) {
+                log_mutation_error("save_show", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale(&key);
+            state.mark_stale("saved_shows");
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn remove_show(&mut self, show: Show) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.remove(&show.uri);
+            state.saved_checked.insert(show.uri.clone());
+        }
+        let key = format!("show_details:{}", show.id);
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.remove_show(show) {
+                log_mutation_error("remove_show", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale(&key);
+            state.mark_stale("saved_shows");
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn save_episode(&mut self, episode: Episode) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.episode_saved_uris.insert(episode.uri.clone());
+            state.episode_checked.insert(episode.uri.clone());
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.save_episode(episode) {
+                log_mutation_error("save_episode", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn remove_episode(&mut self, episode: Episode) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.episode_saved_uris.remove(&episode.uri);
+            state.episode_checked.insert(episode.uri.clone());
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.remove_episode(episode) {
+                log_mutation_error("remove_episode", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn is_episode_saved(&self, uri: &str) -> bool {
+        {
+            let state = lock(&self.shared);
+            if state.episode_saved_uris.contains(uri) {
+                return true;
+            }
+            if state.episode_checked.contains(uri) {
+                return false;
+            }
+        }
+        {
+            let mut state = lock(&self.shared);
+            state.episode_checked.insert(uri.to_string());
+        }
+        let uri_owned = uri.to_string();
+        let shared = Arc::clone(&self.shared);
+        let job: Job = Box::new(move |backend, _| {
+            if backend.is_episode_saved(&uri_owned) {
+                let mut state = lock(&shared);
+                state.episode_saved_uris.insert(uri_owned);
+                state.generation = state.generation.wrapping_add(1);
+            }
+        });
+        let _ = self.tx.send(Message::Prefetch(job));
+        false
+    }
+
+    fn audiobook(&self, id: &str) -> BackendResult<Audiobook> {
+        let key = format!("audiobook:{id}");
+        let id_owned = id.to_string();
+        self.fetch_cached(key, Duration::from_secs(30), move |backend| {
+            backend.audiobook(&id_owned)
+        })
+    }
+
+    fn audiobook_details(&self, id: &str) -> BackendResult<AudiobookDetails> {
+        let key = format!("audiobook_details:{id}");
+        let id_owned = id.to_string();
+        self.fetch_cached_after(
+            key,
+            Duration::from_secs(30),
+            move |backend| backend.audiobook_details(&id_owned),
+            |state, res| {
+                if let Ok(details) = res {
+                    match details.saved.or(details.audiobook.is_saved) {
+                        Some(true) => {
+                            state.saved_uris.insert(details.audiobook.uri.clone());
+                        }
+                        Some(false) => {
+                            state.saved_uris.remove(&details.audiobook.uri);
+                        }
+                        None => {}
+                    }
+                }
+            },
+        )
+    }
+
+    fn audiobook_chapters(&self, id: &str, offset: u32, limit: u32) -> BackendResult<ChapterPage> {
+        let key = format!("audiobook_chapters:{id}|{offset}|{limit}");
+        let id_owned = id.to_string();
+        self.fetch_cached_after(
+            key,
+            Duration::from_secs(60),
+            move |backend| backend.audiobook_chapters(&id_owned, offset, limit),
+            |state, res| {
+                if let Ok(page) = res {
+                    let details_key = format!("audiobook_details:{}", page.audiobook_id);
+                    if let Some(entry) = state.entries.get_mut(&details_key) {
+                        if let Some(Ok(details)) = entry.value.as_mut().and_then(|value| {
+                            value.downcast_mut::<BackendResult<AudiobookDetails>>()
+                        }) {
+                            let known: HashSet<String> =
+                                details.chapters.iter().map(|c| c.id.clone()).collect();
+                            for chapter in &page.items {
+                                if !known.contains(&chapter.id) {
+                                    details.chapters.push(chapter.clone());
+                                }
+                            }
+                            details.offset = page.offset;
+                            details.limit = page.limit;
+                            details.total_chapters = page.total;
+                            details.next_offset = page.next_offset;
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    fn saved_audiobooks(&self) -> BackendResult<Vec<Audiobook>> {
+        self.fetch_cached_after(
+            "saved_audiobooks".into(),
+            Duration::from_secs(30),
+            |backend| backend.saved_audiobooks(),
+            |state, res| {
+                if let Ok(books) = res {
+                    state
+                        .saved_uris
+                        .retain(|uri| !uri.starts_with("spotify:audiobook:"));
+                    state
+                        .saved_uris
+                        .extend(books.iter().map(|book| book.uri.clone()));
+                }
+            },
+        )
+    }
+
+    fn save_audiobook(&mut self, audiobook: Audiobook) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.insert(audiobook.uri.clone());
+            state.saved_checked.insert(audiobook.uri.clone());
+        }
+        let key = format!("audiobook_details:{}", audiobook.id);
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.save_audiobook(audiobook) {
+                log_mutation_error("save_audiobook", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale(&key);
+            state.mark_stale("saved_audiobooks");
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn remove_audiobook(&mut self, audiobook: Audiobook) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.saved_uris.remove(&audiobook.uri);
+            state.saved_checked.insert(audiobook.uri.clone());
+        }
+        let key = format!("audiobook_details:{}", audiobook.id);
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.remove_audiobook(audiobook) {
+                log_mutation_error("remove_audiobook", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale(&key);
+            state.mark_stale("saved_audiobooks");
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn playlist_set_cover(&mut self, id: &str, image: &[u8]) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let image = image.to_vec();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_set_cover(&id_owned, &image) {
+                log_mutation_error("playlist_set_cover", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_playlist(&mut state, &id_owned);
+        });
+        Ok(())
+    }
+
+    fn playlist_set_visibility(&mut self, id: &str, public: bool) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_set_visibility(&id_owned, public) {
+                log_mutation_error("playlist_set_visibility", err);
+            }
+            let mut state = lock(&shared);
+            invalidate_playlist(&mut state, &id_owned);
+        });
+        Ok(())
+    }
+
+    fn playlist_delete(&mut self, id: &str) -> BackendResult<()> {
+        let id_owned = id.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.playlist_delete(&id_owned) {
+                log_mutation_error("playlist_delete", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale_prefix("playlist:");
+            invalidate_library_related(&mut state);
+        });
+        Ok(())
+    }
+
+    fn playlist_import(&mut self, id: &str, reference: &str) -> BackendResult<usize> {
+        let key = format!("import-playlist:{id}|{reference}");
+        let id_owned = id.to_string();
+        let reference_owned = reference.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.submit_cached_result(key, move |backend| {
+            let result = backend.playlist_import(&id_owned, &reference_owned);
+            if result.is_ok() {
+                let mut state = lock(&shared);
+                invalidate_playlist(&mut state, &id_owned);
+            }
+            result
+        })
+    }
+
+    fn local_scan(&self, folder: &str) -> BackendResult<Vec<Track>> {
+        let key = format!("local_scan:{folder}");
+        let folder_owned = folder.to_string();
+        self.fetch_cached(key, Duration::from_secs(30), move |backend| {
+            backend.local_scan(&folder_owned)
+        })
+    }
+
+    fn get_audio_settings(&self) -> AudioSettings {
+        lock(&self.shared).audio_settings.clone()
+    }
+
+    fn set_audio_settings(&mut self, settings: AudioSettings) -> BackendResult<()> {
+        let settings = settings.validated();
+        {
+            let mut state = lock(&self.shared);
+            state.audio_settings = settings.clone();
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.set_audio_settings(settings) {
+                log_mutation_error("set_audio_settings", err);
+            }
+            let audio = backend.get_audio_settings();
+            let mut state = lock(&shared);
+            state.audio_settings = audio;
+        });
+        Ok(())
+    }
+
+    fn get_cache_path(&self) -> Option<String> {
+        lock(&self.shared).cache_path.clone()
+    }
+
+    fn set_cache_path(&mut self, path: Option<&str>) -> BackendResult<()> {
+        let cleaned = match path {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err("Cache path cannot be empty".into());
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+        {
+            let mut state = lock(&self.shared);
+            state.cache_path = cleaned.clone();
+        }
+        let path_for_job = cleaned.clone();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.set_cache_path(path_for_job.as_deref()) {
+                log_mutation_error("set_cache_path", err);
+            }
+            let cache = backend.get_cache_path();
+            let mut state = lock(&shared);
+            state.cache_path = cache;
+        });
+        Ok(())
+    }
+
+    fn home(&self) -> BackendResult<HomeData> {
+        self.fetch_cached("home".into(), Duration::from_secs(30), |backend| {
+            backend.home()
+        })
+    }
+
+    fn start_blend(&mut self, _source_id: &str) -> BackendResult<BlendSourceResult> {
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.start_blend("") {
+                log_mutation_error("start_blend", err);
+            }
+            let mut state = lock(&shared);
+            state.generation = state.generation.wrapping_add(1);
+        });
+        Ok(BlendSourceResult {
+            started: false,
+            message: Some(
+                "Spotify has no public Blend API. Create a Blend in Spotify and open it here."
+                    .into(),
+            ),
+        })
+    }
+
+    fn search(&self, query: &str, filter: &str) -> BackendResult<SearchResultSet> {
+        self.search_page(query, filter, 0, 20)
+    }
+
+    fn search_page(
+        &self,
+        query: &str,
+        filter: &str,
+        offset: u32,
+        limit: u32,
+    ) -> BackendResult<SearchResultSet> {
+        let key = format!("search:{query}|{filter}|{offset}|{limit}");
+        let query_owned = query.to_string();
+        let filter_owned = filter.to_string();
+        self.fetch_cached(key, Duration::from_secs(60), move |backend| {
+            backend.search_page(&query_owned, &filter_owned, offset, limit)
+        })
+    }
+
+    fn search_history(&self) -> SearchHistory {
+        lock(&self.shared).search_history.clone()
+    }
+
+    fn add_search_history(&mut self, query: &str, item: Option<SearchItem>) {
+        {
+            let mut state = lock(&self.shared);
+            let trimmed = query.trim();
+            if !trimmed.is_empty() {
+                state
+                    .search_history
+                    .recent_queries
+                    .retain(|existing| existing != trimmed);
+                state
+                    .search_history
+                    .recent_queries
+                    .insert(0, trimmed.to_string());
+                state.search_history.recent_queries.truncate(20);
+            }
+            if let Some(item) = &item {
+                state
+                    .search_history
+                    .recent_items
+                    .retain(|existing| existing.uri != item.uri);
+                state.search_history.recent_items.insert(0, item.clone());
+                state.search_history.recent_items.truncate(20);
+            }
+        }
+        let query = query.to_string();
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            backend.add_search_history(&query, item);
+            let history = backend.search_history();
+            let mut state = lock(&shared);
+            state.search_history = history;
+        });
+    }
+
+    fn clear_search_history(&mut self) {
+        {
+            let mut state = lock(&self.shared);
+            state.search_history = SearchHistory {
+                recent_queries: vec![],
+                recent_items: vec![],
+            };
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            backend.clear_search_history();
+            let history = backend.search_history();
+            let mut state = lock(&shared);
+            state.search_history = history;
+        });
+    }
+
+    fn lyrics(&self, track: &Track, provider: Option<&str>) -> BackendResult<Lyrics> {
+        let key = format!("lyrics:{}|{}", track.uri, provider.unwrap_or(""));
+        let track_owned = track.clone();
+        let provider_owned = provider.map(str::to_string);
+        self.fetch_cached(key, Duration::from_secs(300), move |backend| {
+            backend.lyrics(&track_owned, provider_owned.as_deref())
+        })
+    }
+
+    fn lyrics_providers(&self) -> Vec<LyricsProviderOption> {
+        lock(&self.shared).providers.clone()
+    }
+
+    fn report_lyrics(&mut self, payload: LyricsReport) -> BackendResult<()> {
+        if payload.description.trim().is_empty() {
+            return Err("Lyrics report needs a description".into());
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.report_lyrics(payload) {
+                log_mutation_error("report_lyrics", err);
+            }
+            let mut state = lock(&shared);
+            state.generation = state.generation.wrapping_add(1);
+        });
+        Ok(())
+    }
+
+    fn profile(&self) -> BackendResult<User> {
+        self.fetch_cached("profile".into(), Duration::from_secs(60), |backend| {
+            backend.profile()
+        })
+    }
+
+    fn devices(&self) -> BackendResult<Vec<Device>> {
+        match self.fetch_cached("devices".into(), Duration::from_secs(15), |backend| {
+            backend.devices()
+        }) {
+            Err(err) if is_loading_error(&err) => Ok(vec![]),
+            other => other,
+        }
+    }
+
+    fn transfer_playback(&mut self, device_id: &str, play: bool) -> BackendResult<()> {
+        let device_id = device_id.to_string();
+        {
+            let mut state = lock(&self.shared);
+            if let Some(entry) = state.entries.get_mut("devices") {
+                if let Some(Ok(devices)) = entry
+                    .value
+                    .as_mut()
+                    .and_then(|value| value.downcast_mut::<BackendResult<Vec<Device>>>())
+                {
+                    for device in devices.iter_mut() {
+                        device.active = device.id == device_id;
+                    }
+                }
+            }
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.transfer_playback(&device_id, play) {
+                log_mutation_error("transfer_playback", err);
+            }
+            let mut state = lock(&shared);
+            state.mark_stale("devices");
+        });
+        Ok(())
+    }
+
+    fn recently_played(&self) -> BackendResult<Vec<Track>> {
+        self.fetch_cached(
+            "recently_played".into(),
+            Duration::from_secs(30),
+            |backend| backend.recently_played(),
+        )
+    }
+
+    fn auth_status(&self) -> AuthStatus {
+        lock(&self.shared).auth_status.clone()
+    }
+
+    fn auth_events(&self) -> Vec<AuthEvent> {
+        lock(&self.shared).auth_events.clone()
+    }
+
+    fn login(&mut self) -> BackendResult<()> {
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.login() {
+                log_mutation_error("login", err);
+            }
+            let mut state = lock(&shared);
+            state.clear_data();
+            let auth_status = backend.auth_status();
+            let auth_events = backend.auth_events();
+            state.auth_status = auth_status;
+            state.auth_events = auth_events;
+        });
+        Ok(())
+    }
+
+    fn logout(&mut self) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.auth_status.authenticated = false;
+            state.auth_status.user_name = None;
+            state.auth_status.product = None;
+            state.login_started = false;
+            state.clear_data();
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.logout() {
+                log_mutation_error("logout", err);
+            }
+            let mut state = lock(&shared);
+            state.clear_data();
+            let auth_status = backend.auth_status();
+            let auth_events = backend.auth_events();
+            state.auth_status = auth_status;
+            state.auth_events = auth_events;
+        });
+        Ok(())
+    }
+
+    fn login_start(&mut self) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.login_started = true;
+            state.login_poll_result = None;
+            state.login_poll_in_flight = false;
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            if let Err(err) = backend.login_start() {
+                log_mutation_error("login_start", err.clone());
+                let mut state = lock(&shared);
+                state.login_poll_result = Some(LoginPoll::Failed(err));
+            }
+            let auth_events = backend.auth_events();
+            let mut state = lock(&shared);
+            state.auth_events = auth_events;
+        });
+        Ok(())
+    }
+
+    fn login_poll(&mut self) -> LoginPoll {
+        {
+            let mut state = lock(&self.shared);
+            if let Some(result) = state.login_poll_result.take() {
+                return result;
+            }
+            if !state.login_started {
+                return LoginPoll::Idle;
+            }
+            if state.login_poll_in_flight {
+                return LoginPoll::Pending;
+            }
+            state.login_poll_in_flight = true;
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            let poll = backend.login_poll();
+            let auth_status = backend.auth_status();
+            let auth_events = backend.auth_events();
+            let mut state = lock(&shared);
+            state.login_poll_in_flight = false;
+            state.auth_status = auth_status;
+            state.auth_events = auth_events;
+            if matches!(poll, LoginPoll::Succeeded) {
+                state.login_started = false;
+                state.clear_data();
+            }
+            if !matches!(poll, LoginPoll::Idle | LoginPoll::Pending) {
+                state.login_poll_result = Some(poll);
+            }
+        });
+        LoginPoll::Pending
+    }
+
+    fn login_cancel(&mut self) -> BackendResult<()> {
+        {
+            let mut state = lock(&self.shared);
+            state.login_started = false;
+            state.login_poll_result = None;
+            state.login_poll_in_flight = false;
+        }
+        let shared = Arc::clone(&self.shared);
+        self.send_command(move |backend| {
+            let _ = backend.login_cancel();
+            let auth_events = backend.auth_events();
+            let mut state = lock(&shared);
+            state.auth_events = auth_events;
+        });
+        Ok(())
+    }
+
+    fn platform_info(&self) -> PlatformInfo {
+        let mut platform = lock(&self.shared).platform.clone();
+        let authed = lock(&self.shared).auth_status.authenticated;
+        platform.capabilities.insert("spotify".into(), authed);
+        platform
+    }
+
+    fn tick(&mut self, elapsed_ms: u64) -> TickOutcome {
+        let (progress, duration, paused) = {
+            let mut state = lock(&self.shared);
+            if state.player.track.is_some() && !state.player.paused {
+                let duration = state.player.duration_ms;
+                let next = state.player.progress_ms.saturating_add(elapsed_ms);
+                state.player.progress_ms = if duration > 0 {
+                    next.min(duration)
+                } else {
+                    next
+                };
+                state.player_at = Instant::now();
+            }
+            (
+                state.player.progress_ms,
+                state.player.duration_ms,
+                state.player.paused,
+            )
+        };
+        let _ = paused;
+        self.tick_accum_ms = self.tick_accum_ms.saturating_add(elapsed_ms);
+        if self.tick_sent_at.elapsed() >= Duration::from_millis(250) {
+            let elapsed = std::mem::take(&mut self.tick_accum_ms);
+            self.tick_sent_at = Instant::now();
+            let _ = self.tx.send(Message::Tick(elapsed));
+        }
+        TickOutcome {
+            progress: Some((progress, duration)),
+            player_changed: false,
+            queue_changed: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SlowBackend {
+        delay: Duration,
+        authed: bool,
+        login_stage: u8,
+    }
+
+    impl SlowBackend {
+        fn new(delay: Duration, authed: bool) -> Self {
+            Self {
+                delay,
+                authed,
+                login_stage: 0,
+            }
+        }
+    }
+
+    impl Backend for SlowBackend {
+        fn player_state(&self) -> PlaybackState {
+            default_player()
+        }
+
+        fn play(&mut self) -> BackendResult<()> {
+            thread::sleep(self.delay);
+            Ok(())
+        }
+
+        fn pause(&mut self) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn toggle_play(&mut self) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn next(&mut self) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn back(&mut self) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn seek(&mut self, _ms: u64) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn set_volume(&mut self, _volume: f64) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn toggle_mute(&mut self) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn set_shuffle(&mut self, _on: bool) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn set_repeat(&mut self, _mode: &str) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn set_liked(&mut self, _uri: &str, _liked: bool) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn play_uri(&mut self, _uri: &str, _context: Option<&str>) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn progress_ms(&mut self) -> u64 {
+            0
+        }
+
+        fn duration_ms(&self) -> u64 {
+            0
+        }
+
+        fn is_liked(&self, _uri: &str) -> bool {
+            false
+        }
+
+        fn queue_state(&self) -> QueueState {
+            empty_queue_state()
+        }
+
+        fn queue_add(&mut self, _track: Track, _position: &str) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn queue_remove(&mut self, _queue_id: &str) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn queue_reorder(&mut self, _from: usize, _to: usize) -> BackendResult<bool> {
+            Ok(true)
+        }
+
+        fn queue_undo_remove(&mut self, _item: UndoRemoveItem) -> BackendResult<bool> {
+            Ok(true)
+        }
+
+        fn library_state(&self) -> LibraryData {
+            crate::app::empty_library()
+        }
+
+        fn library_result(&self) -> BackendResult<LibraryData> {
+            thread::sleep(self.delay);
+            Ok(crate::app::empty_library())
+        }
+
+        fn save_track(&mut self, _track: Track) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn remove_track(&mut self, _track: Track) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn save_album(&mut self, _album: Album) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn remove_album(&mut self, _album: Album) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn follow_artist(&mut self, _artist: Artist) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn unfollow_artist(&mut self, _artist: Artist) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn is_saved(&self, _uri: &str) -> bool {
+            false
+        }
+
+        fn playlist_get(&self, _id: &str) -> BackendResult<PlaylistDetails> {
+            Err("unsupported".into())
+        }
+
+        fn playlist_create(
+            &mut self,
+            _name: &str,
+            _description: Option<&str>,
+        ) -> BackendResult<Playlist> {
+            Err("unsupported".into())
+        }
+
+        fn playlist_update_details(
+            &mut self,
+            _id: &str,
+            _patch: PlaylistPatch,
+        ) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn playlist_add_tracks(&mut self, _id: &str, _tracks: Vec<Track>) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn playlist_remove_tracks(&mut self, _id: &str, _indices: Vec<usize>) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn playlist_reorder(&mut self, _id: &str, _from: usize, _to: usize) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn playlist_save(&mut self, _id: &str) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn playlist_unsave(&mut self, _id: &str) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn liked_details(&self) -> BackendResult<PlaylistDetails> {
+            Err("unsupported".into())
+        }
+
+        fn local_tracks(&self) -> BackendResult<Vec<Track>> {
+            Ok(vec![])
+        }
+
+        fn get_album(&self, _id: &str) -> BackendResult<AlbumDetails> {
+            Err("unsupported".into())
+        }
+
+        fn get_artist(&self, _id: &str) -> BackendResult<ArtistDetails> {
+            Err("unsupported".into())
+        }
+
+        fn get_track(&self, _id: &str) -> BackendResult<Option<Track>> {
+            Ok(None)
+        }
+
+        fn home(&self) -> BackendResult<HomeData> {
+            thread::sleep(self.delay);
+            Ok(HomeData {
+                mixes: vec![],
+                shelves: vec![],
+                source_choices: vec![],
+                blend_title: None,
+                blend_subtitle: None,
+                hint_seen: None,
+            })
+        }
+
+        fn start_blend(&mut self, _source_id: &str) -> BackendResult<BlendSourceResult> {
+            Ok(BlendSourceResult {
+                started: false,
+                message: None,
+            })
+        }
+
+        fn search(&self, _query: &str, _filter: &str) -> BackendResult<SearchResultSet> {
+            Err("unsupported".into())
+        }
+
+        fn search_history(&self) -> SearchHistory {
+            SearchHistory {
+                recent_queries: vec![],
+                recent_items: vec![],
+            }
+        }
+
+        fn add_search_history(&mut self, _query: &str, _item: Option<SearchItem>) {}
+
+        fn clear_search_history(&mut self) {}
+
+        fn lyrics(&self, _track: &Track, _provider: Option<&str>) -> BackendResult<Lyrics> {
+            Err("unsupported".into())
+        }
+
+        fn lyrics_providers(&self) -> Vec<LyricsProviderOption> {
+            vec![]
+        }
+
+        fn report_lyrics(&mut self, _payload: LyricsReport) -> BackendResult<()> {
+            Ok(())
+        }
+
+        fn profile(&self) -> BackendResult<User> {
+            Err("unsupported".into())
+        }
+
+        fn auth_status(&self) -> AuthStatus {
+            AuthStatus {
+                authenticated: self.authed,
+                user_name: None,
+                product: None,
+                streaming: Some(false),
+            }
+        }
+
+        fn login_start(&mut self) -> BackendResult<()> {
+            thread::sleep(self.delay);
+            self.login_stage = 1;
+            Ok(())
+        }
+
+        fn login_poll(&mut self) -> LoginPoll {
+            match self.login_stage {
+                0 => LoginPoll::Idle,
+                1 => {
+                    self.login_stage = 2;
+                    LoginPoll::Pending
+                }
+                _ => {
+                    self.login_stage = 0;
+                    self.authed = true;
+                    LoginPoll::Succeeded
+                }
+            }
+        }
+
+        fn login_cancel(&mut self) -> BackendResult<()> {
+            self.login_stage = 0;
+            Ok(())
+        }
+
+        fn logout(&mut self) -> BackendResult<()> {
+            self.authed = false;
+            Ok(())
+        }
+
+        fn platform_info(&self) -> PlatformInfo {
+            PlatformInfo {
+                name: "Spline".into(),
+                spotify_version: "0.0.0".into(),
+                spicetify_version: "0.0.0".into(),
+                capabilities: std::collections::BTreeMap::new(),
+                native: true,
+            }
+        }
+
+        fn tick(&mut self, _elapsed_ms: u64) -> TickOutcome {
+            TickOutcome::default()
+        }
+    }
+
+    #[test]
+    fn worker_never_blocks_ui_while_backend_sleeps() {
+        let mut worker =
+            WorkerBackend::spawn(Box::new(SlowBackend::new(Duration::from_millis(250), true)));
+
+        let start = Instant::now();
+        let library = worker.library_result();
+        assert!(is_loading_error(&library.unwrap_err()));
+        assert!(
+            start.elapsed() < Duration::from_millis(80),
+            "library_result blocked for {:?}",
+            start.elapsed()
+        );
+
+        let start = Instant::now();
+        let _ = worker.player_state();
+        let _ = worker.tick(16);
+        let played = worker.play();
+        assert!(played.is_ok());
+        assert!(
+            start.elapsed() < Duration::from_millis(80),
+            "UI calls blocked for {:?}",
+            start.elapsed()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if worker.library_result().is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "library prefetch did not finish in time"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let start = Instant::now();
+        let home = worker.home();
+        assert!(is_loading_error(&home.unwrap_err()));
+        assert!(
+            start.elapsed() < Duration::from_millis(80),
+            "home blocked for {:?}",
+            start.elapsed()
+        );
+
+        let start = Instant::now();
+        let _ = worker.player_state();
+        let _ = worker.tick(16);
+        assert!(
+            start.elapsed() < Duration::from_millis(80),
+            "tick blocked while home fetch slept for {:?}",
+            start.elapsed()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if worker.home().is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "home prefetch did not finish in time"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn worker_login_success_and_followup_loads_do_not_block() {
+        let mut worker = WorkerBackend::spawn(Box::new(SlowBackend::new(
+            Duration::from_millis(250),
+            false,
+        )));
+        assert!(!worker.auth_status().authenticated);
+
+        let start = Instant::now();
+        worker.login_start().expect("login_start enqueues");
+        assert!(
+            start.elapsed() < Duration::from_millis(80),
+            "login_start blocked for {:?}",
+            start.elapsed()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let call = Instant::now();
+            let poll = worker.login_poll();
+            assert!(
+                call.elapsed() < Duration::from_millis(80),
+                "login_poll blocked for {:?}",
+                call.elapsed()
+            );
+            if matches!(poll, LoginPoll::Succeeded) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "login did not succeed in time, last poll={poll:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker.auth_status().authenticated);
+
+        // The signed-in transition queues data loads; reads return at once
+        // with a loading state while the slow backend responds.
+        let start = Instant::now();
+        let library = worker.library_result();
+        let home = worker.home();
+        let played = worker.play();
+        assert!(
+            start.elapsed() < Duration::from_millis(80),
+            "post-login reads blocked for {:?}",
+            start.elapsed()
+        );
+        assert!(is_loading_error(&library.unwrap_err()));
+        assert!(is_loading_error(&home.unwrap_err()));
+        assert!(played.is_ok());
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if worker.library_result().is_ok() && worker.home().is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "post-login prefetches did not finish in time"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}

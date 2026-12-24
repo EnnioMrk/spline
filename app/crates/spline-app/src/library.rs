@@ -6,6 +6,7 @@ use spline_core::models::{Album, Artist, Audiobook, LibraryData, Playlist, Show}
 use spline_core::theme::ThemeMode;
 
 use crate::app::{Snapshot, SplineApp};
+use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -130,9 +131,12 @@ impl SplineApp {
         let content_clip = painter.with_clip_rect(page);
         let p = &content_clip;
 
+        let library_loading = snap.library_error.as_deref().is_some_and(is_loading_error);
         if let Some(err) = snap.library_error.clone() {
-            self.paint_page_error(ui, painter, page, "Could not load your library", &err);
-            return;
+            if !library_loading {
+                self.paint_page_error(ui, painter, page, "Could not load your library", &err);
+                return;
+            }
         }
 
         // Scroll input over the page.
@@ -370,7 +374,7 @@ impl SplineApp {
 
         // Content entries.
         let entries = self.library_entries(snap);
-        let loading = self.state_is("loading");
+        let loading = self.state_is("loading") || library_loading;
         if loading {
             self.paint_library_skeleton(ui, p, page, content_left, content_top, content_w, now);
             return;

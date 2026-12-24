@@ -8,6 +8,7 @@ use spline_core::models::{ArtistRef, Audiobook, Chapter, Episode, Show, Track, T
 use spline_core::theme::ThemeMode;
 
 use crate::app::{format_time, Snapshot, SplineApp};
+use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -909,15 +910,9 @@ impl SplineApp {
         };
         let Some(offset) = next else { return };
         match self.backend.show_episodes(id, offset, 50) {
-            Ok(page) => {
-                if let Some(Ok(details)) = self.show_cache.as_mut() {
-                    details.episodes.extend(page.items);
-                    details.next_offset = page.next_offset;
-                    details.offset = page.offset;
-                    details.limit = page.limit;
-                    details.total_episodes = page.total;
-                }
-                self.snapshot_cache_at = self.now;
+            Ok(page) => self.apply_show_page(page),
+            Err(e) if is_loading_error(&e) => {
+                self.show_more_pending = Some((id.to_string(), offset));
             }
             Err(e) => self.push_toast("Could not load more episodes", e, None, None),
         }
@@ -930,15 +925,9 @@ impl SplineApp {
         };
         let Some(offset) = next else { return };
         match self.backend.audiobook_chapters(id, offset, 50) {
-            Ok(page) => {
-                if let Some(Ok(details)) = self.audiobook_cache.as_mut() {
-                    details.chapters.extend(page.items);
-                    details.next_offset = page.next_offset;
-                    details.offset = page.offset;
-                    details.limit = page.limit;
-                    details.total_chapters = page.total;
-                }
-                self.snapshot_cache_at = self.now;
+            Ok(page) => self.apply_audiobook_page(page),
+            Err(e) if is_loading_error(&e) => {
+                self.audiobook_more_pending = Some((id.to_string(), offset));
             }
             Err(e) => self.push_toast("Could not load more chapters", e, None, None),
         }

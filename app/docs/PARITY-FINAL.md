@@ -143,7 +143,7 @@ bash scripts/screenshots.sh /tmp/opencode/shots-final ./target/release/spline
 | Settings Account | Resolved + Intentional | 4-row card: Profile avatar/name, Account type, Followers comma count, Account settings with `Open Spotify account` border button. Sign out stays below the card as the single reachable sign-out control. |
 | Settings Appearance | Resolved | Language select; System/Dark/Light with icons; accent chips + check; Hue shift 0–360° rotating base accent; toggles; Morph/Slide; Reduced motion (`overlays.rs:2025-2289`). Shots: `settings-appearance-*`. |
 | Settings Shortcuts | Resolved + limit | Reset all; All/Playback/Search/Navigation scope pills; split keycaps; Change 68×32; arrow tokens drawn with Phosphor arrow icons. Shortcut conflict state is not flagged. |
-| Settings About | Resolved | 54 px accent logo mark, `Spline`, `Version 0.1.1` pill, 2-line lead naming the standalone native Rust desktop client with Spicetify as legacy/secondary, 5 info rows (Client, Spotify, Spicetify, Last probe check, Updates and links), 2 border buttons and unclipped footer. |
+| Settings About | Resolved | 54 px accent logo mark, `Spline`, `Version 0.1.2` pill, 2-line lead naming the standalone native Rust desktop client with Spicetify as legacy/secondary, 5 info rows (Client, Spotify, Spicetify, Last probe check, Updates and links), 2 border buttons and unclipped footer. |
 | Settings Playback rows | Intentional | Real 6-band EQ, Normalize volume, Gapless, Playback speed, Audio cache folder, Pause on device change, and Audio output rows; copy is shortened so no row ends in an ellipsis. `INVENTORY` requires device controls; the reference has 3 rows. |
 | Profile dialog | Resolved + Intentional | 820×765 cap, header 66, Settings border button + accent focus ring, close 28, hero, actions, 175 px tinted artist cards, top tracks panel, footer note. Mock returns 3 artists; note clips at the panel edge on overflow and wheel scroll is not wired. |
 | Share/create dialog verify | Resolved | `dialog-share-*`, `dialog-create-*`; 420 share width, 440 create width, matching padding. |
@@ -373,7 +373,7 @@ from the s6 follow-up audit. No commit or push.
   Unit test `cover_scale_matches_reference_at_1440_and_1024`.
 - Settings > Playback descriptions are shortened so rows fit without ellipsis;
   Settings > About lead copy describes the standalone native Rust desktop client
-  (Spicetify support is legacy/secondary) and keeps `Version 0.1.1`.
+  (Spicetify support is legacy/secondary) and keeps `Version 0.1.2`.
 - Library "All" pill was verified text-only in source and in the recaptured
   1440/1024 dark and 1440 light shots, matching the reference tab; no icon was
   present in the stale audit surface.
@@ -388,7 +388,7 @@ cargo build --release -p spline-app
 bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
-Results: fmt/clippy clean; workspace tests 144 passed, 0 failed; release build
+Results: fmt/clippy clean; workspace tests 146 passed, 0 failed; release build
 ok; screenshot run 114 ok, 0 ERR, 116 PNGs in `docs/screenshots/` (2 harness
 shots kept). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,

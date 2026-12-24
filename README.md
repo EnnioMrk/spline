@@ -147,7 +147,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 144 tests.
+The test suite has 146 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -205,6 +205,7 @@ The app reads these common variables. The full list is in
 | `SPLINE_THEME_PATH` | Path to a `color.ini` theme file. |
 | `SPLINE_DISABLE_EFFECTS=1` | Disable the wgpu prism ribbon shader. |
 | `SPLINE_EXIT_AFTER_MS` | Exit after the given milliseconds (smoke tests and screenshots). |
+| `SPLINE_FRAME_LOG=1` | Print frame count, average, max, and over-100 ms stats on exit. |
 | `SPLINE_MULTI_INSTANCE=1` | Skip the single-instance listener (test harnesses). |
 
 Other `SPLINE_SPOTIFY_*_BASE` variables override API base URLs for tests and

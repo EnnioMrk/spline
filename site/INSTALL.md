@@ -229,6 +229,7 @@ For full details and limits, see https://github.com/EnnioMrk/spline.
 | `SPLINE_THEME=dark\|light` | Start theme mode. |
 | `SPLINE_DISABLE_EFFECTS=1` | Disable the wgpu prism ribbon shader. |
 | `SPLINE_EXIT_AFTER_MS` | Exit after the given time in milliseconds (tests and screenshots). |
+| `SPLINE_FRAME_LOG=1` | Print frame count, average, max, and over-100 ms stats on exit. |
 
 ### What was tested
 
@@ -236,7 +237,7 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (144 tests pass), and
+  `cargo test --workspace` (146 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
@@ -521,7 +522,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.1.1.
+- Spline version: 0.1.2.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

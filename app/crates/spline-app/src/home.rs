@@ -6,6 +6,7 @@ use spline_core::models::HomeData;
 use spline_core::theme::ThemeMode;
 
 use crate::app::{Snapshot, SplineApp};
+use crate::backend_worker::is_loading_error;
 use crate::effects::{RibbonCallback, RibbonPalette};
 use crate::fonts;
 use crate::state::*;
@@ -92,7 +93,12 @@ impl SplineApp {
             );
         }
 
-        let loading = self.state_is("loading");
+        let loading = self.state_is("loading")
+            || snap
+                .home
+                .as_ref()
+                .err()
+                .is_some_and(|err| is_loading_error(err));
         if loading {
             self.paint_home_skeleton(ui, &bg, page, now);
             return;

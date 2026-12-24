@@ -7,6 +7,7 @@ use spline_core::models::{Playlist, PlaylistPatch, Track};
 use spline_core::theme::{Color, ThemeMode};
 
 use crate::app::{format_time, spotify_link, Snapshot, SplineApp};
+use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -468,6 +469,19 @@ impl SplineApp {
         }
     }
 
+    fn complete_create_playlist(&mut self, name: &str, tracks: &[Track], pl: Playlist) {
+        if !tracks.is_empty() {
+            if let Err(e) = self.backend.playlist_add_tracks(&pl.id, tracks.to_vec()) {
+                self.push_toast("Could not add tracks", e, None, None);
+            }
+        }
+        self.invalidate_snapshot();
+        self.push_toast("Playlist created", name, None, None);
+        if tracks.is_empty() {
+            self.navigate(Route::Playlist(pl.id));
+        }
+    }
+
     fn paint_create_playlist(
         &mut self,
         ui: &mut egui::Ui,
@@ -479,6 +493,28 @@ impl SplineApp {
         _now: f64,
         tracks: &[Track],
     ) -> bool {
+        if dlg.busy {
+            let name = dlg.input_name.trim().to_string();
+            let desc = dlg.input_desc.trim().to_string();
+            match self.backend.playlist_create(
+                &name,
+                if desc.is_empty() {
+                    None
+                } else {
+                    Some(desc.as_str())
+                },
+            ) {
+                Ok(pl) => {
+                    self.complete_create_playlist(&name, tracks, pl);
+                    return false;
+                }
+                Err(e) if is_loading_error(&e) => {}
+                Err(e) => {
+                    dlg.error = e;
+                    dlg.busy = false;
+                }
+            }
+        }
         field_label(
             painter,
             pos2(inner.left(), top),
@@ -562,17 +598,12 @@ impl SplineApp {
                 },
             ) {
                 Ok(pl) => {
-                    if !tracks.is_empty() {
-                        if let Err(e) = self.backend.playlist_add_tracks(&pl.id, tracks.to_vec()) {
-                            self.push_toast("Could not add tracks", e, None, None);
-                        }
-                    }
-                    self.invalidate_snapshot();
-                    self.push_toast("Playlist created", name, None, None);
-                    if tracks.is_empty() {
-                        self.navigate(Route::Playlist(pl.id));
-                    }
+                    self.complete_create_playlist(&name, tracks, pl);
                     return false;
+                }
+                Err(e) if is_loading_error(&e) => {
+                    dlg.busy = true;
+                    return true;
                 }
                 Err(e) => {
                     dlg.error = e;
@@ -825,6 +856,32 @@ impl SplineApp {
         _now: f64,
         playlist_id: &str,
     ) -> bool {
+        if dlg.busy {
+            let reference = dlg.input_query.trim().to_string();
+            if !reference.is_empty() {
+                match self.backend.playlist_import(playlist_id, &reference) {
+                    Ok(count) => {
+                        self.invalidate_snapshot();
+                        self.push_toast(
+                            "Tracks imported",
+                            format!(
+                                "Imported {} {}.",
+                                count,
+                                if count == 1 { "track" } else { "tracks" }
+                            ),
+                            None,
+                            None,
+                        );
+                        return false;
+                    }
+                    Err(e) if is_loading_error(&e) => {}
+                    Err(e) => {
+                        dlg.error = e;
+                        dlg.busy = false;
+                    }
+                }
+            }
+        }
         field_label(
             painter,
             pos2(inner.left(), top),
@@ -869,16 +926,16 @@ impl SplineApp {
         let actions_y = inner.bottom() - BTN_H;
         let cancel = Rect::from_min_size(pos2(inner.right() - 164.0, actions_y), vec2(76.0, BTN_H));
         let import = Rect::from_min_size(pos2(inner.right() - 80.0, actions_y), vec2(80.0, BTN_H));
-        if self.dialog_button(ui, painter, cancel, "Cancel", false, false) {
+        if self.dialog_button(ui, painter, cancel, "Cancel", false, dlg.busy) {
             return false;
         }
         let reference = dlg.input_query.trim().to_string();
-        let valid = !reference.is_empty();
+        let valid = !reference.is_empty() && !dlg.busy;
         if custom_button(
             ui,
             painter,
             import,
-            "Import",
+            if dlg.busy { "Importing…" } else { "Import" },
             ui::c(self.theme.accent),
             ui::c(self.theme.btn_text),
             !valid,
@@ -897,6 +954,10 @@ impl SplineApp {
                         None,
                     );
                     return false;
+                }
+                Err(e) if is_loading_error(&e) => {
+                    dlg.busy = true;
+                    return true;
                 }
                 Err(e) => {
                     dlg.error = e;

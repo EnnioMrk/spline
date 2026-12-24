@@ -13,6 +13,7 @@ use spline_core::models::*;
 use spline_core::theme::{self, Color, LayoutMetrics, ThemeMode, ThemeTokens};
 
 use crate::auth::AuthGate;
+use crate::backend_worker::is_loading_error;
 use crate::collection::CollectionRef;
 use crate::covers::CoverCache;
 use crate::effects;
@@ -79,6 +80,16 @@ pub struct SplineApp {
     pub start_time: f64,
     pub exit_after_ms: Option<f64>,
     pub logged_first_frame: bool,
+    pub frame_log: bool,
+    pub frame_last: Option<std::time::Instant>,
+    pub frame_count: u64,
+    pub frame_total_ms: f64,
+    pub frame_max_ms: f64,
+    pub frame_warmup_max_ms: f64,
+    pub frame_settled_count: u64,
+    pub frame_settled_total_ms: f64,
+    pub frame_settled_max_ms: f64,
+    pub frame_settled_over_100: u64,
     pub now: f64,
     pub dt: f32,
 
@@ -179,6 +190,9 @@ pub struct SplineApp {
     pub local_query: String,
     pub local_folder: String,
     pub local_scan: Option<Result<Vec<Track>, String>>,
+    pub local_scan_pending: Option<String>,
+    pub show_more_pending: Option<(String, u32)>,
+    pub audiobook_more_pending: Option<(String, u32)>,
     pub audio_settings: AudioSettings,
     pub cache_path: Option<String>,
     pub mini_open: bool,
@@ -314,6 +328,16 @@ impl SplineApp {
             start_time,
             exit_after_ms,
             logged_first_frame: false,
+            frame_log: std::env::var("SPLINE_FRAME_LOG").is_ok_and(|v| v == "1"),
+            frame_last: None,
+            frame_count: 0,
+            frame_total_ms: 0.0,
+            frame_max_ms: 0.0,
+            frame_warmup_max_ms: 0.0,
+            frame_settled_count: 0,
+            frame_settled_total_ms: 0.0,
+            frame_settled_max_ms: 0.0,
+            frame_settled_over_100: 0,
             now: start_time,
             dt: 0.016,
             search_open: false,
@@ -420,6 +444,9 @@ impl SplineApp {
             local_query: String::new(),
             local_folder: std::env::var("SPLINE_LOCAL_FOLDER").unwrap_or_default(),
             local_scan: None,
+            local_scan_pending: None,
+            show_more_pending: None,
+            audiobook_more_pending: None,
             audio_settings,
             cache_path,
             mini_open: false,
@@ -600,7 +627,13 @@ impl SplineApp {
             self.local_folder = q;
         }
         if let Ok(folder) = std::env::var("SPLINE_LOCAL_FOLDER") {
-            self.local_scan = Some(self.backend.local_scan(&folder));
+            match self.backend.local_scan(&folder) {
+                Err(err) if is_loading_error(&err) => {
+                    self.local_scan = None;
+                    self.local_scan_pending = Some(folder);
+                }
+                other => self.local_scan = Some(other),
+            }
         }
         if let Ok(tab) = std::env::var("SPLINE_SETTINGS_TAB") {
             self.settings_tab = match tab.as_str() {
@@ -939,193 +972,197 @@ impl SplineApp {
     fn snapshot(&mut self, now: f64) -> Snapshot {
         let player = self.backend.player_state();
         let queue = self.backend.queue_state();
-        let stale = (now - self.snapshot_cache_at).abs() > 4.0;
-        let route_key = format!("{:?}", self.route);
-        let route_stale = stale || self.route_cache_key != route_key;
 
-        if stale || self.library_cache.is_none() {
-            let (library, library_error) = match self.backend.library_result() {
-                Ok(data) => (data, None),
-                Err(err) => (empty_library(), Some(err)),
-            };
-            let library_error = if self.state_is("error") && library_error.is_none() {
-                Some("Could not load your library. Check your connection and try again.".into())
-            } else {
-                library_error
-            };
-            self.library_cache = Some((library, library_error));
-        }
-        if stale || self.home_cache.is_none() {
-            let home = if self.state_is("error") {
-                Err(
-                    "Could not reach the Spline catalog. Check your connection and try again."
-                        .into(),
-                )
-            } else if self.state_is("empty") {
-                Ok(HomeData {
-                    mixes: vec![],
-                    shelves: vec![],
-                    source_choices: vec![],
-                    blend_title: None,
-                    blend_subtitle: None,
-                    hint_seen: Some(true),
-                })
-            } else {
-                let base = self.backend.home();
-                match base {
-                    Ok(mut h) => {
-                        // Always drive the Recently played shelf from
-                        // recently_played() so the backend method has a UI path.
-                        if let Ok(recent) = self.backend.recently_played() {
-                            if !recent.is_empty() {
-                                let items = recent
-                                    .into_iter()
-                                    .take(10)
-                                    .map(|t| SearchItem {
-                                        id: t.id.clone(),
-                                        uri: t.uri.clone(),
-                                        kind: "track".into(),
-                                        title: t.name.clone(),
-                                        subtitle: t
-                                            .artists
-                                            .iter()
-                                            .map(|a| a.name.as_str())
-                                            .collect::<Vec<_>>()
-                                            .join(", "),
-                                        cover: t.cover.clone(),
-                                        round: false,
-                                        duration_ms: Some(t.duration_ms),
-                                        explicit: Some(t.explicit),
-                                        meta: None,
-                                        track: Some(t),
-                                    })
-                                    .collect();
-                                h.shelves.retain(|s| s.id != "recently-played");
-                                h.shelves.insert(
-                                    0,
-                                    Shelf {
-                                        id: "recently-played".into(),
-                                        title: "Recently played".into(),
-                                        items,
-                                    },
-                                );
-                            }
+        // Backend reads are non-blocking cached reads (the real backend runs
+        // behind WorkerBackend). Loading misses return LOADING_ERROR and the
+        // UI shows its loading state.
+        let (library, library_error) = match self.backend.library_result() {
+            Ok(data) => (data, None),
+            Err(err) => (empty_library(), Some(err)),
+        };
+        let library_error = if self.state_is("error") && library_error.is_none() {
+            Some("Could not load your library. Check your connection and try again.".into())
+        } else {
+            library_error
+        };
+        self.library_cache = Some((library.clone(), library_error.clone()));
+
+        let home = if self.state_is("error") {
+            Err("Could not reach the Spline catalog. Check your connection and try again.".into())
+        } else if self.state_is("empty") {
+            Ok(HomeData {
+                mixes: vec![],
+                shelves: vec![],
+                source_choices: vec![],
+                blend_title: None,
+                blend_subtitle: None,
+                hint_seen: Some(true),
+            })
+        } else {
+            match self.backend.home() {
+                Ok(mut h) => {
+                    if let Ok(recent) = self.backend.recently_played() {
+                        if !recent.is_empty() {
+                            let items = recent
+                                .into_iter()
+                                .take(10)
+                                .map(|t| SearchItem {
+                                    id: t.id.clone(),
+                                    uri: t.uri.clone(),
+                                    kind: "track".into(),
+                                    title: t.name.clone(),
+                                    subtitle: t
+                                        .artists
+                                        .iter()
+                                        .map(|a| a.name.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                    cover: t.cover.clone(),
+                                    round: false,
+                                    duration_ms: Some(t.duration_ms),
+                                    explicit: Some(t.explicit),
+                                    meta: None,
+                                    track: Some(t),
+                                })
+                                .collect();
+                            h.shelves.retain(|s| s.id != "recently-played");
+                            h.shelves.insert(
+                                0,
+                                Shelf {
+                                    id: "recently-played".into(),
+                                    title: "Recently played".into(),
+                                    items,
+                                },
+                            );
                         }
-                        Ok(h)
                     }
-                    Err(err) => Err(err),
+                    Ok(h)
                 }
-            };
-            self.home_cache = Some(home);
-        }
-        if stale || self.profile_cache.is_none() {
-            let profile = self.backend.profile();
-            self.profile_cache = Some(profile);
-        }
-        if stale || self.saved_shows_cache.is_none() {
-            self.saved_shows_cache = Some(self.backend.saved_shows().unwrap_or_default());
-        }
-        if stale || self.saved_audiobooks_cache.is_none() {
-            self.saved_audiobooks_cache = Some(self.backend.saved_audiobooks().unwrap_or_default());
-        }
-        if route_stale {
+                Err(err) => Err(err),
+            }
+        };
+        self.home_cache = Some(home.clone());
+
+        let profile = match self.backend.profile() {
+            Err(err) if is_loading_error(&err) => Err("Loading profile…".into()),
+            other => other,
+        };
+        self.profile_cache = Some(profile.clone());
+        let saved_shows = self.backend.saved_shows().unwrap_or_default();
+        self.saved_shows_cache = Some(saved_shows.clone());
+        let saved_audiobooks = self.backend.saved_audiobooks().unwrap_or_default();
+        self.saved_audiobooks_cache = Some(saved_audiobooks.clone());
+
+        let route_key = format!("{:?}", self.route);
+        if self.route_cache_key != route_key {
             self.route_cache_key = route_key;
-            self.playlist_cache = match &self.route {
-                Route::Playlist(id) => {
-                    if self.state_is("error") {
-                        Some(Err("Could not load this playlist.".into()))
-                    } else if self.state_is("loading") {
-                        None
-                    } else {
-                        Some(self.backend.playlist_get(id))
-                    }
-                }
-                _ => None,
-            };
-            self.album_cache = match &self.route {
-                Route::Album(id) => Some(self.backend.get_album(id)),
-                _ => None,
-            };
-            self.artist_cache = match &self.route {
-                Route::Artist(id) => Some(self.backend.get_artist(id)),
-                _ => None,
-            };
-            self.liked_cache = match &self.route {
-                Route::Liked => Some(self.backend.liked_details()),
-                _ => None,
-            };
-            self.local_cache = match &self.route {
-                Route::LocalFiles => Some(self.backend.local_tracks()),
-                _ => None,
-            };
-            self.show_cache = match &self.route {
-                Route::Show(id) => {
-                    if self.state_is("error") {
-                        Some(Err("Could not load this show.".into()))
-                    } else if self.state_is("loading") {
-                        None
-                    } else {
-                        Some(self.backend.show_details(id))
-                    }
-                }
-                _ => None,
-            };
-            self.audiobook_cache = match &self.route {
-                Route::Audiobook(id) => {
-                    if self.state_is("error") {
-                        Some(Err("Could not load this audiobook.".into()))
-                    } else if self.state_is("loading") {
-                        None
-                    } else {
-                        Some(self.backend.audiobook_details(id))
-                    }
-                }
-                _ => None,
-            };
+            self.playlist_cache = None;
+            self.album_cache = None;
+            self.artist_cache = None;
+            self.liked_cache = None;
+            self.local_cache = None;
+            self.show_cache = None;
+            self.audiobook_cache = None;
         }
-        if stale {
-            self.snapshot_cache_at = now;
+
+        match &self.route {
+            Route::Playlist(id) => {
+                if self.state_is("error") {
+                    self.playlist_cache = Some(Err("Could not load this playlist.".into()));
+                } else if self.state_is("loading") {
+                    self.playlist_cache = None;
+                } else {
+                    let res = self.backend.playlist_get(id);
+                    self.playlist_cache = match res {
+                        Ok(value) => Some(Ok(value)),
+                        Err(err) if is_loading_error(&err) => None,
+                        Err(err) => Some(Err(err)),
+                    };
+                }
+            }
+            _ => self.playlist_cache = None,
         }
-        let (library, library_error) = self
-            .library_cache
-            .clone()
-            .unwrap_or_else(|| (empty_library(), None));
-        let home = self
-            .home_cache
-            .clone()
-            .unwrap_or_else(|| Err("Loading home failed.".into()));
-        let profile = self
-            .profile_cache
-            .clone()
-            .unwrap_or_else(|| Err("Profile is not loaded.".into()));
-        let playlist = match &self.route {
-            Route::Playlist(_) => self.playlist_cache.clone(),
-            _ => None,
-        };
-        let album = match &self.route {
-            Route::Album(_) => self.album_cache.clone(),
-            _ => None,
-        };
-        let artist = match &self.route {
-            Route::Artist(_) => self.artist_cache.clone(),
-            _ => None,
-        };
-        let liked = match &self.route {
-            Route::Liked => self.liked_cache.clone(),
-            _ => None,
-        };
-        let local = match &self.route {
-            Route::LocalFiles => self.local_cache.clone(),
-            _ => None,
-        };
-        let show = match &self.route {
-            Route::Show(_) => self.show_cache.clone(),
-            _ => None,
-        };
-        let audiobook = match &self.route {
-            Route::Audiobook(_) => self.audiobook_cache.clone(),
-            _ => None,
-        };
+        match &self.route {
+            Route::Album(id) => {
+                let res = self.backend.get_album(id);
+                self.album_cache = match res {
+                    Ok(value) => Some(Ok(value)),
+                    Err(err) if is_loading_error(&err) => None,
+                    Err(err) => Some(Err(err)),
+                };
+            }
+            _ => self.album_cache = None,
+        }
+        match &self.route {
+            Route::Artist(id) => {
+                let res = self.backend.get_artist(id);
+                self.artist_cache = match res {
+                    Ok(value) => Some(Ok(value)),
+                    Err(err) if is_loading_error(&err) => None,
+                    Err(err) => Some(Err(err)),
+                };
+            }
+            _ => self.artist_cache = None,
+        }
+        match &self.route {
+            Route::Liked => {
+                let res = self.backend.liked_details();
+                self.liked_cache = match res {
+                    Ok(value) => Some(Ok(value)),
+                    Err(err) if is_loading_error(&err) => None,
+                    Err(err) => Some(Err(err)),
+                };
+            }
+            _ => self.liked_cache = None,
+        }
+        match &self.route {
+            Route::LocalFiles => {
+                let res = self.backend.local_tracks();
+                self.local_cache = match res {
+                    Ok(value) => Some(Ok(value)),
+                    Err(err) if is_loading_error(&err) => None,
+                    Err(err) => Some(Err(err)),
+                };
+            }
+            _ => self.local_cache = None,
+        }
+        match &self.route {
+            Route::Show(id) => {
+                if self.state_is("error") {
+                    self.show_cache = Some(Err("Could not load this show.".into()));
+                } else if self.state_is("loading") {
+                    self.show_cache = None;
+                } else {
+                    let old = self.show_cache.clone();
+                    let res = self.backend.show_details(id);
+                    self.show_cache = match res {
+                        Ok(value) => Some(Ok(merge_show_details(old.as_ref(), value))),
+                        Err(err) if is_loading_error(&err) => None,
+                        Err(err) => Some(Err(err)),
+                    };
+                }
+            }
+            _ => self.show_cache = None,
+        }
+        match &self.route {
+            Route::Audiobook(id) => {
+                if self.state_is("error") {
+                    self.audiobook_cache = Some(Err("Could not load this audiobook.".into()));
+                } else if self.state_is("loading") {
+                    self.audiobook_cache = None;
+                } else {
+                    let old = self.audiobook_cache.clone();
+                    let res = self.backend.audiobook_details(id);
+                    self.audiobook_cache = match res {
+                        Ok(value) => Some(Ok(merge_audiobook_details(old.as_ref(), value))),
+                        Err(err) if is_loading_error(&err) => None,
+                        Err(err) => Some(Err(err)),
+                    };
+                }
+            }
+            _ => self.audiobook_cache = None,
+        }
+
         // Refresh lyrics when the track or provider changes.
         if self.fullscreen_open {
             if let Some(track) = &player.track {
@@ -1136,16 +1173,23 @@ impl SplineApp {
                     self.lyrics_offset
                 );
                 if self.lyrics_loaded_uri != key {
-                    self.lyrics_loaded_uri = key;
-                    self.lyrics_uri = track.uri.clone();
-                    match self.backend.lyrics(track, self.lyrics_provider.as_deref()) {
+                    let res = self.backend.lyrics(track, self.lyrics_provider.as_deref());
+                    match res {
                         Ok(l) => {
+                            self.lyrics_uri = track.uri.clone();
                             self.lyrics = Some(l);
+                            self.lyrics_error = None;
+                            self.lyrics_loaded_uri = key;
+                        }
+                        Err(e) if is_loading_error(&e) => {
+                            self.lyrics = None;
                             self.lyrics_error = None;
                         }
                         Err(e) => {
+                            self.lyrics_uri = track.uri.clone();
                             self.lyrics = None;
                             self.lyrics_error = Some(e);
+                            self.lyrics_loaded_uri = key;
                         }
                     }
                 }
@@ -1159,19 +1203,127 @@ impl SplineApp {
             library_error,
             home,
             profile,
-            playlist,
-            album,
-            artist,
-            liked,
-            local,
+            playlist: match &self.route {
+                Route::Playlist(_) => self.playlist_cache.clone(),
+                _ => None,
+            },
+            album: match &self.route {
+                Route::Album(_) => self.album_cache.clone(),
+                _ => None,
+            },
+            artist: match &self.route {
+                Route::Artist(_) => self.artist_cache.clone(),
+                _ => None,
+            },
+            liked: match &self.route {
+                Route::Liked => self.liked_cache.clone(),
+                _ => None,
+            },
+            local: match &self.route {
+                Route::LocalFiles => self.local_cache.clone(),
+                _ => None,
+            },
             platform: self.backend.platform_info(),
             search_history: self.backend.search_history(),
             lyrics: self.lyrics.clone(),
             lyrics_error: self.lyrics_error.clone(),
-            saved_shows: self.saved_shows_cache.clone().unwrap_or_default(),
-            saved_audiobooks: self.saved_audiobooks_cache.clone().unwrap_or_default(),
-            show,
-            audiobook,
+            saved_shows,
+            saved_audiobooks,
+            show: match &self.route {
+                Route::Show(_) => self.show_cache.clone(),
+                _ => None,
+            },
+            audiobook: match &self.route {
+                Route::Audiobook(_) => self.audiobook_cache.clone(),
+                _ => None,
+            },
+        }
+    }
+
+    fn finish_local_scan(&mut self, result: BackendResult<Vec<Track>>) {
+        match &result {
+            Ok(tracks) => {
+                self.invalidate_snapshot();
+                self.push_toast(
+                    "Local scan complete",
+                    format!(
+                        "{} {} found",
+                        tracks.len(),
+                        if tracks.len() == 1 { "track" } else { "tracks" }
+                    ),
+                    None,
+                    None,
+                );
+            }
+            Err(err) => {
+                self.push_toast("Local scan failed", err.clone(), None, None);
+            }
+        }
+        self.local_scan = Some(result);
+    }
+
+    fn poll_local_scan(&mut self) {
+        let Some(folder) = self.local_scan_pending.clone() else {
+            return;
+        };
+        let result = self.backend.local_scan(&folder);
+        if let Err(err) = &result {
+            if is_loading_error(err) {
+                return;
+            }
+        }
+        self.local_scan_pending = None;
+        self.finish_local_scan(result);
+    }
+
+    pub(crate) fn apply_show_page(&mut self, page: ShowEpisodes) {
+        if let Some(Ok(details)) = self.show_cache.as_mut() {
+            details.episodes.extend(page.items);
+            details.next_offset = page.next_offset;
+            details.offset = page.offset;
+            details.limit = page.limit;
+            details.total_episodes = page.total;
+        }
+        self.snapshot_cache_at = self.now;
+    }
+
+    pub(crate) fn apply_audiobook_page(&mut self, page: ChapterPage) {
+        if let Some(Ok(details)) = self.audiobook_cache.as_mut() {
+            details.chapters.extend(page.items);
+            details.next_offset = page.next_offset;
+            details.offset = page.offset;
+            details.limit = page.limit;
+            details.total_chapters = page.total;
+        }
+        self.snapshot_cache_at = self.now;
+    }
+
+    fn poll_paging(&mut self) {
+        if let Some((id, offset)) = self.show_more_pending.clone() {
+            match self.backend.show_episodes(&id, offset, 50) {
+                Ok(page) => {
+                    self.show_more_pending = None;
+                    self.apply_show_page(page);
+                }
+                Err(err) if is_loading_error(&err) => {}
+                Err(err) => {
+                    self.show_more_pending = None;
+                    self.push_toast("Could not load more episodes", err, None, None);
+                }
+            }
+        }
+        if let Some((id, offset)) = self.audiobook_more_pending.clone() {
+            match self.backend.audiobook_chapters(&id, offset, 50) {
+                Ok(page) => {
+                    self.audiobook_more_pending = None;
+                    self.apply_audiobook_page(page);
+                }
+                Err(err) if is_loading_error(&err) => {}
+                Err(err) => {
+                    self.audiobook_more_pending = None;
+                    self.push_toast("Could not load more chapters", err, None, None);
+                }
+            }
         }
     }
 
@@ -1183,23 +1335,34 @@ impl SplineApp {
         if q.is_empty() || self.search_error.is_some() {
             return;
         }
-        let offset = self.search_results.as_ref().map_or(0, |r| r.items.len()) as u32;
         self.search_loading_more = true;
-        match self
-            .backend
-            .search_page(&q, self.search_filter.api_key(), offset, 10)
-        {
+    }
+
+    fn poll_search_more(&mut self) {
+        if !self.search_loading_more {
+            return;
+        }
+        let q = self.search_executed_query.clone();
+        let filter = self.search_executed_filter.unwrap_or(self.search_filter);
+        if q.is_empty() || self.search_query.trim() != q || self.search_filter != filter {
+            self.search_loading_more = false;
+            return;
+        }
+        let offset = self.search_results.as_ref().map_or(0, |r| r.items.len()) as u32;
+        match self.backend.search_page(&q, filter.api_key(), offset, 10) {
             Ok(page) => {
                 self.search_has_more = page.items.len() >= 10;
                 if let Some(results) = self.search_results.as_mut() {
                     results.items.extend(page.items);
                 }
+                self.search_loading_more = false;
             }
+            Err(err) if is_loading_error(&err) => {}
             Err(err) => {
+                self.search_loading_more = false;
                 self.search_error = Some(err);
             }
         }
-        self.search_loading_more = false;
     }
 
     fn update_search(&mut self, now: f64) {
@@ -1212,6 +1375,7 @@ impl SplineApp {
             self.search_loading = false;
             self.search_has_more = false;
             self.search_loading_more = false;
+            self.search_selected = usize::MAX;
             self.search_error = None;
             self.search_executed_query.clear();
             self.search_executed_filter = None;
@@ -1235,6 +1399,12 @@ impl SplineApp {
                     self.search_error =
                         Some("Search failed. Check your connection and try again.".into());
                     self.search_results = None;
+                    self.search_executed_query = q;
+                    self.search_executed_filter = Some(self.search_filter);
+                    self.search_loading = false;
+                    self.search_loading_more = false;
+                    self.search_selected = usize::MAX;
+                    self.search_scroll.offset = 0.0;
                 } else {
                     match self
                         .backend
@@ -1244,20 +1414,29 @@ impl SplineApp {
                             self.search_has_more = r.items.len() >= 10;
                             self.search_results = Some(r);
                             self.search_error = None;
+                            self.search_executed_query = q;
+                            self.search_executed_filter = Some(self.search_filter);
+                            self.search_loading = false;
+                            self.search_loading_more = false;
+                            self.search_selected = usize::MAX;
+                            self.search_scroll.offset = 0.0;
+                        }
+                        Err(e) if is_loading_error(&e) => {
+                            self.search_error = None;
                         }
                         Err(e) => {
                             self.search_error = Some(e);
                             self.search_results = None;
                             self.search_has_more = false;
+                            self.search_executed_query = q;
+                            self.search_executed_filter = Some(self.search_filter);
+                            self.search_loading = false;
+                            self.search_loading_more = false;
+                            self.search_selected = usize::MAX;
+                            self.search_scroll.offset = 0.0;
                         }
                     }
-                    self.search_loading_more = false;
                 }
-                self.search_executed_query = q;
-                self.search_executed_filter = Some(self.search_filter);
-                self.search_loading = false;
-                self.search_selected = usize::MAX;
-                self.search_scroll.offset = 0.0;
             }
         }
     }
@@ -2079,25 +2258,16 @@ impl SplineApp {
                     self.local_scan = Some(Err("Choose a local audio folder first.".into()));
                 } else {
                     let result = self.backend.local_scan(&folder);
-                    match &result {
-                        Ok(tracks) => {
-                            self.invalidate_snapshot();
-                            self.push_toast(
-                                "Local scan complete",
-                                format!(
-                                    "{} {} found",
-                                    tracks.len(),
-                                    if tracks.len() == 1 { "track" } else { "tracks" }
-                                ),
-                                None,
-                                None,
-                            );
+                    if let Err(err) = &result {
+                        if is_loading_error(err) {
+                            self.local_scan = None;
+                            self.local_scan_pending = Some(folder);
+                        } else {
+                            self.finish_local_scan(result);
                         }
-                        Err(err) => {
-                            self.push_toast("Local scan failed", err.clone(), None, None);
-                        }
+                    } else {
+                        self.finish_local_scan(result);
                     }
-                    self.local_scan = Some(result);
                 }
             }
             Action::ToggleMiniplayer => {
@@ -4455,6 +4625,42 @@ impl SplineApp {
     }
 }
 
+fn merge_show_details(
+    old: Option<&Result<ShowDetails, String>>,
+    fresh: ShowDetails,
+) -> ShowDetails {
+    if let Some(Ok(prev)) = old {
+        if prev.show.id == fresh.show.id && prev.episodes.len() > fresh.episodes.len() {
+            let mut merged = fresh;
+            merged.episodes = prev.episodes.clone();
+            merged.offset = prev.offset;
+            merged.limit = prev.limit;
+            merged.total_episodes = prev.total_episodes;
+            merged.next_offset = prev.next_offset;
+            return merged;
+        }
+    }
+    fresh
+}
+
+fn merge_audiobook_details(
+    old: Option<&Result<AudiobookDetails, String>>,
+    fresh: AudiobookDetails,
+) -> AudiobookDetails {
+    if let Some(Ok(prev)) = old {
+        if prev.audiobook.id == fresh.audiobook.id && prev.chapters.len() > fresh.chapters.len() {
+            let mut merged = fresh;
+            merged.chapters = prev.chapters.clone();
+            merged.offset = prev.offset;
+            merged.limit = prev.limit;
+            merged.total_chapters = prev.total_chapters;
+            merged.next_offset = prev.next_offset;
+            return merged;
+        }
+    }
+    fresh
+}
+
 fn screen_left(x: f32) -> f32 {
     x
 }
@@ -4656,6 +4862,32 @@ impl eframe::App for SplineApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
+        if self.frame_log {
+            let instant = std::time::Instant::now();
+            if let Some(last) = self.frame_last {
+                let ms = instant.duration_since(last).as_secs_f64() * 1000.0;
+                self.frame_count += 1;
+                self.frame_total_ms += ms;
+                if ms > self.frame_max_ms {
+                    self.frame_max_ms = ms;
+                }
+                if self.frame_count <= 3 {
+                    if ms > self.frame_warmup_max_ms {
+                        self.frame_warmup_max_ms = ms;
+                    }
+                } else {
+                    self.frame_settled_count += 1;
+                    self.frame_settled_total_ms += ms;
+                    if ms > self.frame_settled_max_ms {
+                        self.frame_settled_max_ms = ms;
+                    }
+                    if ms > 100.0 {
+                        self.frame_settled_over_100 += 1;
+                    }
+                }
+            }
+            self.frame_last = Some(instant);
+        }
         self.native.ensure_media_for_frame(frame);
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
         self.dt = dt;
@@ -4805,6 +5037,9 @@ impl eframe::App for SplineApp {
 
         self.handle_keys(&ctx);
         self.update_search(now);
+        self.poll_search_more();
+        self.poll_local_scan();
+        self.poll_paging();
 
         // Track change animations.
         let snap_before = self.backend.player_state();
@@ -5030,6 +5265,29 @@ impl eframe::App for SplineApp {
     }
 
     fn on_exit(&mut self) {
+        if self.frame_log {
+            let avg = if self.frame_count > 0 {
+                self.frame_total_ms / self.frame_count as f64
+            } else {
+                0.0
+            };
+            let settled_avg = if self.frame_settled_count > 0 {
+                self.frame_settled_total_ms / self.frame_settled_count as f64
+            } else {
+                0.0
+            };
+            eprintln!(
+                "spline: frame stats frames={} avg_ms={:.2} max_ms={:.2} warmup_max_ms={:.2} settled_frames={} settled_avg_ms={:.2} settled_max_ms={:.2} settled_over_100ms={}",
+                self.frame_count,
+                avg,
+                self.frame_max_ms,
+                self.frame_warmup_max_ms,
+                self.frame_settled_count,
+                settled_avg,
+                self.frame_settled_max_ms,
+                self.frame_settled_over_100
+            );
+        }
         self.native.shutdown();
     }
 

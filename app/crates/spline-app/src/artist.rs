@@ -5,6 +5,7 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense};
 use spline_core::theme::ThemeMode;
 
 use crate::app::{format_time, Snapshot, SplineApp};
+use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -24,14 +25,18 @@ impl SplineApp {
             self.paint_artist_skeleton(painter, page, now);
             return;
         }
-        let res = snap
-            .artist
-            .clone()
-            .unwrap_or_else(|| self.backend.get_artist(id));
+        let res = match snap.artist.clone() {
+            Some(res) => res,
+            None => self.backend.get_artist(id),
+        };
         let details = match res {
             Ok(d) => d,
             Err(e) => {
-                self.paint_page_error(ui, painter, page, "Could not load artist", &e);
+                if is_loading_error(&e) {
+                    self.paint_artist_skeleton(painter, page, now);
+                } else {
+                    self.paint_page_error(ui, painter, page, "Could not load artist", &e);
+                }
                 return;
             }
         };

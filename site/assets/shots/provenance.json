@@ -7,7 +7,7 @@
     "host": "Xvfb 1440x900x24, Linux",
     "viewport": "1440x900 window",
     "date": "2026-12-24",
-    "binary": "Final v0.1.1 release build (OAuth default redirect URI http://127.0.0.1:8989/login; app version 0.1.1).",
+    "binary": "Final v0.1.2 release build (non-blocking real backend worker; app version 0.1.2).",
     "set": "114 app screenshots recaptured from the final release binary; 2 harness PNGs kept (116 PNGs total). Site uses the 12 selected below.",
     "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
   },

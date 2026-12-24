@@ -6,6 +6,7 @@ use spline_core::models::{Album, Playlist, Track, TrackDisc};
 use spline_core::theme::ThemeMode;
 
 use crate::app::{format_time, Snapshot, SplineApp};
+use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -203,7 +204,11 @@ impl SplineApp {
         let view = match self.resolve_collection(snap, &which) {
             Ok(v) => v,
             Err(e) => {
-                self.paint_collection_error(ui, painter, page, &e);
+                if is_loading_error(&e) {
+                    self.paint_collection_skeleton(ui, painter, page, now);
+                } else {
+                    self.paint_collection_error(ui, painter, page, &e);
+                }
                 return;
             }
         };
