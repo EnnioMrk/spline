@@ -578,17 +578,14 @@ impl NeteaseSong {
     }
 
     fn artist_names(&self) -> String {
-        self.artists
-            .as_ref()
-            .map(|artists| {
-                artists
-                    .iter()
-                    .filter_map(|a| a.name.as_deref())
-                    .filter(|n| !n.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default()
+        self.artists.as_ref().map_or_default(|artists| {
+            artists
+                .iter()
+                .filter_map(|a| a.name.as_deref())
+                .filter(|n| !n.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
     }
 
     fn album_title(&self) -> &str {

@@ -28,7 +28,7 @@ struct WireImage {
 }
 
 fn image_url(images: &[WireImage]) -> String {
-    images.first().map(|i| i.url.clone()).unwrap_or_default()
+    images.first().map_or_default(|i| i.url.clone())
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -227,7 +227,7 @@ fn to_track(
         },
     };
     let cover = if album.cover.is_empty() {
-        album_wire.map(WireAlbum::cover).unwrap_or_default()
+        album_wire.map_or_default(WireAlbum::cover)
     } else {
         album.cover.clone()
     };
@@ -438,9 +438,9 @@ fn to_episode(wire: &WireEpisode, is_saved: Option<bool>) -> Episode {
             .unwrap_or_else(|| format!("spotify:episode:{id}")),
         name: wire.name.clone(),
         description: wire.description.clone(),
-        show_id: show.map(|s| s.id.clone()).unwrap_or_default(),
-        show_name: show.map(|s| s.name.clone()).unwrap_or_default(),
-        publisher: show.map(|s| s.publisher.clone()).unwrap_or_default(),
+        show_id: show.map_or_default(|s| s.id.clone()),
+        show_name: show.map_or_default(|s| s.name.clone()),
+        publisher: show.map_or_default(|s| s.publisher.clone()),
         cover,
         duration_ms: wire.duration_ms.unwrap_or(0),
         release_date: wire.release_date.clone(),
@@ -548,9 +548,9 @@ fn to_chapter(wire: &WireChapter) -> Chapter {
             .clone()
             .unwrap_or_else(|| format!("spotify:chapter:{id}")),
         name: wire.name.clone(),
-        audiobook_id: book.map(|b| b.id.clone()).unwrap_or_default(),
-        audiobook_name: book.map(|b| b.name.clone()).unwrap_or_default(),
-        publisher: book.map(|b| b.publisher.clone()).unwrap_or_default(),
+        audiobook_id: book.map_or_default(|b| b.id.clone()),
+        audiobook_name: book.map_or_default(|b| b.name.clone()),
+        publisher: book.map_or_default(|b| b.publisher.clone()),
         cover,
         duration_ms: wire.duration_ms.unwrap_or(0),
         release_date: wire.release_date.clone(),
@@ -721,14 +721,11 @@ pub fn parse_spotify_reference(input: &str) -> Option<SpotifyRef> {
     if host.ends_with("spotify.link") {
         return None;
     }
-    let segments: Vec<&str> = url
-        .path_segments()
-        .map(|segments| {
-            segments
-                .filter(|segment| !segment.is_empty() && !segment.starts_with("intl-"))
-                .collect()
-        })
-        .unwrap_or_default();
+    let segments: Vec<&str> = url.path_segments().map_or_default(|segments| {
+        segments
+            .filter(|segment| !segment.is_empty() && !segment.starts_with("intl-"))
+            .collect()
+    });
     let kind = segments.iter().find(|segment| allowed.contains(segment))?;
     let position = segments.iter().position(|segment| *segment == *kind)?;
     let id = segments.get(position + 1)?;
@@ -1435,21 +1432,17 @@ impl ApiClient {
             .map_err(|e| SpotifyError::Parse(format!("playlist {id}: {e}")))?;
         let playlist = wire.to_playlist(me_id, None);
         let editable = playlist.is_owned || wire.collaborative;
-        let track_list: Vec<Track> = wire
-            .tracks
-            .as_ref()
-            .map(|page| {
-                page.items
-                    .iter()
-                    .flatten()
-                    .filter_map(|item| item.track.as_ref())
-                    .map(|t| {
-                        let added = None;
-                        to_track(t, None, added, None)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let track_list: Vec<Track> = wire.tracks.as_ref().map_or_default(|page| {
+            page.items
+                .iter()
+                .flatten()
+                .filter_map(|item| item.track.as_ref())
+                .map(|t| {
+                    let added = None;
+                    to_track(t, None, added, None)
+                })
+                .collect()
+        });
         let mut playlist = playlist;
         playlist.track_count = track_list.len() as u32;
         playlist.duration_ms = Some(track_list.iter().map(|t| t.duration_ms).sum());
@@ -1574,8 +1567,7 @@ impl ApiClient {
         let raw_tracks = wire
             .tracks
             .as_ref()
-            .map(|p| p.items.iter().flatten().collect::<Vec<_>>())
-            .unwrap_or_default();
+            .map_or_default(|p| p.items.iter().flatten().collect::<Vec<_>>());
         let total: u64 = raw_tracks.iter().filter_map(|t| t.duration_ms).sum::<u64>();
         let mut album = album;
         if album.duration_ms.is_none() {
@@ -1629,14 +1621,14 @@ impl ApiClient {
             &format!("/artists/{id}/top-tracks"),
             &[("market", market.clone())],
         ) {
-            Ok(top_value) => serde_json::from_value::<WireTopTracks>(top_value)
-                .map(|top| {
+            Ok(top_value) => {
+                serde_json::from_value::<WireTopTracks>(top_value).map_or_default(|top| {
                     top.tracks
                         .iter()
                         .map(|t| to_track(t, None, None, None))
                         .collect()
                 })
-                .unwrap_or_default(),
+            }
             Err(_) => Vec::new(),
         };
         let albums_value = self.get(
@@ -1855,8 +1847,7 @@ impl ApiClient {
         let devices: Vec<WireDevice> = value
             .get("devices")
             .cloned()
-            .map(|v| serde_json::from_value(v).unwrap_or_default())
-            .unwrap_or_default();
+            .map_or_default(|v| serde_json::from_value(v).unwrap_or_default());
         Ok(devices.iter().map(WireDevice::to_device).collect())
     }
 
@@ -1915,36 +1906,32 @@ impl ApiClient {
 
     /// Start or resume playback.
     pub fn player_play(&self, device_id: Option<&str>, body: Option<&Value>) -> SpotifyResult<()> {
-        let query: Vec<(&str, String)> = device_id
-            .map(|id| vec![("device_id", id.to_string())])
-            .unwrap_or_default();
+        let query: Vec<(&str, String)> =
+            device_id.map_or_default(|id| vec![("device_id", id.to_string())]);
         self.put("/me/player/play", &query, body)?;
         Ok(())
     }
 
     /// Pause playback.
     pub fn player_pause(&self, device_id: Option<&str>) -> SpotifyResult<()> {
-        let query: Vec<(&str, String)> = device_id
-            .map(|id| vec![("device_id", id.to_string())])
-            .unwrap_or_default();
+        let query: Vec<(&str, String)> =
+            device_id.map_or_default(|id| vec![("device_id", id.to_string())]);
         self.put("/me/player/pause", &query, None)?;
         Ok(())
     }
 
     /// Skip to next track.
     pub fn player_next(&self, device_id: Option<&str>) -> SpotifyResult<()> {
-        let query: Vec<(&str, String)> = device_id
-            .map(|id| vec![("device_id", id.to_string())])
-            .unwrap_or_default();
+        let query: Vec<(&str, String)> =
+            device_id.map_or_default(|id| vec![("device_id", id.to_string())]);
         self.post("/me/player/next", &query, None)?;
         Ok(())
     }
 
     /// Skip to previous track.
     pub fn player_previous(&self, device_id: Option<&str>) -> SpotifyResult<()> {
-        let query: Vec<(&str, String)> = device_id
-            .map(|id| vec![("device_id", id.to_string())])
-            .unwrap_or_default();
+        let query: Vec<(&str, String)> =
+            device_id.map_or_default(|id| vec![("device_id", id.to_string())]);
         self.post("/me/player/previous", &query, None)?;
         Ok(())
     }
@@ -2459,8 +2446,8 @@ mod tests {
                 "audiobook"
             ]
         );
-        assert!(map_search_type("users").is_empty());
-        assert!(map_search_type("user").is_empty());
+        assert_eq!(map_search_type("users").len(), 0);
+        assert_eq!(map_search_type("user").len(), 0);
         assert_eq!(map_search_type("songs"), vec!["track"]);
         assert_eq!(map_search_type("tracks"), vec!["track"]);
         assert_eq!(map_search_type("artists"), vec!["artist"]);

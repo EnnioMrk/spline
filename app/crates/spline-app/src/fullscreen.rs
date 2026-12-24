@@ -867,12 +867,7 @@ impl SplineApp {
                 "Report lyrics",
                 egui_phosphor::regular::FLAG,
                 Action::OpenDialog(DialogKind::ReportLyrics {
-                    track_uri: snap
-                        .player
-                        .track
-                        .as_ref()
-                        .map(|t| t.uri.clone())
-                        .unwrap_or_default(),
+                    track_uri: snap.player.track.as_ref().map_or_default(|t| t.uri.clone()),
                 }),
             ));
             self.open_context_menu(pos2(prov_rect.left(), notch.bottom() + 4.0), items, now);

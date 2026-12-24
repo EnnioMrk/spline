@@ -216,7 +216,7 @@ impl AuthManager {
     /// Auth event log, oldest first.
     #[must_use]
     pub fn events(&self) -> Vec<AuthEvent> {
-        self.events.lock().map(|e| e.clone()).unwrap_or_default()
+        self.events.lock().map_or_default(|e| e.clone())
     }
 
     fn push_event(&self, kind: &str, message: impl Into<String>) {

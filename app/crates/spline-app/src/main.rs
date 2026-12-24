@@ -12,7 +12,6 @@
     clippy::match_same_arms,
     clippy::collapsible_if,
     clippy::collapsible_else_if,
-    clippy::map_unwrap_or,
     clippy::manual_let_else,
     clippy::bool_to_int_with_if,
     clippy::nonminimal_bool,

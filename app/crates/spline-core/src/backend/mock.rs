@@ -330,8 +330,7 @@ impl MockBackend {
             return self
                 .playlist_details
                 .get(id)
-                .map(|d| d.track_list.clone())
-                .unwrap_or_default();
+                .map_or_default(|d| d.track_list.clone());
         }
         if let Some(id) = context_uri.strip_prefix("spotify:album:") {
             return self
@@ -753,9 +752,7 @@ impl Backend for MockBackend {
         } else {
             self.find_playable(uri)
         };
-        let mut ctx_uri = context
-            .map(std::string::ToString::to_string)
-            .unwrap_or_default();
+        let mut ctx_uri = context.map_or_default(std::string::ToString::to_string);
         if is_context {
             ctx_uri = uri.to_string();
             track = self.context_list(uri).into_iter().next();

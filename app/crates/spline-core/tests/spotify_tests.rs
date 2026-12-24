@@ -446,9 +446,9 @@ fn search_maps_all_types_and_supports_paging() {
     // Every filter maps to a valid live type list; users never sends type=user.
     server.clear_requests();
     let users = backend.search_page("neon", "users", 0, 10).unwrap();
-    assert!(users.items.is_empty());
+    assert_eq!(users.items.len(), 0);
     assert!(users.partial_warning.is_some());
-    assert!(server.requests().is_empty());
+    assert_eq!(server.requests().len(), 0);
 
     for (filter, expected) in [
         ("songs", "track"),
@@ -1063,7 +1063,7 @@ fn real_backend_without_credentials_returns_not_configured() {
     let info = backend.platform_info();
     assert!(info.native);
     assert_eq!(info.capabilities.get("spotify"), Some(&false));
-    assert!(backend.search_history().recent_queries.is_empty());
+    assert_eq!(backend.search_history().recent_queries.len(), 0);
 }
 
 #[test]

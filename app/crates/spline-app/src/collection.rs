@@ -224,19 +224,19 @@ impl SplineApp {
         let tint_rgb = if view.is_liked_page {
             [0x31, 0x57, 0xff]
         } else {
-            self.covers
-                .average_color(&ctx, &view.cover)
-                .map(|rgb| {
+            self.covers.average_color(&ctx, &view.cover).map_or_else(
+                || {
+                    let col = self.theme.accent;
+                    [col.r, col.g, col.b]
+                },
+                |rgb| {
                     [
                         rgb[0].saturating_add(18),
                         rgb[1].saturating_add(18),
                         rgb[2].saturating_add(18),
                     ]
-                })
-                .unwrap_or_else(|| {
-                    let col = self.theme.accent;
-                    [col.r, col.g, col.b]
-                })
+                },
+            )
         };
         let tint_alpha = if self.theme_mode == ThemeMode::Light {
             0.26
@@ -1360,8 +1360,7 @@ fn format_added(added_at: Option<u64>, now_secs: f64) -> String {
         // System epoch based timestamps from fixtures are compared to wall clock.
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(wall_ms)
+            .map_or(wall_ms, |d| d.as_millis() as i64)
     } else {
         now_ms
     };

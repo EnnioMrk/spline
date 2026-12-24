@@ -1018,7 +1018,7 @@ mod tests {
             1.0,
         );
         assert!(dlg.visibility_public);
-        assert!(dlg.cover_data.is_empty());
-        assert!(dlg.cover_name.is_empty());
+        assert_eq!(dlg.cover_data.len(), 0);
+        assert_eq!(dlg.cover_name.len(), 0);
     }
 }

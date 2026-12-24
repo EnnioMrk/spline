@@ -39,7 +39,7 @@ fn mock_search_page_slices_search_results() {
     assert_eq!(page.items[0].uri, all.items[1].uri);
     assert_eq!(page.source.as_deref(), Some("spline-mock"));
     let past_end = b.search_page("glass", "all", 999, 10).unwrap();
-    assert!(past_end.items.is_empty());
+    assert_eq!(past_end.items.len(), 0);
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn mock_auth_status_login_logout_events() {
     assert!(status.authenticated);
     assert_eq!(status.user_name.as_deref(), Some("Alex Rivera"));
     assert_eq!(status.product.as_deref(), Some("premium"));
-    assert!(b.auth_events().is_empty());
+    assert_eq!(b.auth_events().len(), 0);
     b.logout().unwrap();
     assert!(!b.auth_status().authenticated);
     assert_eq!(b.auth_events().last().unwrap().kind, "logout");
@@ -63,7 +63,7 @@ fn mock_library_and_catalog_details_are_realistic() {
     let b = MockBackend::new();
     let artist = b.get_artist("nova").unwrap();
     assert!(artist.latest_release.is_some());
-    assert!(!artist.popular_tracks.is_empty());
+    assert_ne!(artist.popular_tracks.len(), 0);
     let album = b.get_album("glass-hours").unwrap();
     assert_eq!(album.track_list.len(), 10);
     assert_eq!(album.album.track_count, 10);
@@ -72,8 +72,8 @@ fn mock_library_and_catalog_details_are_realistic() {
     assert!(local.iter().all(|t| t.is_local));
     let lib = b.library_state();
     assert_eq!(lib.local_files.unwrap().len(), 3);
-    assert!(!lib.albums.is_empty());
-    assert!(!lib.artists.is_empty());
+    assert_ne!(lib.albums.len(), 0);
+    assert_ne!(lib.artists.len(), 0);
 }
 
 #[test]

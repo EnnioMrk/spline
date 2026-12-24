@@ -214,7 +214,7 @@ mod tests {
             ] {
                 let got = t(lang, key);
                 assert_ne!(got, key, "{lang} should translate {key}");
-                assert!(!got.is_empty());
+                assert_ne!(got.len(), 0);
             }
         }
     }

@@ -281,16 +281,8 @@ impl SplineApp {
         );
 
         let player = backend.player_state();
-        let first_uri = player
-            .track
-            .as_ref()
-            .map(|t| t.uri.clone())
-            .unwrap_or_default();
-        let first_cover = player
-            .track
-            .as_ref()
-            .map(|t| t.cover.clone())
-            .unwrap_or_default();
+        let first_uri = player.track.as_ref().map_or_default(|t| t.uri.clone());
+        let first_cover = player.track.as_ref().map_or_default(|t| t.cover.clone());
         let settings = Settings {
             theme_mode,
             ..Settings::default()
@@ -662,7 +654,7 @@ impl SplineApp {
                 "blend" => DialogKind::BlendSettings,
                 "stats" => DialogKind::StatsNerds,
                 "report" => DialogKind::ReportLyrics {
-                    track_uri: track.map(|t| t.uri).unwrap_or_default(),
+                    track_uri: track.map_or_default(|t| t.uri),
                 },
                 "aboutartist" | "artist-about" => DialogKind::AboutArtist {
                     artist_id: "nova".into(),
@@ -1978,7 +1970,7 @@ impl SplineApp {
                 }
                 if count > 0 {
                     let desc = if count == 1 {
-                        tracks.first().map(|t| t.name.clone()).unwrap_or_default()
+                        tracks.first().map_or_default(|t| t.name.clone())
                     } else {
                         format!("{count} tracks")
                     };
@@ -5276,9 +5268,9 @@ mod tests {
     fn empty_library_has_liked_playlist_and_no_items() {
         let lib = empty_library();
         assert_eq!(lib.liked.id, "liked");
-        assert!(lib.playlists.is_empty());
-        assert!(lib.albums.is_empty());
-        assert!(lib.artists.is_empty());
+        assert_eq!(lib.playlists.len(), 0);
+        assert_eq!(lib.albums.len(), 0);
+        assert_eq!(lib.artists.len(), 0);
         assert!(lib.local_files.is_none());
     }
 

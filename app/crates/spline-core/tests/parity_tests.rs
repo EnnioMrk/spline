@@ -718,7 +718,7 @@ fn mock_podcast_and_audiobook_parity() {
     backend.save_audiobook(saved_book.clone()).unwrap();
     assert_eq!(backend.saved_audiobooks().unwrap().len(), 1);
     backend.remove_audiobook(saved_book).unwrap();
-    assert!(backend.saved_audiobooks().unwrap().is_empty());
+    assert_eq!(backend.saved_audiobooks().unwrap().len(), 0);
     assert!(!backend.is_saved(&book.uri));
     assert!(backend.audiobook("missing").is_err());
 }
@@ -944,7 +944,7 @@ fn dsp_math_works_on_public_api_with_synthetic_pcm() {
     );
     let mut samples = vec![0.1_f64; 512];
     chain.process(&mut samples);
-    assert!(!samples.is_empty());
+    assert_ne!(samples.len(), 0);
     assert!(samples.iter().all(|s| s.abs() <= 1.0));
 }
 

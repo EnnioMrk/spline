@@ -204,8 +204,7 @@ impl SplineApp {
         let results_items: Vec<SearchItem> = self
             .search_results
             .as_ref()
-            .map(|r| r.items.clone())
-            .unwrap_or_default();
+            .map_or_default(|r| r.items.clone());
         let show_history = q.is_empty();
         let show_error = self.search_error.is_some() && !q.is_empty();
         let show_loading = pending && !show_error;

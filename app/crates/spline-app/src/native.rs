@@ -533,12 +533,16 @@ impl Native {
         let Some(controls) = self.media.as_mut() else {
             return;
         };
-        let volume = if state.muted {
-            0.0
-        } else {
-            state.volume.clamp(0.0, 1.0)
-        };
-        let _ = controls.set_volume(volume);
+        // souvlaki exposes set_volume only on the Linux/MPRIS backend.
+        #[cfg(target_os = "linux")]
+        {
+            let volume = if state.muted {
+                0.0
+            } else {
+                state.volume.clamp(0.0, 1.0)
+            };
+            let _ = controls.set_volume(volume);
+        }
         if let Some(track) = track {
             let artist = track
                 .artists
@@ -706,7 +710,7 @@ mod tests {
         let previous = hotkey_binding(HotkeyAction::Previous);
         let toggle = hotkey_binding(HotkeyAction::ToggleWindow);
         assert_eq!(play.key, Code::MediaPlayPause);
-        assert!(play.mods.is_empty());
+        assert_eq!(play.mods, Modifiers::empty());
         assert_eq!(next.key, Code::MediaTrackNext);
         assert_eq!(previous.key, Code::MediaTrackPrevious);
         assert_eq!(toggle.key, Code::KeyS);

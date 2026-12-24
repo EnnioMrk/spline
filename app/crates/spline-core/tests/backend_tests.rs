@@ -32,7 +32,7 @@ fn mock_starts_with_fixture_track_and_paused() {
     assert!(state.context.is_some());
     let queue = backend.queue_state();
     assert!(queue.current.is_some());
-    assert!(!queue.next.is_empty());
+    assert_ne!(queue.next.len(), 0);
     assert!(queue.can_reorder);
 }
 
@@ -83,7 +83,7 @@ fn mock_next_advances_queue_and_back_restores() {
     let next_uri = b.queue_state().next[0].track.uri.clone();
     b.next().unwrap();
     assert_eq!(b.player_state().track.unwrap().uri, next_uri);
-    assert!(!b.queue_state().previous.is_empty());
+    assert_ne!(b.queue_state().previous.len(), 0);
     assert_eq!(b.player_state().context.as_ref().unwrap().kind, "album");
 
     // Back within 3 seconds goes to the previous track.
@@ -321,8 +321,8 @@ fn mock_catalog_home_search_lyrics_user() {
     assert_eq!(album.album.album_type, "album");
 
     let artist = b.get_artist("nova").unwrap();
-    assert!(!artist.popular_tracks.is_empty());
-    assert!(!artist.albums.is_empty());
+    assert_ne!(artist.popular_tracks.len(), 0);
+    assert_ne!(artist.albums.len(), 0);
     assert!(artist.latest_release.is_some());
 
     assert!(b.get_track("glass-01-word").unwrap().is_some());
@@ -343,7 +343,7 @@ fn mock_catalog_home_search_lyrics_user() {
     assert_eq!(b.search("", "all").unwrap().items.len(), 0);
     let artists_only = b.search("nova", "artists").unwrap();
     assert!(artists_only.items.iter().all(|i| i.kind == "artist"));
-    assert!(!artists_only.items.is_empty());
+    assert_ne!(artists_only.items.len(), 0);
     assert!(b
         .search("alex", "users")
         .unwrap()
@@ -374,7 +374,7 @@ fn mock_catalog_home_search_lyrics_user() {
 #[test]
 fn mock_search_history_and_report_validation() {
     let mut b = MockBackend::new();
-    assert!(b.search_history().recent_queries.is_empty());
+    assert_eq!(b.search_history().recent_queries.len(), 0);
     b.add_search_history("glass", None);
     b.add_search_history(
         "nova",
@@ -383,7 +383,7 @@ fn mock_search_history_and_report_validation() {
     assert_eq!(b.search_history().recent_queries.len(), 2);
     assert_eq!(b.search_history().recent_items.len(), 1);
     b.clear_search_history();
-    assert!(b.search_history().recent_queries.is_empty());
+    assert_eq!(b.search_history().recent_queries.len(), 0);
 
     let report = LyricsReport {
         track_uri: "spotify:track:glass-01-word".into(),

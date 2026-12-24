@@ -452,8 +452,7 @@ impl SplineApp {
                     snap.player
                         .track
                         .as_ref()
-                        .map(|t| t.name.clone())
-                        .unwrap_or_default(),
+                        .map_or_default(|t| t.name.clone()),
                 ),
             ),
             DialogKind::StatsNerds => (
@@ -661,10 +660,10 @@ impl SplineApp {
                 match std::fs::read(&path) {
                     Ok(bytes) => {
                         dlg.cover_data = bytes;
-                        dlg.cover_name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "cover.jpg".into());
+                        dlg.cover_name = path.file_name().map_or_else(
+                            || "cover.jpg".into(),
+                            |n| n.to_string_lossy().to_string(),
+                        );
                         dlg.error.clear();
                     }
                     Err(e) => {
@@ -1133,8 +1132,7 @@ impl SplineApp {
         let sources = snap
             .home
             .as_ref()
-            .map(|h| h.source_choices.clone())
-            .unwrap_or_default();
+            .map_or_default(|h| h.source_choices.clone());
         field_label(
             painter,
             pos2(inner.left(), top),
@@ -1446,32 +1444,25 @@ impl SplineApp {
             "Track",
             p.track
                 .as_ref()
-                .map(|t| t.name.clone())
-                .unwrap_or_else(|| "None".into()),
+                .map_or_else(|| "None".into(), |t| t.name.clone()),
         ));
         rows.push((
             "Artist",
-            p.track
-                .as_ref()
-                .map(|t| {
-                    t.artists
-                        .iter()
-                        .map(|a| a.name.clone())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default(),
+            p.track.as_ref().map_or_default(|t| {
+                t.artists
+                    .iter()
+                    .map(|a| a.name.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }),
         ));
         rows.push((
             "Album",
-            p.track
-                .as_ref()
-                .map(|t| t.album.name.clone())
-                .unwrap_or_default(),
+            p.track.as_ref().map_or_default(|t| t.album.name.clone()),
         ));
         rows.push((
             "Track URI",
-            p.track.as_ref().map(|t| t.uri.clone()).unwrap_or_default(),
+            p.track.as_ref().map_or_default(|t| t.uri.clone()),
         ));
         rows.push(("Duration", format_time(p.duration_ms)));
         rows.push(("Progress", format_time(p.progress_ms)));
@@ -1498,15 +1489,11 @@ impl SplineApp {
             "Context",
             p.context
                 .as_ref()
-                .map(|c| format!("{} ({})", c.name, c.kind))
-                .unwrap_or_else(|| "None".into()),
+                .map_or_else(|| "None".into(), |c| format!("{} ({})", c.name, c.kind)),
         ));
         rows.push((
             "Context URI",
-            p.context
-                .as_ref()
-                .map(|c| c.uri.clone())
-                .unwrap_or_default(),
+            p.context.as_ref().map_or_default(|c| c.uri.clone()),
         ));
         rows.push((
             "Explicit",
@@ -1855,14 +1842,16 @@ impl SplineApp {
                 .auth_status()
                 .product
                 .or_else(|| profile.product.clone())
-                .map(|p| {
-                    let mut chars = p.chars();
-                    match chars.next() {
-                        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
-                        None => "Spotify".into(),
-                    }
-                })
-                .unwrap_or_else(|| "Spotify".into());
+                .map_or_else(
+                    || "Spotify".into(),
+                    |p| {
+                        let mut chars = p.chars();
+                        match chars.next() {
+                            Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+                            None => "Spotify".into(),
+                        }
+                    },
+                );
             ui::text_left(
                 &painter,
                 Rect::from_min_size(
@@ -2131,8 +2120,7 @@ impl SplineApp {
             .as_ref()
             .ok()
             .and_then(|u| u.product.clone())
-            .map(|p| capitalize_label(&p))
-            .unwrap_or_else(|| "Spotify".into());
+            .map_or_else(|| "Spotify".into(), |p| capitalize_label(&p));
         let (row, ny) = settings_row(
             p,
             area,
@@ -2157,8 +2145,7 @@ impl SplineApp {
             .as_ref()
             .ok()
             .and_then(|u| u.followers)
-            .map(format_commas)
-            .unwrap_or_else(|| "Not shared".into());
+            .map_or_else(|| "Not shared".into(), format_commas);
         let (row, ny) = settings_row(
             p,
             area,

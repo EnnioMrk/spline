@@ -181,11 +181,7 @@ impl StreamingEngine {
 
     #[must_use]
     pub fn status(&self) -> EngineStatus {
-        self.shared
-            .status
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default()
+        self.shared.status.lock().map_or_default(|s| s.clone())
     }
 
     /// Apply new DSP settings to the running player without restarting.

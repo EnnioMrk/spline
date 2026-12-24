@@ -294,7 +294,7 @@ mod imp {
 
         #[must_use]
         pub fn status(&self) -> LocalStatus {
-            self.status.lock().map(|st| st.clone()).unwrap_or_default()
+            self.status.lock().map_or_default(|st| st.clone())
         }
 
         /// Decode-check a file without opening an audio device.
