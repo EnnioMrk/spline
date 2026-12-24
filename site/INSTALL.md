@@ -37,30 +37,20 @@ secondary **Release notes** link.
 - Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
   `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
   `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- v0.2.2 keeps the same direct file names as v0.2.1. Until the v0.2.2 CI
-  artifacts replace the v0.2.1 files in `site/download/` and `SHA256SUMS` is
-  refreshed, the files currently served and the sizes/SHA-256 values in the
-  table below are **v0.2.1 placeholders**. Do not treat the old `SHA256SUMS`
-  as v0.2.2; refresh and verify after the v0.2.2 artifacts are attached.
-- Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
-  `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
-  `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- File sizes: the page reads `Content-Length` on load and also shows the
-  refreshed static values after the v0.2.2 files are attached. SHA-256
-  checksums are published at `https://spline.ennio.vip/download/SHA256SUMS`.
-  Verify a download with `sha256sum -c SHA256SUMS` on macOS/Linux or
+- File sizes for v0.2.2 are listed below; the page also reads `Content-Length`
+  on load. SHA-256 checksums are published at
+  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
+  `sha256sum -c SHA256SUMS` on macOS/Linux or
   `Get-FileHash <file> -Algorithm SHA256` on Windows.
 
-The table below records the v0.2.1 placeholder values. Replace it (and the
-site size labels) with the v0.2.2 sizes and hashes after the new artifacts and
-`SHA256SUMS` are attached.
+v0.2.2 sizes and SHA-256 checksums:
 
 | File | Bytes | Display size | SHA-256 |
 | --- | ---: | --- | --- |
-| `spline-macos-universal.tar.gz` | 22,940,691 | 21.9 MB | `c9317e8cb1a615b022303c78d71c38d665f2bf56e783d5a812e8caf21c81068c` |
-| `spline-windows-x64.zip` | 12,054,004 | 11.5 MB | `f3298b58a114b476d22d3cab2b9fafdf616dc842f836cc31552ac34a3e87dc09` |
-| `spline-linux-x64.tar.gz` | 13,934,967 | 13.3 MB | `0882c6d558b5fd96c57a116a56f63ff160bcf344e45f74ba179f2fbe05d8b1cd` |
-| `SHA256SUMS` | 275 | — | v0.2.1 hashes above (refresh for v0.2.2) |
+| `spline-macos-universal.tar.gz` | 22,963,004 | 21.9 MB | `de440050c545c33444c7c6e959cb0608812e7c0dab555c511b16c8a2d119fe0b` |
+| `spline-windows-x64.zip` | 12,065,629 | 11.5 MB | `ee9ab8003ce8b318bb8ec1a72c848885a83103d950da7d8ea971bd46bd4bad9c` |
+| `spline-linux-x64.tar.gz` | 13,944,575 | 13.3 MB | `9acba761f4f3d3fa00d7cb7a30460ccc4d1d18ede09521b2096bdb3568d0fd21` |
+| `SHA256SUMS` | 275 | — | file SHA-256 `072d35fba32921395868270a5c0d6da79c2b0668e7bbd78272e550f7db6872ce` (contains the three file hashes above) |
 
 - The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
 - Release notes: https://github.com/EnnioMrk/spline/releases/latest.
