@@ -1,0 +1,58 @@
+/* Spline theme shell.
+   Native Spotify stays completely untouched by default. Native chrome is hidden
+   only while the extension has rendered its overlay and marked the document as
+   data-spline-state="active". On fail-safe, sign-out, or recovery the extension
+   sets data-spline-state="released" and native UI is visible again. Never remove
+   native roots; only hide them while the Spline extension is healthy. */
+
+/* Paint the boot canvas from the Spicetify color scheme before Spline paints. */
+:root {
+  background-color: var(--spice-main, #090c14);
+}
+
+/* Hide native Spotify chrome only while the extension is active.
+   Do not depend on a single historical root id: Spotify has shipped several
+   wrappers around .Root__top-container. */
+html[data-spline-state="active"] .Root__top-container > *,
+html[data-spline-state="active"] :is(#main, #app, [data-testid="main"], [data-testid="root"], .Root__top-container) > * {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Suppress known native leak layers while the extension is healthy. */
+html[data-spline-state="active"] [data-testid="snackbar"],
+html[data-spline-state="active"] .notistack-SnackbarContainer,
+html[data-spline-state="active"] [data-testid="global-nav-bar"] {
+  display: none !important;
+}
+
+/* The Spline extension owns the viewport only while its state is active. A
+   stale or failed host must never cover the restored native Spotify UI. */
+#spline-root {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+}
+
+html:not([data-spline-state="active"]) #spline-root {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+html[data-spline-state="active"] #spline-root {
+  display: block !important;
+  pointer-events: auto;
+  background-color: var(--spice-main, #090c14);
+}
+
+/* Neutralize Spotify focus rings behind the host only while active. */
+html[data-spline-state="active"] :is(#main, #app, [data-testid="main"], [data-testid="root"], .Root__top-container):focus-within {
+  outline: none;
+}
+
+#spline-root,
+#spline-root * {
+  box-sizing: border-box;
+}

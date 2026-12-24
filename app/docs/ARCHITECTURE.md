@@ -1,0 +1,249 @@
+# Spline desktop architecture
+
+Spline desktop is a pure Rust native application. It renders with
+`eframe`/`egui` on the `wgpu` backend. There is no HTML, no JavaScript, no
+React, no Tauri and no webview. The UI and the core state run in one process.
+
+## Workspace
+
+```
+app/
+  Cargo.toml                  Cargo workspace (spline-core + spline-app)
+  crates/
+    spline-core/              UI-agnostic core library
+      src/models.rs           Normalized model structs (wire-compatible with types.ts)
+      src/backend/mod.rs      Backend trait + mock/real selection
+      src/backend/mock.rs     MockBackend (fixture data, full player/queue/library logic)
+      src/backend/real.rs     RealBackend stubs (return "not configured")
+      src/fixtures.rs         Fixture catalog, playlists, lyrics generator, SVG art
+      src/theme.rs            color.ini parser, theme tokens, layout metrics
+      src/cover.rs            SVG data-URI rasterizer (resvg/usvg)
+      src/storage.rs          Keyring-style secret store + JSON KV store
+      tests/                  Backend and theme integration tests
+    spline-app/               Native binary (`spline`)
+      src/main.rs             eframe entry point, window options, identity
+      src/app.rs              Shell, rail, header, pages, player bar, queue
+      src/fonts.rs            Roboto Flex + Montserrat + Phosphor setup
+      src/covers.rs           Cover texture cache (resvg + image crate)
+      src/effects.rs          egui_wgpu custom paint callback
+      src/ribbon.wgsl         Prism ribbon shader
+  assets/
+    fonts/                    RobotoFlex.ttf, Montserrat.ttf (converted from woff2)
+    icon.png                  Window/app icon
+  docs/                       Architecture, Android notes, screenshots
+  scripts/android-build.sh    Optional Android helper (unverified)
+```
+
+## Data flow
+
+1. `main.rs` chooses the backend: real Spotify by default; mock only with
+   `SPLINE_BACKEND=mock`, `SPLINE_DEMO=1`, or `--demo`. `SPLINE_MOCK_SIGNED_OUT=1`
+   starts the mock signed out for the auth gate. `SPLINE_THEME=dark|light`
+   chooses the theme mode.
+2. `SplineApp` owns `Box<dyn Backend>`, the parsed `ThemeTokens`, the layout
+   metrics, the current route, the auth gate state, and the cover cache. Each
+   frame `sync_auth` polls auth events and any non-blocking login. While
+   signed out, a full-window sign-in gate replaces the shell. Snapshot data is
+   cached for 4 seconds and invalidated by actions so blocking API fetches do
+   not run on every frame.
+3. Each frame calls `backend.tick(elapsed_ms)` for player progress, then reads
+   snapshots (`player_state`, `queue_state`, `library_state`, `home`, profile,
+   active playlist) and paints the shell.
+4. User input calls backend methods directly (`toggle_play`, `next`, `seek`,
+   `play_uri`, `set_liked`, `playlist_get`, `search`, ...). There is no IPC and
+   no event bus. The next frame reads the new state.
+5. `CoverCache` lazily rasterizes SVG data URIs with `resvg` (via
+   `spline-core::cover`) and uploads `egui` textures. Local raster paths decode
+   with `image`.
+6. `PrismRibbonCallback` is an `egui_wgpu::CallbackTrait` implementation. Its
+   pipeline is registered once in `Renderer::callback_resources`; every frame
+   updates a uniform buffer and draws one fullscreen triangle inside the page
+   panel rect. A painter fallback runs if wgpu is unavailable.
+
+## Component map to the original extension (`src/`)
+
+| Native file / item | Extension source | Notes |
+| --- | --- | --- |
+| `spline-core/src/models.rs` | `src/model/types.ts` | One Rust struct per TS interface; camelCase serde fields match the TS shape |
+| `spline-core/src/backend/mod.rs` | `src/model/adapter.ts` | One trait method group per adapter (player, queue, library, playlists, catalog, home, search, lyrics, user, platform) |
+| `spline-core/src/backend/mock.rs` | `src/harness/fakeAdapters.ts` | Mock player, queue, library, playlists, search history, lyrics branches |
+| `spline-core/src/fixtures.rs` | `src/harness/fixtures.ts` | 6 artists, 8 albums, 51 tracks, 4 playlists, liked tracks, local files, home mixes/shelves, SVG art, lyrics pool |
+| `spline-core/src/theme.rs` | `src/ui/tokens.css`, `theme/color.ini` | Parses `[Base]` (dark) and `[Light]`; layout metrics from shell CSS |
+| `spline-core/src/cover.rs` | `src/assets.ts`, cover handling | `resvg` rasterization of fixture SVG covers |
+| `spline-core/src/storage.rs` | `src/host/storage.ts` | KV store and keyring-style secret store interface |
+| `spline-app/src/app.rs` shell | `src/app/AppFrame.tsx` | 6px inset, rounded shell, 56px rail + main column |
+| `paint_rail` | `src/app/AppFrame.tsx` `SidebarRail` | 44x36 nav buttons, divider, 40x40 playlist covers, avatar |
+| `paint_header` | `src/app/WindowControls.tsx`, `HeaderBar` | History island, dark window controls capsule (26px buttons), drag region, double-click maximize |
+| `paint_home` | `src/scenes/HomeScene.tsx` | Greeting, display heading, mix cards with play buttons, shelves in two columns |
+| `paint_library` | `src/scenes/LibraryScene.tsx` | Playlist and album columns with cover rows |
+| `paint_search` | `src/app/SearchOverlay.tsx` | Search input via `egui::TextEdit`, live mock search results |
+| `paint_playlist` | `src/scenes/CollectionScene.tsx` | Playlist header, play button, track rows with current-track highlight |
+| `paint_queue` | `src/app/QueueDrawer.tsx` | Right-side queue drawer (current + next items, click to play) |
+| `paint_player` | `src/app/MiniPlayer.tsx` | 66px bar: cover, title/byline, like, shuffle, prev, play, next, repeat, timeline seek, queue toggle, mute, volume |
+| `spline-app/src/fonts.rs` | `src/ui/tokens.css` font faces | Roboto Flex (body), Montserrat (display/time), Phosphor icons (regular/bold/fill) |
+| `spline-app/src/covers.rs` | `src/ui` cover layers | Texture cache keyed by cover URL |
+| `spline-app/src/effects.rs`, `ribbon.wgsl` | `src/effects/PrismRibbons.tsx` | wgpu custom callback; `LyricsCanvas.tsx` will follow the same callback path |
+| `spline-app/src/main.rs` window | `src/app/WindowControls.tsx`, `src/host` | Frameless transparent window, identity `Spline`, app id `vip.ennio.spline` |
+
+State that the extension keeps in `src/stores/app.ts` (route, dialogs,
+settings) is reduced in strand s1 to the route, theme mode, queue drawer flag
+and search query held by `SplineApp`. Dialog hosts, context menus, toasts and
+keyboard shortcut configuration are future strands.
+
+## Shell geometry
+
+`LayoutMetrics::default()` in `spline-core/src/theme.rs` encodes the CSS
+constants:
+
+- transparent inset: 6px, shell corner radius: 12px
+- rail width: 56px
+- header height: 28px, column gap: 4px
+- page panel corner radius: 14px
+- player bar height: 66px, corner radius: 14px
+- cover radius: 8px, control radius: 8px, rail item 44x36 radius 9px
+- window capsule: 32px high with 26px buttons (minimize, maximize/restore,
+  fullscreen, close)
+
+The window is created with `decorations = false` and `transparent = true`.
+The outer 6px margin stays transparent; the shell paints `--sp-bg` with a
+12px radius. Window dragging starts from the free header area
+(`ViewportCommand::StartDrag`); double-click toggles maximize.
+
+## Theme
+
+`theme/color.ini` is parsed at runtime (`SPLINE_THEME_PATH`, then
+`./theme/color.ini`, then ancestors of the executable). If no file is found,
+the binary uses the copy embedded at compile time. `[Base]` is the dark theme,
+`[Light]` is the light theme. Missing palette entries use the tokens from
+`src/ui/tokens.css`. Clicking the settings icon in the rail switches dark and
+light live to prove token loading.
+
+## Mock backend and real backend
+
+`MockBackend` implements every adapter method: playback/tick/auto-next,
+repeat modes, shuffle/volume/mute, queue add/remove/reorder/undo, library
+likes/albums/artists, playlist CRUD and reorder, catalog albums/artists/tracks,
+home mixes/shelves, search + history, lyrics branches (`-word`, `-inst`,
+`-none`, `-err`), profile, and platform info. `RealBackend` returns
+`not configured: Spotify credentials are missing...` for data methods.
+
+The future real implementation replaces only the backend. The reference
+player at `/tmp/ref-spotify-player` uses `librespot` (Connect/playback) and
+`rspotify` (Web API). Its `Cargo.toml` dependency set and auth flow define the
+interface: OAuth/token storage through `spline-core::storage`, Web API calls
+for catalog/library/playlists/home/search, librespot for playback, and a
+provider layer for lyrics (LRCLIB / NetEase / Apple Music, corresponding to
+`src/spicetify/*`).
+
+## UI parity status (strand s4)
+
+The full scene/overlay implementation lives in `crates/spline-app/src/{app,home,search,library,collection,artist,queue,fullscreen,overlays,ui,state}.rs`:
+shell, rail, header, mini player, home, search overlay, library, playlist,
+album, liked, artist, local files, queue drawer, fullscreen player + lyrics,
+settings modal (Account, Appearance, Playback, Shortcuts, About), profile
+modal, dialogs, context menus, toasts, tooltips and overlay scrollbars.
+`docs/PARITY.md` maps each `docs/INVENTORY.md` ID to its status and gaps.
+`scripts/screenshots.sh` captures every scene at 1440x900 and 1024x700 in dark
+and light into `docs/screenshots/`. Scene selection uses `SPLINE_SCENE` (see
+`state.rs::parse_scene`), plus `SPLINE_THEME`, `SPLINE_WINDOW_SIZE`,
+`SPLINE_STATE`, `SPLINE_QUERY` and `SPLINE_SETTINGS_TAB`.
+
+## Verification commands
+
+```
+export RUSTUP_HOME=/root/.rustup CARGO_HOME=/root/.cargo PATH=/root/.cargo/bin:$PATH
+cd app
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --workspace
+xvfb-run -a -s "-screen 0 1280x800x24" ./target/debug/spline
+```
+
+`SPLINE_EXIT_AFTER_MS=12000` makes the app exit after 12 seconds for
+headless checks. `SPLINE_DISABLE_EFFECTS=1` skips the wgpu ribbon callback.
+
+Linux screenshot evidence: `docs/screenshots/shell-linux-xvfb.png`.
+
+## Auth gate and non-blocking login (strand s5)
+
+`auth.rs` paints the signed-out gate: brand mark, title, copy, Connect
+Spotify, Premium/streaming note, error area, help panel, waiting state, and
+Cancel. `Backend::login_start` / `login_poll` / `login_cancel` run OAuth in a
+background thread (`RealBackend`), or resolve immediately (`MockBackend`).
+`AuthManager::login_interactive_cancellable` checks a cancel flag in the
+loopback wait. Auth events (`auth_error`) update the gate error and return to
+the gate when the session is cleared. Sign out in Settings > Account or the
+Profile modal calls `Backend::logout`.
+
+Fullscreen veil uses `veil.wgsl` through an `egui_wgpu` callback with the cover
+uploaded as a texture; the painter fallback stays for headless builds without
+a GPU callback.
+
+## Known gaps (strand s5)
+
+- Live Spotify login, Web API responses, and librespot audio are untested
+  without Premium credentials and an audio device (see `docs/BACKEND.md`).
+- Bulk operations that Spotify's Web API does not expose (queue remove/reorder
+  and undo, Blend creation, real playlist delete) show the backend error or
+  remain disabled.
+- Settings language is a stored preference; UI strings are not translated.
+- Android build config is documented and scripted but unverified.
+
+## Strand s9: feature UI and native client
+
+New modules and changes:
+
+- `spline-core/src/local_player.rs`: dedicated audio worker thread. The
+  non-`Send` rodio/cpal output stream stays on the worker. `LocalPlayer` is
+  `Send` and exposes play, pause, resume, seek, gain, stop, status, and
+  `validate_file`. It is built with the default `local-audio` feature and
+  returns clear errors when the feature is off or no output device exists.
+- `spline-core/src/local.rs`: adds `path_from_file_uri` and
+  `track_from_file_uri`. File playback reuses the scan metadata reader.
+- `spline-core/src/backend/{mock,real}.rs`: `play_uri` routes `file://` URIs to
+  `LocalPlayer` and stops the streaming engine. Spotify URIs stop local audio.
+  Play, pause, seek, volume, mute, and tick follow the active source. Player
+  `next`/`back` stay Spotify-only for local tracks (error/to-start).
+  `spline-core/src/backend/mod.rs` adds `save_episode`, `remove_episode`, and
+  `is_episode_saved`; `spotify/api.rs` adds `PUT`/`DELETE /me/episodes`.
+- `spline-app/src/show.rs`: Show and Audiobook pages, paging, hero layout,
+  episode/chapter context menus, playback speed presets.
+- `spline-app/src/mini.rs`: immediate egui viewport for the compact
+  miniplayer. `SPLINE_MINI_POS` places it for screenshot capture.
+- `spline-app/src/native.rs`: native integration manager. It owns media
+  controls, notifications, tray, global hotkeys, Discord IPC, and single
+  instance forwarding. Events enter a `Vec<NativeCommand>` polled by the app
+  loop. Every integration is wrapped so missing D-Bus, tray hosts, Discord, or
+  audio devices do not panic. `SPLINE_DISABLE_NATIVE=1` skips all of them.
+- `spline-app/src/{search,library,overlays,artist,app}.rs`: search filters
+  wrap to two rows; library adds Shows and Audiobooks tabs/entries; dialogs add
+  cover upload/visibility/delete/import; Local Files adds folder picker, Scan,
+  and error rows; Settings adds a scrollable Playback page with real controls
+  and a Desktop tab. The player bar adds a miniplayer button. Settings persist
+  through `get/set_audio_settings` and `get/set_cache_path`.
+- `main.rs` acquires the single-instance listener before creating the backend
+  unless a test/scene environment skips it.
+
+Native media controls use one global event source per platform. Hotkeys use
+`global-hotkey`; tray uses `muda` menu ids mapped to `NativeCommand`. Single
+instance is a local TCP listener on port 47823; the second process writes
+`show` and exits.
+
+## Strand s9 verification
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p spline-app
+bash scripts/screenshots.sh docs/screenshots ./target/release/spline
+```
+
+The screenshot set is 116 files (114 current script scenes + 2 Linux harness
+shots). New s9 scenes: `show-*`, `audiobook-*`, `search-shows-*`,
+`search-episodes-*`, `search-audiobooks-*`, `library-shows-*`,
+`library-audiobooks-*`, `local-scan-*`, `local-scan-error-*`,
+`dialog-edit-*` (expanded), `dialog-import-*`, `settings-playback-*`
+(expanded), `settings-playback-scroll-*`, `settings-desktop-*`, and
+`miniplayer-1440-dark`.

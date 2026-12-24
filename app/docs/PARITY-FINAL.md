@@ -1,0 +1,396 @@
+# Spline visual parity — final report (strand s8, s9 addendum)
+
+Date: 2026-12-24.
+Scope: Part 2 of `docs/PARITY-AUDIT.md` (visual parity against the Spline
+Spicetify reference in `../spicetify-liner`).
+Owned code: `app/crates/spline-app/**`. No commit or push.
+
+## Answer first
+
+All Part 2 audit rows are addressed or documented.
+
+- §2.2 baseline: 32 rows. 27 match the reference geometry and tokens. 5 are
+  intentional inventory or data differences (listed below).
+- §2.3 mismatch list: 49 rows. 43 are resolved in code and screenshots. 6
+  are intentional or host/motion limits. Every row is in the table below.
+- §2.4 tokens: all listed color, alpha, radius and type tokens now match
+  `tokens.css`. Light `surface`/`elevated` and `text-2`/`text-3` values are in
+  `theme/color.ini` and `crates/spline-core/src/theme.rs`.
+- §2.5 coverage: 114 fresh script shots (116 PNGs with 2 harness shots) cover every core scene plus tooltip,
+  search history, settings search states, tooltip, About artist, toast, menu
+  and GPU effects. Remaining gaps are frame-timed motion captures, profile
+  wheel scroll, native OS chrome and live backend states.
+- §2.6 items 1–10 are answered in section 7.
+
+Intentional deviations come from `INVENTORY` and mock fixture data. They are
+not visual regressions: artist avatar/Follow/Share/More/latest-release card,
+Settings Playback 5 rows, Settings Account Sign out below the card, language
+stored as a preference with translated chrome labels only, Profile footer
+note and 3-artist mock data, mock home mix/shelf counts, and CPU-cached blur
+for dialog backdrops.
+
+## Evidence
+
+Commands, run from `app/` with the Rust toolchain:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p spline-app
+bash scripts/screenshots.sh /tmp/opencode/shots-final ./target/release/spline
+```
+
+- Final shots: `docs/screenshots/*.png` (114 fresh shots plus 2 harness shots,
+  116 PNGs from the final release binary, captured 2026-12-24). The two Linux harness shots
+  `shell-linux-xvfb.png` and `shell-light-linux-xvfb.png` stay in the folder.
+- Reference truth: `../spicetify-liner/src/ui/tokens.css`,
+  `/tmp/opencode/ref-shots/` (129 files) and `/tmp/opencode/ref-metrics*.json`.
+- GPU effects: `SPLINE_EFFECTS=1` under Xvfb (not `--headless`). Output:
+  `home-ribbons-1440-dark.png`, `home-ribbons-1440-light.png`,
+  `home-ribbons-1024-dark.png`, `fullscreen-veil-1440-dark.png`,
+  `fullscreen-veil-1024-dark.png`. Fallback output stays in the regular
+  `home-*` and `fullscreen-*` shots.
+- Pointer/paint fixes: `ui::scale_alpha` and `ui::with_alpha` now scale
+  premultiplied channels correctly. All final shots include that fix.
+
+## 1. §2.1 Method and coverage
+
+| Audit point | Final state |
+| --- | --- |
+| 66 stale app screenshots | Replaced by 114 fresh shots (116 PNGs with 2 harness shots) from the final release binary. |
+| No tooltip/search-history/GPU/1024 modal shots | Added `tooltip-1440-dark`, `search-history-1440-dark`, `search-history-1024-dark`, `settings-search-empty-1440-dark`, `settings-search-account-1440-dark`, `dialog-aboutartist-1440-dark`, `dialog-create-1024-dark`, `menu-1024-dark`, `toast-1024-dark`, `fullscreen-inst-1440-dark`, `fullscreen-inst-1024-dark`, `library-list-1440-dark` and the ribbon/veil GPU shots. |
+| Reference data differs from mock fixtures | Recorded as fixture differences in section 6. Geometry and tokens are compared against `tokens.css` and measured reference boxes. |
+| Static frames only | Static geometry is verified. Motion uses the documented ease helpers and reduced-motion guard; frame-timed 60/120 Hz capture is still not done (section 7, item 7). |
+
+## 2. §2.2 Reference baseline — row by row
+
+| Surface | Reference | Final app | Result |
+| --- | --- | --- | --- |
+| Shell inset / radius / gap | 6 / 12 / 6; page 14 | 6 / 12 / 6; page 14 | Match |
+| Rail / nav / cover | 56; 44×36 r9; 40 r8; avatar 40 r8 | 56; 44×36 r9; 40 r8; avatar 40 r8 | Match |
+| Header / history / capsule | 28; 26 r8; capsule 32 with 3×26 | Same. Close button hover keeps `#E81123`. | Match |
+| Player bar / cover / text | 66; 50 r8; 15/17; 13; 11 Montserrat | 66; 50 r8; 15/17; 13; 11 | Match |
+| Timeline / volume | max 460; volume 80×4 | max 460; volume 80×4 | Match |
+| Dark tokens | bg `#090c14`, surface `#0e131f`, elevated `#151c2d`, panel `#1a2235`, accent `#9dbbff`, text `#f4f7ff` | Same | Match |
+| Light tokens | bg `#e6ebf5`, surface `#f4f7fc`, elevated `#e2e8f3`, panel `#d8e0ee`, accent `#3157ff` | Same (`theme/color.ini` [Light]) | Match |
+| Text-2 / text-3 (dark) | rgba(235,241,255,.72) / rgba(220,230,250,.50) | Same (`theme.rs:177`) | Match |
+| Text-2 / text-3 (light) | rgba(15,21,36,.72) / rgba(15,21,36,.52) | Same | Match |
+| Home hero | 50/80, weight 771, line-height .93; 42/64 at ≤1100; 34/52 at ≤820; actions 20 below | Same (`home.rs:140-158`) | Match |
+| Home mixes / shelf headings | Mixes 34; shelves 30; two-tone lead/accent | `Your Mixes` 34; shelf 30; `ui::text_left_accent` | Match |
+| Home cards | 175×175 r8, gap 28, pad 24 | Same | Match |
+| Hint bubble | 202.6×30 r8, `New!` badge, accent border | `New!` badge, 30 px height, dynamic width (`home.rs:309`) | Match |
+| Search bar | 660×54 at x≈416, y=60, r8 | 660×54 at x=417, y=60, r8 | Match |
+| Search island / filters | y=122; 28 px pills, 15 px icons; rows x=431 w=630, 64 h + 6 gap | y=122; 28 px pills with 15 px icons; inset 15, row 630×64 at 70 pitch | Match |
+| Search rows | title 16/400, sub 15/350, duration 14, 48 cover r8, explicit before title, bullets | Same | Match |
+| Library tabs | 59.6×32 r9, accent active, text `#0a1124`, 14 px, gap 8, no counts | Same (`library.rs:127-182`) | Match |
+| Library cards | 167.7 r8, gap 24, title 14/500, sub 13 | Same; rounded artist covers | Match |
+| Collection hero | 232 px tinted layer; cover 140 r6; title 48/700; owner 18; meta 14; actions 32 at +16 | Same (`collection.rs:221-470`) | Match |
+| Collection list | No header/columns/hearts; row 64 playlist, 56 album; pad 4; cover 48; title x=168 | Same (`collection.rs:838-1060`) | Match |
+| Artist banner | 340 px photo; name 48 at x=92, y=185; listeners 18; bio 13×2; actions 32 | Same. Avatar 132, Follow/Share/More and latest-release card are inventory extras. | Match + Intentional |
+| Queue | 440×786 r14; title 16/600 + count 12; 3 actions 36×32; rows 64; current fill; no offset | Same (`queue.rs:25-380`) | Match |
+| Fullscreen | Cover 461 at (124.5, 95.5); title 20/600; like 40; transport 44; volume 60%; lyrics 32 Montserrat 600, 44.8 row, 84.8 pitch, inactive .30; notch 336×30 | Same (`fullscreen.rs`) | Match |
+| Dialogs | 2 px blur + dim .15; panel r20; title 17/600; subtitle 12.5; input 44; textarea 78.5; buttons 44 r8; create 440×353.6 | Same. Blur uses a cached CPU-blurred frame. Create is 440×354. | Match |
+| Menus | 195×375 r11; pad 4; row 30; icon 16; label 13; sep 1 | Same structure; width auto min 160; row 30, icon 16, label 13 (`app.rs:3938`) | Match |
+| Toast | 440 top 44; title 15; desc 12.5; r10; close 14 | 440 top 44; height 41.6; title 15; desc 12.5 | Match |
+| Settings shell | 940×720 capped 90vw/90vh; 240 sidebar; content (490,98) 692×704; 64 px head; title 16/600 | Same. At 1024 it clamps to 921.6×630. | Match |
+| Profile | 820×765 max; header; 112 avatar; name 26/800; Settings; Open in Spotify / Copy profile link; artist cards; top tracks | Same; 3 artists from mock data; footer note flows at end | Match + fixture |
+| Settings About | 54 logo mark; Spline; Version pill; 2-line lead; 5 rows; 2 link buttons; footer | Same (`overlays.rs:2787-2990`) | Match |
+| Appearance | Language select; System/Dark/Light; accent chips; Hue shift 0°; toggles; morph/slide; reduced motion | Same; hue shift rotates the base accent and starts at 0° | Match |
+| Shortcuts | Reset all; scope tabs; keycap chips; Change buttons | Same; arrow keys use Phosphor arrow icons; recording conflict state is not flagged | Match + limit |
+| Local Files | Title; From this computer; Play all; count chip; rows with More | Same (`artist.rs:860-1040`) | Match |
+| Liked page | Title 48; owner; "N tracks · duration"; no columns; blue cover | Same (`collection.rs:140-160`; `assets.rs` likes cover) | Match |
+
+## 3. §2.3 Mismatch list — row by row
+
+| Audit row | Final status | Evidence / change |
+| --- | --- | --- |
+| Light tokens (surface/elevated) | Resolved | `theme/color.ini` [Light] sidebar `#f4f7fc`, card `#e2e8f3`; `crates/spline-core/src/theme.rs` reads them. `theme_tests::light_tokens_come_from_light_section`. |
+| Text-2/3 tokens | Resolved | `theme.rs:177-186` uses the reference RGBA values. |
+| Cover-tinted hero | Resolved | 232 px cover-derived layer in `collection.rs:221-254`. Liked uses accent blue. Shots: `playlist-1440-dark`, `liked-1440-dark`, `album-1440-dark`. |
+| Collection hero type | Resolved | Title 48/700, owner 18, meta 14; cover 140 r6; actions y=hero+156 (`collection.rs:392-440`). |
+| Action row structure | Resolved | Left Play all + Shuffle; right Search in…, Add to queue, Sort 52×32, Save to library when applicable, More (`collection.rs:437-810`). Shots: `playlist-1440-dark`, `album-1440-dark`. |
+| List header/columns/hearts | Resolved | Header, columns, index, album/date, hearts and row covers removed; title x=168; More per row. |
+| Album rows 56 px | Resolved | `row_h = 56` on album page, number-only, pad 4 8 (`collection.rs:838`). |
+| Library tabs | Resolved | No counts; 14 px, r9, accent active, gap 8 (`library.rs:127-182`). Shot: `library-1440-dark`. |
+| Library control sort in All | Resolved | Sort removed from the library header; controls are Search 220×32, Grid/List 52×32, Create playlist (`library.rs:183-333`). |
+| Local Files page | Resolved | Copy, Play all, count chip, per-row More and artist-only subtitle (`artist.rs:860-1040`). Shot: `local-1440-dark`. |
+| Liked cover art | Resolved | Bundled blue heart/folder-style illustration via `assets::likes_cover()`. Shot: `liked-1440-dark`. |
+| Home hero block | Resolved | Line-height .93 and 20 px action gap; responsive 42/64 and 34/52 (`home.rs:135-215`). |
+| Mixes heading | Resolved | `Your Mixes`, 34 px, two-tone (`home.rs:470-495`). Mock has 3 mixes. |
+| Shelf heading duplicate | Resolved | Shelf uses backend title (`Recently played` in mock), 30 px, two-tone. |
+| Hint bubble | Resolved | `New!` badge, 30 px height, 8 r, panel border (`home.rs:309-380`). |
+| GPU effects (HOME-03/FS-02) | Resolved + fallback | GPU shots captured under Xvfb with effects truly enabled: `home-ribbons-*`, `fullscreen-veil-*`. Measured GPU vs fallback at 1440: ribbon 6.13% changed pixels (bbox 1002,40–1428,267), veil 83.23% changed pixels (full screen). Painter fallback stays for no-GPU runs. |
+| Search filter pills | Resolved | All 6 icons 15 px; 28 px pills r12; moving highlight (`search.rs:255-335`). Shots: `search-1440-dark/light`. |
+| Search rows inset/pitch | Resolved | Inset 15 px, row 630×64, pitch 70, 48 cover, explicit before title, bullets (`search.rs:520-620`). |
+| Search bar placement | Resolved | 660×54, x=417 at 1440, y=60; island y=122 (`search.rs:23-182`). |
+| Queue header | Resolved | `Queue` 16/600 + `N tracks` 12 + shuffle/repeat/clear 36×32 (`queue.rs:50-132`). |
+| Queue current row | Resolved | Same alignment for all rows; current uses `fill`; no EQ bars or +18 offset (`queue.rs:260-380`). |
+| Queue reorder/remove/Esc | Resolved + limit | Gap placeholder, drag reorder, remove collapse/undo, Esc cancel (`queue.rs:180-260`). Frame-timed motion not recorded. |
+| Fullscreen cover scale | Resolved | `fullscreen_scale_ref`: 461×461 at (124.5, 95.5) on 1440×900 (`fullscreen.rs:1394`). |
+| Fullscreen lyrics | Resolved | Montserrat SemiBold 32, row 44.8, pitch 84.8, inactive .30, active accent, word-timed karaoke cut, 220 ms fade (`fullscreen.rs:1150-1300`). |
+| Fullscreen notch | Resolved | 336×30 centre notch with provider, offset, `Word-timed lyrics` status (`fullscreen.rs:677-990`). |
+| Notch flare masks | Resolved | `paint_notch` draws the SVG-like square top, rounded bottom and shoulder fillets for close/centre/window notches. |
+| Fullscreen state copy | Resolved | `No lyrics for this track`, `Instrumental`, `This track has no lyrics.`, retry and provider menu (`fullscreen.rs:1030-1130`). |
+| Dialog backdrop blur | Resolved (CPU cache) | `prepare_blur`/`paint_blur_layer` capture one shell frame, run a separable box blur (~2 px) and cache the texture (`app.rs:3800-3870`). Dialogs and Profile paint it; Settings stays dim-only. |
+| Create dialog size/buttons | Resolved | Button height 44, inputs 44, textarea 78.5, description gap 14, dialog 440×354 (`overlays.rs`). Shot: `dialog-create-1024-dark`, `dialog-create-1440-dark`. |
+| Menu geometry | Resolved | r11, pad 4, row 30, icon 16, label 13, separators 1 px inside 9 px gap (`app.rs:3938-4080`). |
+| Toast metrics | Resolved | 440 wide, top 44, height 41.6, title 15, desc 12.5, close 14. Shots: `toast-1440-dark`, `toast-1024-dark`. |
+| Tooltip | Resolved | Pointer formula x=px+14-w (flip <8), y=py-12-h (flip <8), side-aware arrow, 30 px pill, 200 ms delay; focus-anchored variant. Shot: `tooltip-1440-dark`. |
+| Settings content header | Resolved | 64 px `Settings` header with title 16/600 tab heading under it; content card at (490,98) 692×704 at 1440 (`overlays.rs:1675-1720`). |
+| Settings sidebar | Resolved | Search 44 px; nav starts at 156; footer name + `Premium` + arrow; `Reset preferences` (`overlays.rs:1393-1670`). |
+| Settings 1024 clamp | Resolved | `0.9*w × 0.9*h`, 921.6×630 at 1024×700 (`overlays.rs:1393`). Shot: `settings-1024-light`. |
+| Settings Account | Resolved + Intentional | 4-row card: Profile avatar/name, Account type, Followers comma count, Account settings with `Open Spotify account` border button. Sign out stays below the card as the single reachable sign-out control. |
+| Settings Appearance | Resolved | Language select; System/Dark/Light with icons; accent chips + check; Hue shift 0–360° rotating base accent; toggles; Morph/Slide; Reduced motion (`overlays.rs:2025-2289`). Shots: `settings-appearance-*`. |
+| Settings Shortcuts | Resolved + limit | Reset all; All/Playback/Search/Navigation scope pills; split keycaps; Change 68×32; arrow tokens drawn with Phosphor arrow icons. Shortcut conflict state is not flagged. |
+| Settings About | Resolved | 54 px accent logo mark, `Spline`, `Version 0.1.0` pill, 2-line lead naming the standalone native Rust desktop client with Spicetify as legacy/secondary, 5 info rows (Client, Spotify, Spicetify, Last probe check, Updates and links), 2 border buttons and unclipped footer. |
+| Settings Playback rows | Intentional | Real 6-band EQ, Normalize volume, Gapless, Playback speed, Audio cache folder, Pause on device change, and Audio output rows; copy is shortened so no row ends in an ellipsis. `INVENTORY` requires device controls; the reference has 3 rows. |
+| Profile dialog | Resolved + Intentional | 820×765 cap, header 66, Settings border button + accent focus ring, close 28, hero, actions, 175 px tinted artist cards, top tracks panel, footer note. Mock returns 3 artists; note clips at the panel edge on overflow and wheel scroll is not wired. |
+| Share/create dialog verify | Resolved | `dialog-share-*`, `dialog-create-*`; 420 share width, 440 create width, matching padding. |
+| Report dialog verify | Resolved | `dialog-report-*`; issue chips, description, validation, provider payload. |
+| Track menu order | Resolved | `Play, Play next, Add to queue, Save/Remove Liked, | Add to playlist, Go to artist, Go to album, | Copy link, Share, Stats for nerds` (+ playlist remove with separator). `Add to queue` uses `AddQueueEnd`. Shot: `menu-1440-dark`. |
+| Likes page copy | Resolved | `N tracks · M min S sec`; owner line; no columns/hearts (`collection.rs:140-160`). |
+| Artist page | Resolved + Intentional | Banner 340, name 48 at x=92 y=185, listeners 18, 2-line bio, actions bottom-left, Popular rows 64, albums 180 with bullets, About. Avatar 132, Follow/Share/More and latest-release card are intentional. |
+| Artist popular rows | Resolved | No index column; 48 cover, title 16, sub 15, explicit before sub, duration 14, More; empty duration column removed. Shot: `artist-1440-dark`. |
+| Home responsive hero | Resolved | 42/64 at ≤1100, 34/52 at ≤820 (`home.rs:140-150`). Shot: `home-1024-light`. |
+| Window controls hover | Not captured | Close hover uses `#E81123`; minimize/maximize use hover fill. Still frames cannot show hover; code verified. |
+
+## 4. §2.4 Token mismatches
+
+| Token | Reference | Final app | Verdict |
+| --- | --- | --- | --- |
+| surface | `#0e131f` / `#f4f7fc` | Same | Match |
+| elevated | `#151c2d` / `#e2e8f3` | Same | Match |
+| panel / selected-row | `#1a2235` / `#d8e0ee` | Same | Match |
+| primary (player) | `#0e131f` / `#f4f7fc` | Same | Match |
+| text-2 | rgba(235,241,255,.72) / rgba(15,21,36,.72) | Same | Match |
+| text-3 | rgba(220,230,250,.50) / rgba(15,21,36,.52) | Same | Match |
+| border | rgba(180,202,255,.12) | Derived from `#b4caff` at alpha | Match |
+| accent / accent-text | `#9dbbff`/`#9dbbff`; light `#3157ff`/`#2443d4` | Same | Match |
+| hover/fill/active | 180,202,255 @ .08/.10/.14 | Same | Match |
+| success/warning | `#ffd08a` | Same | Match |
+| radii | item 12, panel 14, dialog 20, control 8 | Same | Match |
+| search bar fill | `#1a2235` | Same | Match |
+| light lyrics | rgb(15,21,36) on light surface | Light lyrics now use dark text on the light veil | Match |
+
+`ui::scale_alpha` and `ui::with_alpha` keep premultiplied alpha correct.
+Before this fix, translucent colors lost about half their brightness.
+
+## 5. §2.5 Coverage gaps
+
+Released in `docs/screenshots/`:
+
+- Tooltip (`tooltip-1440-dark`).
+- Search history (`search-history-1440-dark`, `search-history-1024-dark`).
+- Settings search states (`settings-search-empty-1440-dark`,
+  `settings-search-account-1440-dark`).
+- About artist dialog (`dialog-aboutartist-1440-dark`).
+- Settings appearance after the layout rewrite (`settings-appearance-1440-dark`,
+  `settings-1024-light`).
+- 1024 overlays: `dialog-create-1024-dark`, `toast-1024-dark`,
+  `menu-1024-dark`, `fullscreen-inst-1024-dark`, `search-history-1024-dark`.
+- States: error/empty/loading/signed-out shots in `gate-real-*`, `home-*`,
+  `library-*`, `playlist-*`, `search-*`, `fullscreen-*`, `artist-error-*`.
+- GPU effects: ribbon and veil shots listed in Evidence.
+
+Still not covered by app stills: frame-timed drag/reorder motion, hover and
+pressed variants of window/player controls, profile wheel scroll, OS
+window-frame/DPI scaling, and live Spotify account states.
+
+## 6. Intentional deviations and fixture differences
+
+| Item | Reason |
+| --- | --- |
+| Artist page keeps 132 px avatar, labelled Follow, Share, More, latest-release card | `INVENTORY` requires artist follow/share/menu and release discovery. The harness omits them. Main banner text and action positions follow the reference CSS. |
+| Playback has 5 rows | `INVENTORY` requires device controls (`Pause on device change`, `Audio output`). The harness shows 3 rows. |
+| Sign out below the Account card | The account card keeps the 4 reference rows and a border `Open Spotify account` button. Sign out stays below as the only sign-out control. |
+| Language is a stored preference; chrome labels translate, body copy stays English | Inventory parity: keys exist for chrome labels and route labels; long settings descriptions stay English. |
+| Profile footer note flows and clips at panel edge | Matches the reference footnote text. Mock data has 3 artists and 4 tracks, not 4/6; profile wheel scroll is not wired. |
+| Home shows 3 mixes and `Recently played`; reference shows 4 mixes and `Popular albums` | Mock fixture data. Heading size, card size, spacing and two-tone `Your Mixes` match. |
+| Track, playlist, artist counts, bio length, search query scene (`neon` vs `nova`) | Mock/reference fixture data; not layout differences. |
+| Dialog/Profile backdrop uses a cached CPU blur | Visual match for the 2 px blur with no extra GPU pass. Settings keeps dim-only per modal styling. |
+| Motion uses eased approaches instead of reference springs | `SHELL-07/08`, `PLAY-05/06`, `HOME-02/04`, `LIB-02` keep documented ease timings; reduced motion turns them off. |
+| GPU effects fall back to painter ribbons/veil | Headless/no-GPU runs still draw a close fallback. GPU shots verify the wgpu path under Xvfb. |
+
+## 7. §2.6 Final-build checks (1–10)
+
+1. **Fresh screenshots**: done. 114 script shots plus 2 harness shots
+   captured from the final release binary; every §2.3 row references a shot or
+   source file.
+2. **GPU effects**: done under Xvfb with `SPLINE_EFFECTS=1`; ribbons and
+   fullscreen veil shots are in `docs/screenshots/`. The fallback is also
+   captured.
+3. **Settings appearance**: done. Language select, System/Dark/Light,
+   accent chips, hue shift at 0°, sidebar toggles, search animation and
+   reduced motion are in `settings-appearance-1440-dark` and
+   `settings-1024-light`.
+4. **Search active pill**: done. Sliding highlight is visible in
+   `search-1440-dark` and `search-1440-light`.
+5. **Auth gate**: done. `gate-real-1440-dark` covers the signed-out state.
+6. **Queue drag/placeholder/Esc/undo**: implemented in `queue.rs` (placeholder
+   gap, neighbor shifts, Esc cancel, remove/undo). Still frames cover the
+   resting states; frame-timed motion capture is not done.
+7. **Motion at 60/120 Hz**: not frame-timed. Eased helpers and reduced-motion
+   branches are code-verified; spring parity is an approximation.
+8. **1024 modal and responsive hero**: done. `home-1024-light`,
+   `settings-1024-light`, `dialog-create-1024-dark`, `fullscreen-1024-*`,
+   `search-1024-light` and `artist-1024-*` cover the resized layouts.
+9. **Tooltip, menus near edges, nested dialogs, stacked toasts, drag/undo**:
+   tooltip, menu 1024, stacked toasts (`SPLINE_TOAST_STACK`), create/edit/
+   share/report/confirm dialogs and About artist are captured. Menus clamp to
+   the screen edges (`app.rs:3970`). Drag/undo remains motion-only.
+10. **Platform rendering**: not testable here. Linux Xvfb captures exist;
+    macOS/Windows native window controls and 125/150% DPI are not captured.
+
+
+# Strand s9 addendum — feature UI and native client
+
+Date: 2026-12-24. Scope: feature parity UI and native desktop integrations
+(strand s9). No visual tokens or geometry changed outside the new surfaces.
+
+## Outcome
+
+- New UI surfaces: Show page, Audiobook page, search filters Shows/Episodes/
+  Audiobooks with two-row pills and paging, Library Shows/Audiobooks tabs and
+  entries, Local Files folder picker/Scan/real playback, expanded Edit
+  playlist dialog (cover upload, public toggle, delete), Import tracks dialog,
+  expanded Settings > Playback, Settings > Desktop, Miniplayer viewport.
+- Native integrations: OS media controls (souvlaki), notifications
+  (notify-rust), tray (tray-icon/ksni), global hotkeys (global-hotkey),
+  Discord Rich Presence, single instance, and `SPLINE_DISABLE_NATIVE=1`.
+- Backend/core support: local audio worker (`local_player.rs`), file URI
+  helpers, local source routing and source switching in mock/real backends,
+  episode save/remove APIs (`/me/episodes`), audio settings/cache persistence
+  wired to UI.
+- Proof commands from `app/`:
+  `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
+  `cargo test --workspace`; `cargo build --release -p spline-app`;
+  `bash scripts/screenshots.sh docs/screenshots ./target/release/spline`.
+- Test results: core unit/integration and app tests pass. Workspace test totals
+  include 36 core lib tests, 6 backend_extended, 21 backend, 16 parity, 24
+  spotify, 7 theme, and 29 app tests. Screenshot run: 114 ok, 0 ERR; 116 PNGs
+  in `docs/screenshots/` (plus 2 harness shots).
+- Visual inspection: Show/Audiobook pages, search filter wrapping, Library
+  Shows/Audiobooks in dark and light, Settings Playback (top + scrolled),
+  Settings Desktop, expanded Edit dialog, Import dialog, Local scan and error,
+  Miniplayer, and light variants were inspected. Playback slider and cache
+  label overlaps found during review were fixed before the final capture.
+
+## New screenshots
+
+Dark 1440x900: `show-1440-dark`, `audiobook-1440-dark`,
+`search-shows-1440-dark`, `search-episodes-1440-dark`,
+`search-audiobooks-1440-dark`, `library-shows-1440-dark`,
+`library-audiobooks-1440-dark`, `local-scan-1440-dark`,
+`local-scan-error-1440-dark`, `dialog-edit-1440-dark`,
+`dialog-import-1440-dark`, `settings-playback-1440-dark`,
+`settings-playback-scroll-1440-dark`, `settings-desktop-1440-dark`,
+`miniplayer-1440-dark`.
+
+Light 1440x900: `show-1440-light`, `audiobook-1440-light`,
+`search-shows-1440-light`, `library-shows-1440-light`,
+`library-audiobooks-1440-light`, `local-scan-1440-light`,
+`dialog-edit-1440-light`, `dialog-import-1440-light`,
+`settings-desktop-1440-light`, `settings-playback-1440-light`.
+
+Dark 1024x700: `show-1024-dark`, `audiobook-1024-dark`,
+`search-shows-1024-dark`, `library-shows-1024-dark`.
+
+## Remaining gaps (honest)
+
+- Crossfade, offline downloads, friends/following, Jam, Browse/new releases/
+  categories, radio/recommendations, credits, and permanent playlist delete
+  are not possible through the public Web API. No fake switches exist for
+  crossfade, offline, or autoplay.
+- Local playback is one file at a time and has no DSP chain. Local next
+  returns an error. Local output hardware was not available on this headless
+  host; tests cover decode/validation and the missing-device path.
+- Native MPRIS/SMTC/Now Playing, tray menus, global keys, notifications, and
+  Discord were not tested on a live desktop session or with Discord running.
+  Windows/macOS native paths are compile-gated and were not built on those
+  hosts here. Global hotkeys are X11-only on Linux.
+- `SPLINE_DISCORD_CLIENT_ID` is required for Discord presence.
+- Live Spotify writes (`PUT/DELETE /me/library` for show/episode/audiobook
+  URIs, `PUT /playlists/{id}` visibility, `DELETE /playlists/{id}/items` with
+  `items`, playlist cover/import/delete response codes) remain LIVE-UNTESTED
+  without credentials. Playlist delete on Spotify removes the playlist from
+  the library only. Search `type=user` is never sent; the Users filter shows a
+  partial warning, and `all` requests track/artist/album/playlist/show/
+  episode/audiobook.
+
+
+# Strand s11 final-fix addendum
+
+Date: 2026-12-24. Scope: fix remaining live-contract bugs and visual blockers
+from the s6 follow-up audit. No commit or push.
+
+## Live Web API contract fixes (spline-core)
+
+- Playlist visibility uses `PUT /playlists/{id}` with `{"public": bool}`
+  (`spotify/api.rs::playlist_set_visibility`). Test asserts PUT and rejects a
+  PATCH fallback (`parity_tests::playlist_cover_visibility_delete_and_import`).
+- Playlist remove sends body `{"items":[{"uri": ..., "positions": [...]}]}` to
+  `DELETE /playlists/{id}/items`. Test asserts `items` and no `tracks` key
+  (`spotify_tests::playlist_crud_and_mutations_call_expected_endpoints`).
+- Show/episode/audiobook save and remove call `PUT/DELETE
+  /me/library?uris=spotify:show|episode|audiobook:{id}`. Saved-list reads keep
+  `GET /me/shows` and `GET /me/audiobooks`. Wiremock tests fail on the legacy
+  endpoints and assert the library URI query (`shows_episodes_and_saved_shows_endpoints`,
+  `audiobooks_chapters_and_saved_audiobooks_endpoints`).
+- Search never sends `type=user` (`map_search_type("users")` is empty and
+  `search_page` returns an empty result with a partial warning without a
+  request). `all` requests `track,artist,album,playlist,show,episode,audiobook`.
+  Limit stays clamped to 1..=10. Tests assert exact type query strings for every
+  filter and the 10 limit (`search_maps_all_types_and_supports_paging`,
+  `search_extended_types_clamps_limit_and_pages`,
+  `search_limit_is_clamped_to_ten`).
+- Play next stays append-only on the real API. `Backend::queue_prepend_supported`
+  is false on `RealBackend`, so the live track menu says "Play next (adds to
+  queue end on Spotify)" and the toast states the track is queued at the end.
+  Test `queue_prepend_capability_matches_backend_contract`.
+
+## Visual fixes (spline-app)
+
+- GPU effects were silently disabled in `scripts/screenshots.sh`: the
+  `SPLINE_EFFECTS=1` branch set `SPLINE_DISABLE_EFFECTS=` (empty), while the app
+  treated any set value as disabled. `app.rs::effects_enabled_from` now treats
+  only 1/true/yes as disabled (unit tested), and the script omits the variable.
+- Ribbon: `ribbon.wgsl` was rewritten from horizontal bands to 7 tilted glowing
+  elliptical strands with white-hot cores and a soft halo; the callback rect
+  adds a 20/10 px margin so the halo fades inside the clip. Painter fallback is
+  thicker with halo and core passes. Measured at 1440 dark: fallback vs GPU
+  differs in 6.13% of pixels (bbox 1002,40–1428,267, max 173); 1024: 9.03%;
+  light 1440: 6.02%.
+- Fullscreen veil: `veil.wgsl` brightens and swirls the sampled cover texture
+  with a smaller blur radius; the scrim stays. Measured at 1440 dark: fallback
+  vs GPU differs in 83.23% of pixels (bbox full screen, max 95); 1024: 84.47%.
+  Fallback stays visible for no-GPU runs.
+- Shortcut arrow keycaps draw Phosphor `ARROW_RIGHT/LEFT/UP/DOWN` icons instead
+  of missing font glyphs; `settings-shortcuts-*` recaptured with no tofu.
+- Fullscreen cover scale removes the 1.0 lower clamp:
+  `fullscreen_scale_ref` gives 461 px at 1440×900 and 328 px at 1024×700
+  (reference about 325 px; measured threshold box 317 px vs reference 318 px).
+  Unit test `cover_scale_matches_reference_at_1440_and_1024`.
+- Settings > Playback descriptions are shortened so rows fit without ellipsis;
+  Settings > About lead copy describes the standalone native Rust desktop client
+  (Spicetify support is legacy/secondary) and keeps `Version 0.1.0`.
+- Library "All" pill was verified text-only in source and in the recaptured
+  1440/1024 dark and 1440 light shots, matching the reference tab; no icon was
+  present in the stale audit surface.
+
+## Final commands (from app/)
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p spline-app
+bash scripts/screenshots.sh docs/screenshots ./target/release/spline
+```
+
+Results: fmt/clippy clean; workspace tests 142 passed, 0 failed; release build
+ok; screenshot run 114 ok, 0 ERR, 116 PNGs in `docs/screenshots/` (2 harness
+shots kept). Recaptured GPU shots: `home-ribbons-1440-dark`,
+`home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
+`fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
+`settings-shortcuts-*`, `settings-playback-*`, `settings-about-*`.

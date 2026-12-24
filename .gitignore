@@ -1,0 +1,21 @@
+# Rust build output
+/app/target/
+/app/spline-*.tar.gz
+/app/spline-*.zip
+
+# Node and front-end build output
+node_modules/
+dist/
+
+# Cloudflare Wrangler local state
+site/.wrangler/
+.wrangler/
+
+# Temporary artifacts and logs
+/tmp/
+*.log
+spline-secrets.json
+
+# OS files
+.DS_Store
+Thumbs.db

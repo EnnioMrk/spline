@@ -1,0 +1,212 @@
+# Spline desktop (native Rust)
+
+Spline is a native desktop music client written in Rust. It uses
+`eframe`/`egui` with the `wgpu` renderer and a pure-Rust core. It has no
+webview, no HTML/JS, no React and no IPC layer.
+
+This folder is the main Spline product. See the root
+[`README.md`](../README.md) for download links, platform support, CI, the
+website (`site/`), the legacy Spicetify option (`src/`, `theme/`), and full
+licensing. Live site: <https://spline.ennio.vip/>.
+
+- `crates/spline-core`: models, backend trait, mock fixtures, theme parser
+  (`theme/color.ini`), SVG cover rendering (resvg), storage, DSP, local folder
+  scan, and local file playback (symphonia + rodio/cpal).
+- `crates/spline-app`: native shell (6 px inset, 56 px rail, header, page
+  panel, 66 px player bar), custom painted widgets, Phosphor icons, wgpu prism
+  ribbon, show/audiobook pages, miniplayer viewport, playlist cover and
+  import dialogs, and optional native desktop integrations.
+
+## Run
+
+From the repository root:
+
+```bash
+cd app
+cargo run -p spline-app            # real Spotify backend (sign-in gate)
+cargo run -p spline-app -- --demo  # bundled demo library, no account
+```
+
+The release binary is `app/target/release/spline` (`spline.exe` on Windows).
+
+## System dependencies
+
+Linux needs development packages. macOS and Windows use system frameworks and
+need no extra packages.
+
+```bash
+# Debian / Ubuntu
+sudo apt-get install -y \
+  pkg-config libssl-dev \
+  libasound2-dev libdbus-1-dev \
+  libgtk-3-dev libxdo-dev librsvg2-dev \
+  libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev \
+  libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+  libxcb-xfixes0-dev libudev-dev \
+  xvfb libgl1-mesa-dri libegl1 libgles2
+```
+
+## Check
+
+From the repository root:
+
+```bash
+cd app
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p spline-app
+```
+
+Headless startup smoke test (from `app/`):
+
+```bash
+xvfb-run -a -s "-screen 0 1280x800x24" env \
+  SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1 SPLINE_EXIT_AFTER_MS=3000 \
+  ./target/release/spline
+```
+
+The command must exit 0 and print `spline: first frame rendered`.
+
+Headless screenshots:
+
+```bash
+bash scripts/screenshots.sh docs/screenshots ./target/release/spline
+```
+
+The current set has 116 PNGs in `docs/screenshots/` (114 recaptured from the
+final release binary plus 2 harness PNGs).
+
+## Features
+
+- Spotify OAuth PKCE sign-in/out, token refresh, and the signed-out gate.
+- Home mixes and shelves, search overlay with 9 filters (All, Songs, Artists,
+  Albums, Playlists, Users, Shows, Episodes, Audiobooks), history, paging
+  "Load more", and result actions.
+- Library with 6 tabs (All, Playlists, Albums, Artists, Shows, Audiobooks),
+  grid/list views, search, counts, context menus, and empty/error states.
+- Playlist CRUD, track remove/reorder, cover upload (JPEG, up to 256 KiB,
+  validated by the backend), public/private visibility for owned playlists,
+  delete confirmation, and track import from a pasted Spotify link or URI.
+- Show pages with cover, publisher, description, Save/Remove, Play latest,
+  episode list with played/resume state, release date, duration, paging, and
+  episode context menus (play, save/remove episode, play next, add to queue,
+  share, copy link).
+- Audiobook pages with cover, author/narrator, description, Save/Remove, Play,
+  chapter list, and playback speed control wired to `AudioSettings`.
+- Local Files page with folder picker (rfd), Scan, found tracks
+  (title/artist/album/duration), Play all, per-track play, context menus, and
+  inline scan errors. File URIs play through the real local audio path
+  (symphonia decode + rodio/cpal output) with play/pause, seek, volume, and
+  progress. The path switches cleanly from and to the librespot Spotify
+  engine.
+- Settings > Playback: real 6-band equalizer (60, 150, 400, 1000, 2400,
+  15000 Hz; ±12 dB; Reset flat; enable toggle), Normalize volume, Gapless,
+  Playback speed (0.5x to 3.5x, pitch changes with speed), audio cache folder
+  picker/clear, Pause on device change, and existing interaction/device rows.
+  All audio settings and the cache path persist through the backend.
+- Player bar, fullscreen player with synced/word lyrics and 4 providers,
+  queue drawer, profile, shortcuts, appears tabs, toasts, menus, and tooltips.
+
+## Native desktop integrations
+
+These are optional and degrade without errors when the system does not
+support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
+(tests and screenshots use it).
+
+- OS media controls through `souvlaki`: MPRIS on Linux, SMTC on Windows, Now
+  Playing on macOS. Publishes title, artist, album, duration, cover URL, and
+  playback state; handles play/pause/toggle/next/previous/seek/volume/raise.
+- Desktop notifications through `notify-rust` on track change. Default on.
+- System tray icon through `tray-icon` (StatusNotifierItem on Linux) with
+  Play/Pause, Next, Previous, Show/Hide window, and Quit. Default on.
+- Global shortcuts through `global-hotkey`: Play/Pause, Next, Previous media
+  keys and Ctrl+Shift+S to show/hide (X11 on Linux). Default off.
+- Miniplayer: compact always-on-top frameless egui viewport with cover, title,
+  artist, transport, seek timeline, and close button. Toggle it from the
+  player bar button, Settings > Desktop, or the global shortcut.
+- Discord Rich Presence through `discord-rich-presence`. Default off. Needs the
+  Discord desktop app and `SPLINE_DISCORD_CLIENT_ID`. It silently ignores a
+  missing Discord socket.
+- Single instance: a second launch forwards a show request to the running
+  window and exits. Control uses local TCP port 47823. It is skipped in tests
+  and scene screenshots.
+
+## Environment variables
+
+- `SPLINE_BACKEND=mock|real` (default real; mock is the demo backend)
+- `SPLINE_DEMO=1` or `--demo` (use the mock demo library)
+- `SPLINE_SPOTIFY_CLIENT_ID` (override the default public PKCE client id)
+- `SPLINE_SPOTIFY_REDIRECT_URI` (default `http://127.0.0.1:43827/callback`;
+  register the exact URI on the Spotify app)
+- `SPLINE_SPOTIFY_STREAMING=0` (disable the integrated librespot player and
+  use Web API remote control only)
+- `SPLINE_SPOTIFY_MARKET` (market code, default `US`),
+  `SPLINE_SPOTIFY_DEVICE_NAME` (Connect device name, default `Spline`)
+- `SPLINE_MOCK_SIGNED_OUT=1` (start the mock backend at the sign-in gate)
+- `SPLINE_GATE_ERROR`, `SPLINE_GATE_WAITING=1` (gate states)
+- `SPLINE_THEME=dark|light`, `SPLINE_THEME_PATH=/path/to/color.ini`
+- `SPLINE_STATE=loading|error|empty` (mock surface states)
+- `SPLINE_SCENE=...` (scene selector; see `state.rs::parse_scene`)
+- `SPLINE_QUERY`, `SPLINE_SEARCH_FILTER`, `SPLINE_LIBRARY_TAB`,
+  `SPLINE_LIBRARY_VIEW`, `SPLINE_SETTINGS_TAB`, `SPLINE_SETTINGS_QUERY`,
+  `SPLINE_SETTINGS_SCROLL`, `SPLINE_LOCAL_FOLDER`, `SPLINE_TOAST`,
+  `SPLINE_MENU`, `SPLINE_REDUCED_MOTION`, `SPLINE_HINT_CLICKED`
+- `SPLINE_WINDOW_SIZE=WxH`, `SPLINE_MINI_POS=X,Y`
+- `SPLINE_EFFECTS=1`, `SPLINE_DISABLE_EFFECTS=1`
+- `SPLINE_DISABLE_NATIVE=1` (disable tray, media controls, notifications,
+  hotkeys, Discord, single instance)
+- `SPLINE_DISCORD_CLIENT_ID` (Discord application id for Rich Presence)
+- `SPLINE_MULTI_INSTANCE=1`, `SPLINE_EXIT_AFTER_MS=12000` (test harnesses)
+- `SPLINE_SPOTIFY_STORE=/path/to/store.json` (secret store path for tests;
+  default `$XDG_CONFIG_HOME/spline/secure-store.json` or
+  `~/.config/spline/secure-store.json`, mode 0600)
+
+The full `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
+[docs/BACKEND.md](docs/BACKEND.md).
+
+## Honest limits
+
+- Not possible through the public Spotify Web API: crossfade, offline
+  downloads, friends/follow-user feed, Jam, Browse/new releases/categories,
+  radio/recommendations, credits, and permanent deletion of an owned playlist
+  (delete removes it from the library only). The app has no fake switches for
+  crossfade, offline mode, or autoplay.
+- Search "All" requests tracks, artists, albums, playlists, shows, episodes,
+  and audiobooks. The public Spotify Web API does not accept a user search
+  type; the Users filter shows a partial-result warning. Search results page
+  by 10.
+- Play next is append-only on the public Web API. Selecting Play next adds the
+  track to the end of the queue.
+- Local playback plays one file at a time. The next/previous buttons show an
+  error for local files. Local playback has play/pause/seek/volume/progress;
+  it does not apply the EQ, speed, or normalization chain.
+- Playback speed changes pitch. Pitch correction is not applied.
+- The audio cache folder applies to the integrated librespot player. It is not
+  an offline download store.
+- Gapless applies to supported decoded tracks. Crossfade is not implemented.
+- Global shortcuts need X11 on Linux (the crate does not support Wayland).
+  Tray needs a StatusNotifierItem host and a D-Bus session. Media controls
+  need a working session bus. On Windows the media controls need the native
+  window handle. macOS and Windows native paths are cfg-gated and compile
+  checked, but unverified on this Linux host.
+- Discord Rich Presence needs `SPLINE_DISCORD_CLIENT_ID`. Without it the
+  toggle has no visible effect.
+- Settings language is a preference; UI labels translate only in part. Live
+  Spotify login, Web API writes, and librespot audio remain untested without
+  Premium credentials and an audio device. See `docs/BACKEND.md`.
+- Android files are unverified. See `docs/ANDROID.md`.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+[docs/PARITY.md](docs/PARITY.md), [docs/PARITY-FINAL.md](docs/PARITY-FINAL.md),
+[docs/PARITY-AUDIT.md](docs/PARITY-AUDIT.md), [docs/BACKEND.md](docs/BACKEND.md),
+and [docs/ANDROID.md](docs/ANDROID.md). For install steps, requirements,
+troubleshooting, and what was tested, see
+[`../site/INSTALL.md`](../site/INSTALL.md).
+
+## License
+
+Spline is MIT licensed. See [`../LICENSE`](../LICENSE). Bundled Roboto Flex
+and Montserrat fonts are under SIL OFL 1.1; license files are in
+[`assets/fonts/LICENSES/`](assets/fonts/LICENSES/). Third-party crate licenses
+are in their Cargo package metadata (`Cargo.lock`).

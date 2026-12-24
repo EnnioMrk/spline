@@ -1,0 +1,76 @@
+{
+  "source": "Spline native desktop app screenshots",
+  "origin": "Real screenshots captured from the native Rust (eframe/egui + wgpu) Spline app on Linux/Xvfb with the bundled demo library (mock backend). No live Spotify session, no generative imagery, no stock photos, and no UI mockups.",
+  "labelOnSite": "Spline native app, bundled demo library. Real screenshot, not a live Spotify session.",
+  "capture": {
+    "source": "app/docs/screenshots",
+    "host": "Xvfb 1440x900x24, Linux",
+    "viewport": "1440x900 window",
+    "date": "2026-12-24",
+    "binary": "Final release build after strand s11 visual fixes (GPU ribbon and veil shaders, fullscreen cover scale, shortcut keycaps, playback and About copy).",
+    "set": "114 app screenshots recaptured from the final release binary; 2 harness PNGs kept (116 PNGs total). Site uses the 12 selected below.",
+    "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
+  },
+  "files": [
+    {
+      "file": "assets/shots/app-home-dark.png",
+      "sourceFile": "app/docs/screenshots/home-1440-dark.png",
+      "state": "Home, dark theme, demo library"
+    },
+    {
+      "file": "assets/shots/app-home-light.png",
+      "sourceFile": "app/docs/screenshots/home-1440-light.png",
+      "state": "Home, light theme, demo library"
+    },
+    {
+      "file": "assets/shots/app-playlist-dark.png",
+      "sourceFile": "app/docs/screenshots/playlist-1440-dark.png",
+      "state": "Playlist page, dark theme"
+    },
+    {
+      "file": "assets/shots/app-search-dark.png",
+      "sourceFile": "app/docs/screenshots/search-1440-dark.png",
+      "state": "Search overlay with query and filters, dark theme"
+    },
+    {
+      "file": "assets/shots/app-show-dark.png",
+      "sourceFile": "app/docs/screenshots/show-1440-dark.png",
+      "state": "Podcast show page with episode list, dark theme"
+    },
+    {
+      "file": "assets/shots/app-audiobook-dark.png",
+      "sourceFile": "app/docs/screenshots/audiobook-1440-dark.png",
+      "state": "Audiobook page with chapter list and speed control, dark theme"
+    },
+    {
+      "file": "assets/shots/app-fullscreen-dark.png",
+      "sourceFile": "app/docs/screenshots/fullscreen-1440-dark.png",
+      "state": "Fullscreen player with word-timed lyrics, dark theme"
+    },
+    {
+      "file": "assets/shots/app-settings-playback-dark.png",
+      "sourceFile": "app/docs/screenshots/settings-playback-1440-dark.png",
+      "state": "Settings > Playback with 6-band EQ, normalize, gapless, and speed, dark theme"
+    },
+    {
+      "file": "assets/shots/app-local-files-dark.png",
+      "sourceFile": "app/docs/screenshots/local-scan-1440-dark.png",
+      "state": "Local Files page after scanning a demo folder, dark theme"
+    },
+    {
+      "file": "assets/shots/app-queue-dark.png",
+      "sourceFile": "app/docs/screenshots/queue-1440-dark.png",
+      "state": "Queue drawer open beside Home, dark theme"
+    },
+    {
+      "file": "assets/shots/app-miniplayer-dark.png",
+      "sourceFile": "app/docs/screenshots/miniplayer-1440-dark.png",
+      "state": "Always-on-top miniplayer with main window, dark theme"
+    },
+    {
+      "file": "assets/shots/app-auth-gate-dark.png",
+      "sourceFile": "app/docs/screenshots/gate-1440-dark.png",
+      "state": "Sign-in gate, mock signed-out state, dark theme"
+    }
+  ]
+}

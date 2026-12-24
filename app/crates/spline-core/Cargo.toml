@@ -1,0 +1,45 @@
+[package]
+name = "spline-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Spline core: normalized models, backend trait, mock fixtures, theme tokens, SVG covers"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.8"
+open = "5"
+walkdir = "2"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "vorbis", "ogg"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rodio = { version = "0.21", default-features = false, features = ["playback", "mp3", "flac", "vorbis"], optional = true }
+
+# Optional integrated Spotify player (librespot fork, rodio/cpal audio output).
+librespot-core = { package = "spotify-player-librespot-core", version = "0.8.1", optional = true }
+librespot-playback = { package = "spotify-player-librespot-playback", version = "0.8.1", optional = true, default-features = false, features = ["rodio-backend"] }
+librespot-connect = { package = "spotify-player-librespot-connect", version = "0.8.1", optional = true }
+tokio = { version = "1", optional = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+
+[features]
+default = ["mock", "streaming", "local-audio"]
+# Mock backend with fixture data. Disable to force the real backend.
+mock = []
+# Integrated librespot playback (rodio/cpal). Disable on headless CI without audio dev libs:
+#   cargo test --no-default-features --features mock
+streaming = [
+    "dep:librespot-core",
+    "dep:librespot-playback",
+    "dep:librespot-connect",
+    "dep:tokio",
+]
+# Local file playback (symphonia decode + rodio/cpal output).
+local-audio = ["dep:rodio"]
+
+[lints]
+workspace = true

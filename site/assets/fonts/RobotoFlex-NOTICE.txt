@@ -1,0 +1,5 @@
+Roboto Flex
+Copyright 2022 The Roboto Flex Project Authors (https://github.com/googlefonts/roboto-flex)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+See LICENSES/OFL-1.1.txt.

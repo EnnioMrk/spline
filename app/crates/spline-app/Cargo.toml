@@ -1,0 +1,42 @@
+[package]
+name = "spline-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Spline native desktop app (eframe/egui + wgpu)"
+
+[[bin]]
+name = "spline"
+path = "src/main.rs"
+
+[dependencies]
+spline-core = { path = "../spline-core" }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland", "accesskit", "clipboard"] }
+egui-phosphor = { version = "0.15", features = ["regular", "bold", "fill"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+bytemuck = { version = "1", features = ["derive"] }
+raw-window-handle = "0.6"
+rfd = "0.17"
+souvlaki = "0.9"
+notify-rust = "4"
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+global-hotkey = "0.11"
+discord-rich-presence = "1"
+
+[features]
+default = ["mock"]
+mock = ["spline-core/mock"]
+# Optional Android activity backend (unverified, see docs/ANDROID.md).
+android-game-activity = ["eframe/android-game-activity"]
+
+# UNVERIFIED Android metadata for cargo-apk. See docs/ANDROID.md.
+[package.metadata.android]
+package = "vip.ennio.spline"
+apk_name = "spline"
+min_sdk_version = 24
+target_sdk_version = 34
+
+[lints]
+workspace = true
