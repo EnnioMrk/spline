@@ -488,7 +488,7 @@ pub fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Bind the loopback TCP listener for a redirect URI such as `http://127.0.0.1:43827/callback`.
+/// Bind the loopback TCP listener for a redirect URI such as `http://127.0.0.1:8989/login`.
 pub fn bind_callback_listener(redirect_uri: &str) -> SpotifyResult<TcpListener> {
     let url = reqwest::Url::parse(redirect_uri)
         .map_err(|e| SpotifyError::Auth(format!("invalid redirect URI: {e}")))?;
@@ -626,14 +626,14 @@ mod tests {
 
     #[test]
     fn parse_callback_target_accepts_bare_target_and_full_url() {
-        let a = parse_callback_target("/callback?code=abc123&state=xyz");
+        let a = parse_callback_target("/login?code=abc123&state=xyz");
         assert_eq!(a.code.as_deref(), Some("abc123"));
         assert_eq!(a.state.as_deref(), Some("xyz"));
-        let b = parse_callback_target("http://127.0.0.1:43827/callback?code=abc&state=s");
+        let b = parse_callback_target("http://127.0.0.1:8989/login?code=abc&state=s");
         assert_eq!(b.code.as_deref(), Some("abc"));
         let stray = parse_callback_target("/favicon.ico");
         assert_eq!(stray.code, None);
-        let err = parse_callback_target("/callback?error=access_denied&error_description=denied");
+        let err = parse_callback_target("/login?error=access_denied&error_description=denied");
         assert_eq!(err.error.as_deref(), Some("access_denied"));
         assert_eq!(err.error_description.as_deref(), Some("denied"));
     }
@@ -659,6 +659,23 @@ mod tests {
             .get("scope")
             .unwrap()
             .contains("playlist-modify-private"));
+    }
+
+    #[test]
+    fn default_redirect_uri_is_spotify_player_loopback_login() {
+        let cfg = SpotifyConfig::default();
+        assert_eq!(cfg.redirect_uri, "http://127.0.0.1:8989/login");
+        let url = build_authorize_url(&cfg, "challenge", "state123");
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        let redirect = parsed
+            .query_pairs()
+            .find_map(|(key, value)| (key == "redirect_uri").then(|| value.into_owned()));
+        assert_eq!(redirect.as_deref(), Some("http://127.0.0.1:8989/login"));
+        let listener = bind_callback_listener(&cfg.redirect_uri)
+            .expect("default redirect URI must bind its loopback listener");
+        let addr = listener.local_addr().unwrap();
+        assert_eq!(addr.ip().to_string(), "127.0.0.1");
+        assert_eq!(addr.port(), 8989);
     }
 
     #[test]
@@ -691,7 +708,7 @@ mod tests {
         }
         {
             let mut b = TcpStream::connect(addr).unwrap();
-            b.write_all(b"GET /callback?code=thecode&state=st HTTP/1.1\r\nhost: x\r\n\r\n")
+            b.write_all(b"GET /login?code=thecode&state=st HTTP/1.1\r\nhost: x\r\n\r\n")
                 .unwrap();
             let mut buf = [0u8; 256];
             let _ = b.read(&mut buf);
@@ -707,7 +724,7 @@ mod tests {
             wait_for_callback(listener, Some("right"), Duration::from_secs(5))
         });
         let mut b = TcpStream::connect(addr).unwrap();
-        b.write_all(b"GET /callback?code=c&state=wrong HTTP/1.1\r\nhost: x\r\n\r\n")
+        b.write_all(b"GET /login?code=c&state=wrong HTTP/1.1\r\nhost: x\r\n\r\n")
             .unwrap();
         let mut buf = [0u8; 256];
         let _ = b.read(&mut buf);
@@ -717,6 +734,6 @@ mod tests {
     #[test]
     fn bind_callback_listener_rejects_non_loopback() {
         assert!(bind_callback_listener("https://example.com/cb").is_err());
-        assert!(bind_callback_listener("http://192.168.1.5:43827/cb").is_err());
+        assert!(bind_callback_listener("http://192.168.1.5:8989/cb").is_err());
     }
 }

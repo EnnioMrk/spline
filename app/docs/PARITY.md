@@ -177,7 +177,7 @@ Scene selector: `SPLINE_SCENE`, `SPLINE_THEME`, `SPLINE_WINDOW_SIZE`,
 | SET-09 | Drop | Discord dropped |
 | SET-10 | Drop | YouTube dropped |
 | SET-11 | Drop | Storage manager dropped |
-| SET-12 | Adapt | 54 px accent logo mark, `Spline`, `Version 0.1.0` pill, 2-line lead describing the standalone native Rust desktop client (Spicetify is legacy/secondary), 5 info rows (Client, Spotify version, Spicetify version, Last probe check, Updates and links with `Spicetify docs` + `Spotify` border buttons), footer; update check omitted (no updater) |
+| SET-12 | Adapt | 54 px accent logo mark, `Spline`, `Version 0.1.1` pill, 2-line lead describing the standalone native Rust desktop client (Spicetify is legacy/secondary), 5 info rows (Client, Spotify version, Spicetify version, Last probe check, Updates and links with `Spicetify docs` + `Spotify` border buttons), footer; update check omitted (no updater) |
 
 ## J. Other dialogs and overlays
 

@@ -51,8 +51,9 @@ server ignores stray requests (favicon, prefetch) and rejects a mismatched
 
 - Default client id: `65b708073fc0480ea92a077233ca87bd` (public PKCE client
   from the reference player). Override with `SPLINE_SPOTIFY_CLIENT_ID`.
-- Default redirect URI: `http://127.0.0.1:43827/callback`. Register the exact
-  URI on the Spotify app. Override with `SPLINE_SPOTIFY_REDIRECT_URI`.
+- Default redirect URI: `http://127.0.0.1:8989/login`. A custom Spotify
+  Developer app must register this exact URI, or set `SPLINE_SPOTIFY_REDIRECT_URI`
+  to one you registered on that app.
 - Scopes: Connect/playback state, streaming/app-remote-control, private and
   collaborative playlist read, playlist read/write, follow read/write, library
   read/write, top/recently played, user profile/email/personalized.
@@ -352,7 +353,7 @@ library page can show an inline error with Retry. Snapshot data is cached for
 ## Manual live verification steps (Premium account; LIVE-UNTESTED)
 
 1. Create a Spotify app in the developer dashboard. Add
-   `http://127.0.0.1:43827/callback` as a redirect URI. Set
+   `http://127.0.0.1:8989/login` as a redirect URI. Set
    `SPLINE_SPOTIFY_CLIENT_ID` (and optionally `SPLINE_SPOTIFY_REDIRECT_URI`).
 2. Run `cargo run -p spline-app` (real backend is the default; `--demo` or
    `SPLINE_BACKEND=mock` selects the demo library). The sign-in gate appears.

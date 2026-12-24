@@ -71,7 +71,7 @@
           <span>Download for Linux</span>
         </a>
       </div>
-      <p class="copy__meta"><span>Latest release on GitHub</span><span>macOS universal · Windows x64 · Linux x64</span><span>Version 0.1.0</span></p>
+      <p class="copy__meta"><span>Latest release on GitHub</span><span>macOS universal · Windows x64 · Linux x64</span><span>Version 0.1.1</span></p>
     </div>
 
     <a class="hero__cue" href="#interface">
@@ -100,7 +100,7 @@
           <div><dt>Playback</dt><dd>librespot native player · Spotify Connect</dd></div>
           <div><dt>Audio</dt><dd>6-band EQ · normalize · gapless · speed</dd></div>
           <div><dt>Theme</dt><dd>Dark and light from <code>theme/color.ini</code></dd></div>
-          <div><dt>Status</dt><dd>v0.1.0 · native desktop app + Spicetify option</dd></div>
+          <div><dt>Status</dt><dd>v0.1.1 · native desktop app + Spicetify option</dd></div>
         </dl>
       </div>
 
@@ -363,7 +363,7 @@
         </div>
 
         <div class="titleblock">
-          <div class="titleblock__head"><span>Spline / Client</span><span>Version 0.1.0</span></div>
+          <div class="titleblock__head"><span>Spline / Client</span><span>Version 0.1.1</span></div>
           <dl>
             <div><dt>macOS</dt><dd><span class="file">spline-universal-apple-darwin.tar.gz</span><br><span class="meta">Universal build for Apple silicon and Intel · contains spline</span></dd></div>
             <div><dt>Windows</dt><dd><span class="file">spline-x86_64-pc-windows-msvc.zip</span><br><span class="meta">x64 build · contains spline.exe</span></dd></div>
@@ -400,7 +400,7 @@
           <span class="step__num" aria-hidden="true">2</span>
           <div class="flow__body">
             <h3>Connect your Spotify account.</h3>
-            <p>Choose Connect Spotify. The browser opens the Spotify consent page and returns to the local callback at <code>http://127.0.0.1:43827/callback</code>. The default public PKCE client ID works for most users. To use your own Spotify Developer app, register the same redirect URI and set <code>SPLINE_SPOTIFY_CLIENT_ID</code> and <code>SPLINE_SPOTIFY_REDIRECT_URI</code> before launch.</p>
+            <p>Choose Connect Spotify. The browser opens the Spotify consent page and returns to the local callback at <code>http://127.0.0.1:8989/login</code>. The default public PKCE client ID works for most users. A custom Spotify Developer app must register this exact URI, or set <code>SPLINE_SPOTIFY_REDIRECT_URI</code> to one you registered there, along with <code>SPLINE_SPOTIFY_CLIENT_ID</code>, before launch.</p>
           </div>
         </li>
         <li class="flow__step">

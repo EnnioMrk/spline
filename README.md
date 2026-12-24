@@ -29,7 +29,7 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 ## Features
 
 - **Spotify connection** — OAuth 2.0 Authorization Code with PKCE, local
-  loopback callback (`http://127.0.0.1:43827/callback`), token refresh, sign
+  loopback callback (`http://127.0.0.1:8989/login`), token refresh, sign
   out, and a signed-out sign-in gate. The OAuth token is stored in
   `$XDG_CONFIG_HOME/spline/secure-store.json` (or
   `~/.config/spline/secure-store.json`), mode 0600. Override the path with
@@ -147,7 +147,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 143 tests.
+The test suite has 144 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -194,7 +194,7 @@ The app reads these common variables. The full list is in
 | `--demo`, `SPLINE_DEMO=1` | Use the bundled demo library (mock backend). |
 | `SPLINE_MOCK_SIGNED_OUT=1` | Start the mock backend at the sign-in gate. |
 | `SPLINE_SPOTIFY_CLIENT_ID` | Override the default public PKCE client ID. |
-| `SPLINE_SPOTIFY_REDIRECT_URI` | Override the redirect URI. Default `http://127.0.0.1:43827/callback`. Register the exact URI on the Spotify app. |
+| `SPLINE_SPOTIFY_REDIRECT_URI` | Override the redirect URI. Default `http://127.0.0.1:8989/login`. A custom Spotify Developer app must register this exact URI, or set this variable to one you registered there. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. Default `$XDG_CONFIG_HOME/spline/secure-store.json` or `~/.config/spline/secure-store.json`. |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. Use Web API remote control only. |
 | `SPLINE_SPOTIFY_MARKET` | Spotify market code. Default `US`. |

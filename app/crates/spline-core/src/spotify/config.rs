@@ -4,7 +4,7 @@
 /// Default public client id from the reference Spotify player (PKCE, no secret).
 pub const DEFAULT_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 /// Default loopback redirect URI. Register this exact URI on the Spotify app.
-pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:43827/callback";
+pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8989/login";
 /// Spotify authorize endpoint.
 pub const DEFAULT_AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 /// Spotify token endpoint.

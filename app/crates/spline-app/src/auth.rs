@@ -457,7 +457,7 @@ impl SplineApp {
             );
             painter.rect_filled(help_rect, ui::corner(10.0), ui::c(self.theme.fill_subtle));
             let redirect = std::env::var("SPLINE_SPOTIFY_REDIRECT_URI")
-                .unwrap_or_else(|_| "http://127.0.0.1:43827/callback".into());
+                .unwrap_or_else(|_| "http://127.0.0.1:8989/login".into());
             let text = format!(
                 "1. Keep the browser page open until it confirms sign-in.\n\
                  2. The redirect URI must be registered on the Spotify app: {redirect}\n\

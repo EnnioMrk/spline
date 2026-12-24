@@ -80,7 +80,7 @@ variable `ENABLE_ANDROID` is `true`.
 1. On the sign-in gate, choose **Connect Spotify**. Your browser opens the
    Spotify consent page.
 2. Sign in and approve the requested scopes. The browser returns to the local
-   loopback callback at `http://127.0.0.1:43827/callback` and shows a
+   loopback callback at `http://127.0.0.1:8989/login` and shows a
    confirmation page. Keep that page open until it confirms sign-in.
 3. Spline loads your profile, Home shelves, library, playlists, shows,
    audiobooks, and devices. The refresh token is stored under the key
@@ -92,19 +92,19 @@ variable `ENABLE_ANDROID` is `true`.
 
 Spline uses a default public PKCE client ID
 (`65b708073fc0480ea92a077233ca87bd`, from the reference player) and the
-redirect URI `http://127.0.0.1:43827/callback`. No client secret is used.
+redirect URI `http://127.0.0.1:8989/login`. No client secret is used.
 
 If Spotify rejects the default client, or you want your own app:
 
 1. Open <https://developer.spotify.com/dashboard> and create an app.
-2. Add the exact redirect URI `http://127.0.0.1:43827/callback` to the app
+2. Add the exact redirect URI `http://127.0.0.1:8989/login` to the app
    settings. If you use a different port or path, add that exact URI too.
 3. Copy the Client ID (not the secret).
 4. Launch Spline with the overrides:
 
    ```sh
    SPLINE_SPOTIFY_CLIENT_ID=your_client_id \
-   SPLINE_SPOTIFY_REDIRECT_URI=http://127.0.0.1:43827/callback \
+   SPLINE_SPOTIFY_REDIRECT_URI=http://127.0.0.1:8989/login \
    ./spline
    ```
 
@@ -219,7 +219,7 @@ For full details and limits, see https://github.com/EnnioMrk/spline.
 | `SPLINE_BACKEND=mock\|real` | Backend selection. Default `real`. |
 | `--demo`, `SPLINE_DEMO=1` | Use the bundled demo library. |
 | `SPLINE_SPOTIFY_CLIENT_ID` | Spotify app client ID (PKCE, no secret). |
-| `SPLINE_SPOTIFY_REDIRECT_URI` | OAuth redirect URI. Default `http://127.0.0.1:43827/callback`. |
+| `SPLINE_SPOTIFY_REDIRECT_URI` | OAuth redirect URI. Default `http://127.0.0.1:8989/login`. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. |
 | `SPLINE_SPOTIFY_MARKET` | Market code. Default `US`. |
@@ -236,7 +236,7 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (143 tests pass), and
+  `cargo test --workspace` (144 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
@@ -521,6 +521,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.1.0.
+- Spline version: 0.1.1.
+- Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

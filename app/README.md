@@ -58,7 +58,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 143 tests.
+The test suite has 144 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -139,8 +139,9 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 - `SPLINE_BACKEND=mock|real` (default real; mock is the demo backend)
 - `SPLINE_DEMO=1` or `--demo` (use the mock demo library)
 - `SPLINE_SPOTIFY_CLIENT_ID` (override the default public PKCE client id)
-- `SPLINE_SPOTIFY_REDIRECT_URI` (default `http://127.0.0.1:43827/callback`;
-  register the exact URI on the Spotify app)
+- `SPLINE_SPOTIFY_REDIRECT_URI` (default `http://127.0.0.1:8989/login`;
+  a custom Spotify Developer app must register this exact URI, or set this variable
+  to one you registered there)
 - `SPLINE_SPOTIFY_STREAMING=0` (disable the integrated librespot player and
   use Web API remote control only)
 - `SPLINE_SPOTIFY_MARKET` (market code, default `US`),
