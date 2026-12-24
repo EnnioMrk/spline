@@ -32,6 +32,12 @@ mod imp {
 
     use super::LocalStatus;
 
+    type PlayReply = (
+        Sender<Result<LocalStatus, String>>,
+        Result<LocalStatus, String>,
+    );
+    type SeekReply = (Sender<Result<(), String>>, Result<(), String>);
+
     enum Command {
         Play {
             path: PathBuf,
@@ -39,14 +45,20 @@ mod imp {
             gain: f32,
             reply: Sender<Result<LocalStatus, String>>,
         },
-        Pause,
-        Resume,
+        Pause {
+            reply: Sender<()>,
+        },
+        Resume {
+            reply: Sender<()>,
+        },
         Seek {
             ms: u64,
             reply: Sender<Result<(), String>>,
         },
         SetGain(f32),
-        Stop,
+        Stop {
+            reply: Sender<()>,
+        },
         Shutdown,
     }
 
@@ -151,6 +163,9 @@ mod imp {
     fn worker_loop(rx: Receiver<Command>, status: Arc<Mutex<LocalStatus>>) {
         let mut worker = Worker::new(status);
         loop {
+            let mut play_reply: Option<PlayReply> = None;
+            let mut seek_reply: Option<SeekReply> = None;
+            let mut control_reply: Option<Sender<()>> = None;
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(Command::Play {
                     path,
@@ -164,17 +179,18 @@ mod imp {
                             st.error = Some(err.clone());
                         }
                     }
-                    let _ = reply.send(result);
+                    play_reply = Some((reply, result));
                 }
-                Ok(Command::Pause) => {
+                Ok(Command::Pause { reply }) => {
                     if let Some(sink) = &worker.sink {
                         sink.pause();
                     }
                     if let Ok(mut st) = worker.status.lock() {
                         st.paused = true;
                     }
+                    control_reply = Some(reply);
                 }
-                Ok(Command::Resume) => {
+                Ok(Command::Resume { reply }) => {
                     if let Some(sink) = &worker.sink {
                         sink.play();
                     }
@@ -182,6 +198,7 @@ mod imp {
                         st.paused = false;
                         st.ended = false;
                     }
+                    control_reply = Some(reply);
                 }
                 Ok(Command::Seek { ms, reply }) => {
                     let result = match &worker.sink {
@@ -197,7 +214,7 @@ mod imp {
                             st.ended = false;
                         }
                     }
-                    let _ = reply.send(result);
+                    seek_reply = Some((reply, result));
                 }
                 Ok(Command::SetGain(gain)) => {
                     worker.gain = gain;
@@ -205,11 +222,24 @@ mod imp {
                         sink.set_volume(gain);
                     }
                 }
-                Ok(Command::Stop) => worker.stop_sink(),
+                Ok(Command::Stop { reply }) => {
+                    worker.stop_sink();
+                    control_reply = Some(reply);
+                }
                 Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
+            // Publish before acknowledging so callers read the settled state.
             worker.publish();
+            if let Some((reply, result)) = play_reply {
+                let _ = reply.send(result);
+            }
+            if let Some((reply, result)) = seek_reply {
+                let _ = reply.send(result);
+            }
+            if let Some(reply) = control_reply {
+                let _ = reply.send(());
+            }
         }
         worker.stop_sink();
     }
@@ -228,6 +258,8 @@ mod imp {
     }
 
     impl LocalPlayer {
+        const CONTROL_TIMEOUT: Duration = Duration::from_secs(1);
+
         #[must_use]
         pub fn new() -> Self {
             let (tx, rx) = mpsc::channel();
@@ -250,27 +282,47 @@ mod imp {
         ) -> Result<(), String> {
             let gain = if muted { 0.0 } else { volume.clamp(0.0, 1.0) } as f32;
             let (reply, receiver) = mpsc::channel();
-            self.tx
-                .send(Command::Play {
-                    path: path.to_path_buf(),
-                    duration_ms,
-                    gain,
-                    reply,
-                })
-                .map_err(|_| "Local audio worker is not running".to_string())?;
-            match receiver.recv_timeout(Duration::from_secs(5)) {
-                Ok(Ok(_)) => Ok(()),
-                Ok(Err(err)) => Err(err),
-                Err(_) => Err("Local audio worker did not respond".into()),
+            let result = match self.tx.send(Command::Play {
+                path: path.to_path_buf(),
+                duration_ms,
+                gain,
+                reply,
+            }) {
+                Ok(()) => match receiver.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(err)) => Err(err),
+                    Err(_) => Err("Local audio worker did not respond".into()),
+                },
+                Err(_) => Err("Local audio worker is not running".to_string()),
+            };
+            if let Err(err) = &result {
+                if let Ok(mut st) = self.status.lock() {
+                    st.active = false;
+                    st.error = Some(err.clone());
+                }
             }
+            result
         }
 
         pub fn pause(&self) {
-            let _ = self.tx.send(Command::Pause);
+            if let Ok(mut st) = self.status.lock() {
+                st.paused = true;
+            }
+            let (reply, receiver) = mpsc::channel();
+            if self.tx.send(Command::Pause { reply }).is_ok() {
+                let _ = receiver.recv_timeout(Self::CONTROL_TIMEOUT);
+            }
         }
 
         pub fn resume(&self) {
-            let _ = self.tx.send(Command::Resume);
+            if let Ok(mut st) = self.status.lock() {
+                st.paused = false;
+                st.ended = false;
+            }
+            let (reply, receiver) = mpsc::channel();
+            if self.tx.send(Command::Resume { reply }).is_ok() {
+                let _ = receiver.recv_timeout(Self::CONTROL_TIMEOUT);
+            }
         }
 
         pub fn seek(&self, ms: u64) -> Result<(), String> {
@@ -289,7 +341,15 @@ mod imp {
         }
 
         pub fn stop(&self) {
-            let _ = self.tx.send(Command::Stop);
+            if let Ok(mut st) = self.status.lock() {
+                st.active = false;
+                st.paused = true;
+                st.ended = false;
+            }
+            let (reply, receiver) = mpsc::channel();
+            if self.tx.send(Command::Stop { reply }).is_ok() {
+                let _ = receiver.recv_timeout(Self::CONTROL_TIMEOUT);
+            }
         }
 
         #[must_use]
@@ -405,5 +465,20 @@ mod tests {
         let st = player.status();
         assert!(!st.active);
         player.stop();
+        assert!(!player.status().active);
+    }
+
+    #[cfg(feature = "local-audio")]
+    #[test]
+    fn control_operations_update_status_synchronously() {
+        let player = LocalPlayer::new();
+        player.pause();
+        assert!(player.status().paused);
+        player.resume();
+        assert!(!player.status().paused);
+        player.stop();
+        let st = player.status();
+        assert!(!st.active);
+        assert!(st.paused);
     }
 }

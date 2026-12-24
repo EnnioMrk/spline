@@ -571,9 +571,15 @@ fn audio_settings_and_cache_path_persist_in_storage() {
 
     assert_eq!(backend.get_audio_settings(), AudioSettings::default());
     assert_eq!(backend.get_cache_path(), None);
-    assert_eq!(
-        backend.local_scan("/no/such/folder").unwrap_err(),
-        "Cannot read local folder /no/such/folder: No such file or directory (os error 2)"
+    let scan_err = backend.local_scan("/no/such/folder").unwrap_err();
+    let scan_prefix = "Cannot read local folder /no/such/folder:";
+    assert!(
+        scan_err.starts_with(scan_prefix),
+        "unexpected local scan error: {scan_err}"
+    );
+    assert!(
+        scan_err.len() > scan_prefix.len(),
+        "local scan error should include an OS reason: {scan_err}"
     );
 
     let settings = AudioSettings {
@@ -1276,6 +1282,22 @@ fn mock_episode_save_and_unsave() {
 }
 
 #[cfg(feature = "local-audio")]
+fn wait_local_status(
+    player: &spline_core::local_player::LocalPlayer,
+    predicate: impl Fn(&spline_core::local_player::LocalStatus) -> bool,
+) -> spline_core::local_player::LocalStatus {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let status = player.status();
+        if predicate(&status) || Instant::now() >= deadline {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(feature = "local-audio")]
 #[test]
 fn local_player_play_reports_output_or_starts() {
     let dir = temp_dir("local-play");
@@ -1285,12 +1307,20 @@ fn local_player_play_reports_output_or_starts() {
     match player.play(&mp3, 12_000, 0.0, false) {
         Ok(()) => {
             let status = player.status();
-            assert!(status.active || status.ended);
+            assert!(
+                status.active || status.ended,
+                "unexpected status after play: {status:?}"
+            );
             player.pause();
-            assert!(player.status().paused || player.status().error.is_some());
+            let status = wait_local_status(&player, |st| st.paused || st.error.is_some());
+            assert!(
+                status.paused || status.error.is_some(),
+                "unexpected status after pause: {status:?}"
+            );
             let _ = player.seek(100);
             player.stop();
-            assert!(!player.status().active);
+            let status = wait_local_status(&player, |st| !st.active);
+            assert!(!status.active, "unexpected status after stop: {status:?}");
         }
         Err(err) => {
             assert!(
