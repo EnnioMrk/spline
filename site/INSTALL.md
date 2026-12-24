@@ -10,9 +10,12 @@ desktop window through Spicetify; see [Spicetify option](#spicetify-option).
 Spline is a native app in one process. It has no webview and no dependency on
 the Spotify desktop client. The real Spotify backend is the default: Spline
 opens a sign-in gate and connects with OAuth PKCE. A bundled demo library is
-available with `--demo` or `SPLINE_BACKEND=mock`. Version 0.2.0 adds internal
-web-player discovery surfaces, optional user-cookie features, queue edits,
-autoplay, fade controls, and encrypted cache tools. See the limits below.
+available with `--demo` or `SPLINE_BACKEND=mock`. Version 0.2.1 is a hotfix
+release: it fixes the real backend worker prefetch-starvation bug that could
+leave screens empty or slow to load while data arrived. Version 0.2.0 added
+internal web-player discovery surfaces, optional user-cookie features, queue
+edits, autoplay, fade controls, and encrypted cache tools. See the limits
+below.
 
 ### Download
 
@@ -29,21 +32,30 @@ secondary **Release notes** link.
 | Linux x64 | `download/spline-linux-x64.tar.gz` | `spline-x86_64-unknown-linux-gnu.tar.gz` | `spline` |
 | Android | Optional CI artifact `spline-android` | `spline-android` | Unverified `.apk` |
 
+- v0.2.1 keeps the same direct file names as v0.2.0. Until the v0.2.1 CI
+  artifacts replace the v0.2.0 files in `site/download/` and `SHA256SUMS` is
+  refreshed, the files currently served and the sizes/SHA-256 values in the
+  table below are **v0.2.0 placeholders**. Do not treat the old `SHA256SUMS`
+  as v0.2.1; refresh and verify after the v0.2.1 artifacts are attached.
 - Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
   `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
   `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
 - File sizes: the page reads `Content-Length` on load and also shows the
-  static values below. SHA-256 checksums are published at
-  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
-  `sha256sum -c SHA256SUMS` on macOS/Linux or
+  refreshed static values after the v0.2.1 files are attached. SHA-256
+  checksums are published at `https://spline.ennio.vip/download/SHA256SUMS`.
+  Verify a download with `sha256sum -c SHA256SUMS` on macOS/Linux or
   `Get-FileHash <file> -Algorithm SHA256` on Windows.
+
+The table below records the v0.2.0 placeholder values. Replace it (and the
+site size labels) with the v0.2.1 sizes and hashes after the new artifacts and
+`SHA256SUMS` are attached.
 
 | File | Bytes | Display size | SHA-256 |
 | --- | ---: | --- | --- |
 | `spline-macos-universal.tar.gz` | 22,939,437 | 21.9 MB | `21b065e44d77d882ba549b5a9d95309a7049ac9e1e3992601a21d617dd77786c` |
 | `spline-windows-x64.zip` | 12,053,621 | 11.5 MB | `28feb4521d0373179201ad29024471a2d9fe75ac7ad0f15b608a37f65a4980f1` |
 | `spline-linux-x64.tar.gz` | 13,934,538 | 13.3 MB | `dd3f6f9f951c3973d9d79f664f5f91dc414abb6eca80c3325338760aa6761e95` |
-| `SHA256SUMS` | 275 | — | Contains the three hashes above |
+| `SHA256SUMS` | 275 | — | v0.2.0 hashes above (refresh for v0.2.1) |
 
 - The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
 - Release notes: https://github.com/EnnioMrk/spline/releases/latest.
@@ -360,13 +372,17 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (204 tests pass), and
+  `cargo test --workspace` (205 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
-- 156 app screenshots were recaptured from the v0.2.0 release binary on the
+- `scripts/slow-server-check.sh` passes against the v0.2.1 binary: with every
+  local Web API response delayed by 2 s, settled UI frames stayed under 100 ms
+  (settled max 42.29 ms; 0 settled frames over 100 ms; one warmup frame
+  129.03 ms), and the real backend worker no longer starves initial loading.
+- 156 app screenshots were recaptured from the v0.2.1 release binary on the
   mock demo library across scenes, themes, and window sizes (plus 2 harness
-  PNGs, 158 PNGs total). The About dialog shows Version 0.2.0.
+  PNGs, 158 PNGs total). The About dialog shows Version 0.2.1.
 - The real backend, OAuth PKCE flow, token refresh, Web API request mapping,
   paging, rate-limit handling, playlist mutations, shows, audiobooks, lyrics
   parsers, local folder scan, local decode, DSP/fade, queue overlay with a fake
@@ -662,7 +678,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.2.0.
+- Spline version: 0.2.1.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

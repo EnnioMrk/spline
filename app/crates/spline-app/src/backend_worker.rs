@@ -7,7 +7,7 @@
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -365,6 +365,29 @@ fn run_tick(
     sync_meta(backend, shared);
 }
 
+const TICK_MIN_MS: u64 = 250;
+const TICK_MIN_WALL: Duration = Duration::from_millis(250);
+const MAX_PENDING_TICK_MS: u64 = 5_000;
+const PREFETCHES_PER_TICK: u32 = 4;
+
+fn add_tick_time(pending_tick_ms: &mut u64, elapsed_ms: u64) {
+    *pending_tick_ms = pending_tick_ms
+        .saturating_add(elapsed_ms)
+        .min(MAX_PENDING_TICK_MS);
+}
+
+fn run_due_tick(
+    backend: &mut Box<dyn Backend>,
+    shared: &Arc<Mutex<Shared>>,
+    pending_tick_ms: &mut u64,
+    last_tick_run: &mut Instant,
+    last_queue_sync: &mut Instant,
+) {
+    let elapsed = std::mem::take(pending_tick_ms);
+    *last_tick_run = Instant::now();
+    run_tick(backend, shared, elapsed, last_queue_sync);
+}
+
 fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiver<Message>) {
     let mut backend = backend;
     let mut pending_prefetch: VecDeque<Job> = VecDeque::new();
@@ -373,6 +396,7 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
     let mut last_tick_run = Instant::now()
         .checked_sub(Duration::from_secs(10))
         .unwrap_or_else(Instant::now);
+    let mut prefetches_since_tick = 0u32;
     loop {
         // Drain pending messages. Commands run first. Ticks coalesce and
         // prefetches wait in FIFO order.
@@ -386,37 +410,68 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
                     last_queue_sync = Instant::now();
                 }
                 Ok(Message::Tick(elapsed_ms)) => {
-                    pending_tick_ms = pending_tick_ms.saturating_add(elapsed_ms);
+                    add_tick_time(&mut pending_tick_ms, elapsed_ms);
                 }
                 Ok(Message::Prefetch(job)) => pending_prefetch.push_back(job),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    if pending_prefetch.is_empty() && pending_tick_ms == 0 {
+                    if pending_prefetch.is_empty() {
                         return;
                     }
                     break;
                 }
             }
         }
-        let tick_due = pending_tick_ms >= 1000 && last_tick_run.elapsed() >= Duration::from_secs(1);
-        if tick_due {
-            let elapsed = std::mem::take(&mut pending_tick_ms);
-            last_tick_run = Instant::now();
-            run_tick(&mut backend, &shared, elapsed, &mut last_queue_sync);
-            continue;
-        }
+
+        // Prefetch jobs (home, library, profile, search, route data) always
+        // have priority over coalesced ticks. Ticks from the UI can arrive
+        // every frame, so a tick-first schedule can starve them forever.
         if let Some(job) = pending_prefetch.pop_front() {
             job(&mut backend, &shared);
             sync_player(&backend, &shared);
+            prefetches_since_tick = prefetches_since_tick.saturating_add(1);
+            let tick_due =
+                pending_tick_ms >= TICK_MIN_MS && last_tick_run.elapsed() >= TICK_MIN_WALL;
+            if tick_due && prefetches_since_tick >= PREFETCHES_PER_TICK {
+                // At most one tick per N prefetches keeps player state fresh
+                // during a long prefetch batch without starving the queue.
+                prefetches_since_tick = 0;
+                run_due_tick(
+                    &mut backend,
+                    &shared,
+                    &mut pending_tick_ms,
+                    &mut last_tick_run,
+                    &mut last_queue_sync,
+                );
+            }
             continue;
         }
-        if pending_tick_ms > 0 && last_tick_run.elapsed() >= Duration::from_millis(250) {
-            let elapsed = std::mem::take(&mut pending_tick_ms);
-            last_tick_run = Instant::now();
-            run_tick(&mut backend, &shared, elapsed, &mut last_queue_sync);
+
+        // Ticks run only when no prefetch is pending and the coalesced time
+        // and wall clock are both due.
+        let tick_due = pending_tick_ms >= TICK_MIN_MS && last_tick_run.elapsed() >= TICK_MIN_WALL;
+        if tick_due {
+            prefetches_since_tick = 0;
+            run_due_tick(
+                &mut backend,
+                &shared,
+                &mut pending_tick_ms,
+                &mut last_tick_run,
+                &mut last_queue_sync,
+            );
             continue;
         }
-        match rx.recv() {
+
+        // Idle wait. Wake when the next tick is due, otherwise poll at a low
+        // rate so an idle worker still wakes and drains commands.
+        let wait = if pending_tick_ms >= TICK_MIN_MS {
+            TICK_MIN_WALL
+                .saturating_sub(last_tick_run.elapsed())
+                .max(Duration::from_millis(1))
+        } else {
+            Duration::from_millis(250)
+        };
+        match rx.recv_timeout(wait) {
             Ok(Message::Command(job)) => {
                 job(&mut backend, &shared);
                 sync_player(&backend, &shared);
@@ -425,10 +480,15 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
                 last_queue_sync = Instant::now();
             }
             Ok(Message::Tick(elapsed_ms)) => {
-                pending_tick_ms = pending_tick_ms.saturating_add(elapsed_ms);
+                add_tick_time(&mut pending_tick_ms, elapsed_ms);
             }
             Ok(Message::Prefetch(job)) => pending_prefetch.push_back(job),
-            Err(_) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                if pending_prefetch.is_empty() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -2248,11 +2308,14 @@ impl Backend for WorkerBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct SlowBackend {
         delay: Duration,
         authed: bool,
         login_stage: u8,
+        tick_delay: Duration,
+        ticks: Option<Arc<AtomicUsize>>,
     }
 
     impl SlowBackend {
@@ -2261,7 +2324,15 @@ mod tests {
                 delay,
                 authed,
                 login_stage: 0,
+                tick_delay: Duration::ZERO,
+                ticks: None,
             }
+        }
+
+        fn with_slow_tick(mut self, tick_delay: Duration, ticks: Arc<AtomicUsize>) -> Self {
+            self.tick_delay = tick_delay;
+            self.ticks = Some(ticks);
+            self
         }
     }
 
@@ -2471,6 +2542,21 @@ mod tests {
             Err("unsupported".into())
         }
 
+        fn search_page(
+            &self,
+            _query: &str,
+            _filter: &str,
+            _offset: u32,
+            _limit: u32,
+        ) -> BackendResult<SearchResultSet> {
+            thread::sleep(self.delay);
+            Ok(SearchResultSet {
+                items: vec![],
+                partial_warning: None,
+                source: Some("slow-test".into()),
+            })
+        }
+
         fn search_history(&self) -> SearchHistory {
             SearchHistory {
                 recent_queries: vec![],
@@ -2495,7 +2581,18 @@ mod tests {
         }
 
         fn profile(&self) -> BackendResult<User> {
-            Err("unsupported".into())
+            thread::sleep(self.delay);
+            Ok(User {
+                id: "slowuser".into(),
+                uri: "spotify:user:slowuser".into(),
+                name: "Slow User".into(),
+                avatar: String::new(),
+                bio: None,
+                followers: None,
+                product: Some("premium".into()),
+                top_artists: None,
+                top_tracks: None,
+            })
         }
 
         fn auth_status(&self) -> AuthStatus {
@@ -2549,6 +2646,12 @@ mod tests {
         }
 
         fn tick(&mut self, _elapsed_ms: u64) -> TickOutcome {
+            if let Some(ticks) = &self.ticks {
+                ticks.fetch_add(1, Ordering::SeqCst);
+            }
+            if !self.tick_delay.is_zero() {
+                thread::sleep(self.tick_delay);
+            }
             TickOutcome::default()
         }
     }
@@ -2683,5 +2786,69 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn check_resolved<T>(name: &str, result: BackendResult<T>) -> bool {
+        match result {
+            Ok(_) => true,
+            Err(err) if is_loading_error(&err) => false,
+            Err(err) => panic!("{name} prefetch failed: {err}"),
+        }
+    }
+
+    #[test]
+    fn prefetches_resolve_under_continuous_tick_flood() {
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let backend = SlowBackend::new(Duration::from_millis(150), true)
+            .with_slow_tick(Duration::from_millis(1_100), Arc::clone(&ticks));
+        let worker = WorkerBackend::spawn(Box::new(backend));
+
+        let tx = worker.tx.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flood = Arc::clone(&stop);
+        let flood = thread::spawn(move || {
+            while !stop_flood.load(Ordering::Relaxed) {
+                let _ = tx.send(Message::Tick(250));
+                thread::sleep(Duration::from_millis(4));
+            }
+        });
+
+        let start = Instant::now();
+        assert!(is_loading_error(&worker.library_result().unwrap_err()));
+        assert!(is_loading_error(&worker.home().unwrap_err()));
+        assert!(is_loading_error(&worker.profile().unwrap_err()));
+        assert!(is_loading_error(
+            &worker.search_page("slow", "track", 0, 10).unwrap_err()
+        ));
+
+        let deadline = start + Duration::from_secs(5);
+        loop {
+            let library = check_resolved("library", worker.library_result());
+            let home = check_resolved("home", worker.home());
+            let profile = check_resolved("profile", worker.profile());
+            let search = check_resolved("search", worker.search_page("slow", "track", 0, 10));
+            if library && home && profile && search {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "prefetches stayed loading under tick flood; ticks={}",
+                ticks.load(Ordering::Relaxed)
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        // Ticks must still be processed after the prefetch queue drains.
+        let tick_deadline = Instant::now() + Duration::from_secs(4);
+        while ticks.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < tick_deadline,
+                "worker did not process any tick under prefetch load"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        flood.join().expect("tick flood thread");
     }
 }

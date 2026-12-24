@@ -119,6 +119,8 @@ or the website <https://spline.ennio.vip/>.
   you to confirm the first launch. See [`site/INSTALL.md`](site/INSTALL.md).
 - Spline opens on a sign-in gate. Choose Connect Spotify. The browser opens
   the Spotify consent page and returns to the local callback.
+- v0.2.1 is a hotfix release: it fixes the real backend worker prefetch
+  starvation that could leave screens empty or slow to load while data arrived.
 - Spotify Premium is needed for playback control and in-app streaming. For
   remote control of another active Spotify Connect device, set
   `SPLINE_SPOTIFY_STREAMING=0`.
@@ -171,7 +173,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 204 tests.
+The test suite has 205 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -193,7 +195,7 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 
 The current set has 158 PNGs in
 [`app/docs/screenshots/`](app/docs/screenshots/) (156 recaptured from the
-v0.2.0 release binary plus 2 harness PNGs).
+v0.2.1 release binary plus 2 harness PNGs).
 
 ### CI workflows
 

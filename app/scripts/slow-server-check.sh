@@ -7,7 +7,7 @@
 set -euo pipefail
 BIN="${1:-./target/release/spline}"
 DELAY_SECS=2
-RUN_MS=6000
+RUN_MS=32000
 TMP="$(mktemp -d /tmp/spline-slow-server.XXXXXX)"
 SERVER_PID=""
 cleanup() {
@@ -133,17 +133,18 @@ store.write_text(json.dumps({"spotify.oauth.token": json.dumps(token)}))
 PY
 
 set +e
-timeout 40 xvfb-run -a -s "-screen 0 1280x800x24" env \
+timeout 75 xvfb-run -a -s "-screen 0 1280x800x24" env \
   SPLINE_BACKEND=real SPLINE_DISABLE_NATIVE=1 SPLINE_DISABLE_EFFECTS=1 \
   SPLINE_SPOTIFY_STREAMING=0 SPLINE_SPOTIFY_STORE="$TMP/store.json" \
   SPLINE_SPOTIFY_API_BASE="http://127.0.0.1:${PORT}/v1" \
+  SPLINE_SCENE=search SPLINE_QUERY=slow \
   SPLINE_EXIT_AFTER_MS="$RUN_MS" SPLINE_FRAME_LOG=1 \
   "$BIN" >"$TMP/app.log" 2>&1
 APP_EXIT=$?
 set -e
 cat "$TMP/app.log"
 echo "--- slow server requests ---"
-head -20 "$TMP/requests.log" 2>/dev/null || true
+head -40 "$TMP/requests.log" 2>/dev/null || true
 STATS="$(grep 'spline: frame stats' "$TMP/app.log" | tail -1 || true)"
 echo "--- result ---"
 echo "app_exit=$APP_EXIT"
@@ -162,7 +163,19 @@ if [ -z "$WARMUP_MS" ] || ! python3 -c 'import sys; sys.exit(0 if float(sys.argv
   exit 1
 fi
 if ! grep -q '^/v1/me ' "$TMP/requests.log"; then
+  echo "FAIL: slow profile/library prefetch was not requested" >&2
+  exit 1
+fi
+if ! grep -q '^/v1/me/tracks' "$TMP/requests.log"; then
   echo "FAIL: slow library prefetch was not requested" >&2
   exit 1
 fi
-echo "PASS: settled UI frames stayed under 100 ms while the backend waited on 2 s HTTP responses (warmup_max_ms=$WARMUP_MS)"
+if ! grep -q '^/v1/me/player/recently-played' "$TMP/requests.log"; then
+  echo "FAIL: slow home prefetch was not requested" >&2
+  exit 1
+fi
+if ! grep -q '^/v1/search' "$TMP/requests.log"; then
+  echo "FAIL: slow search prefetch was not requested" >&2
+  exit 1
+fi
+echo "PASS: settled UI frames stayed under 100 ms while the backend waited on 2 s HTTP responses; library, home, profile and search prefetches all ran (warmup_max_ms=$WARMUP_MS)"

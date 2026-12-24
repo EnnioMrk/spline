@@ -153,7 +153,7 @@
         return;
       }
       const size = formatBytes(Number(res.headers.get('content-length')));
-      // Static HTML carries the verified v0.2.0 sizes; keep them when a
+      // Static HTML carries the verified release sizes; keep them when a
       // Worker/proxy omits Content-Length on HEAD (Cloudflare Workers does).
       if (size) el.textContent = `${size} · direct download`;
     } catch (_) {

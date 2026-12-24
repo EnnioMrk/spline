@@ -389,9 +389,9 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.2.0 suite: 204 passed; see the s10 release-prep addendum); release
+(current v0.2.1 suite: 205 passed; see the v0.2.1 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.2.0 set: 156 script
+`docs/screenshots/` (2 harness shots kept; current v0.2.1 set: 156 script
 shots, 158 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
@@ -489,7 +489,7 @@ with 0 ERR and kept 2 harness PNGs (158 PNGs in `docs/screenshots/`). Recaptured
 `settings-about-1440-dark.png` shows `Version 0.2.0`.
 
 Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
-(204 tests passed, 0 failed), `cargo build --release -p spline-app`, and
+(205 tests passed, 0 failed), `cargo build --release -p spline-app`, and
 `bash scripts/screenshots.sh docs/screenshots ./target/release/spline`
 (156 ok, 0 ERR, 158 PNGs).
 
@@ -501,3 +501,23 @@ optional sp_dc cookie, fade-through-silence, encrypted cache, queue edits).
 `spline-linux-x64.tar.gz`, plus `SHA256SUMS`) with JS OS selection; GitHub
 links are secondary Release notes only. Site shots refreshed to 20 selected
 v0.2.0 screenshots and `provenance.json` updated. No commit or push.
+
+# Strand s10 hotfix addendum — v0.2.1
+
+Date: 2026-12-24. Version bumped 0.2.0 -> 0.2.1 in `Cargo.toml`/`Cargo.lock`
+for the s19 real-backend worker prefetch-starvation fix (screens load while a
+slow API responds). Release binary rebuilt.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(205 tests passed, 0 failed), `cargo build --release -p spline-app`,
+`cargo fmt --all -- --check`, `scripts/slow-server-check.sh` PASS, and
+`bash scripts/screenshots.sh docs/screenshots ./target/release/spline`
+(156 ok, 0 ERR, 158 PNGs; About shows Version 0.2.1).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`
+updated to 0.2.1 / 205 tests / loading hotfix note. 13 of 20 site shots whose
+bytes changed were refreshed (7 unchanged); `provenance.json` updated to
+v0.2.1. Download file names are unchanged; the existing `site/download/`
+binaries and `SHA256SUMS` were not modified. The v0.2.0 size/SHA-256 labels are
+marked stale placeholders to refresh after the v0.2.1 CI artifacts are
+attached. No Worker deploy, no commit or push.
