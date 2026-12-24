@@ -139,7 +139,8 @@
       value /= 1024;
       unit += 1;
     }
-    return `${value >= 10 || unit === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+    const amount = value.toFixed(unit <= 1 ? 0 : 1);
+    return `${amount} ${units[unit]} (${bytes.toLocaleString('en-US')} bytes)`;
   };
 
   document.querySelectorAll('[data-file-size]').forEach(async (el) => {
@@ -152,7 +153,9 @@
         return;
       }
       const size = formatBytes(Number(res.headers.get('content-length')));
-      el.textContent = size ? `${size} · direct download` : 'direct download';
+      // Static HTML carries the verified v0.2.0 sizes; keep them when a
+      // Worker/proxy omits Content-Length on HEAD (Cloudflare Workers does).
+      if (size) el.textContent = `${size} · direct download`;
     } catch (_) {
       el.textContent = 'direct download';
     }
