@@ -236,7 +236,7 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (142 tests pass), and
+  `cargo test --workspace` (143 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.

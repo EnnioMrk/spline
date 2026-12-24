@@ -58,6 +58,8 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
+The test suite has 143 tests.
+
 Headless startup smoke test (from `app/`):
 
 ```bash

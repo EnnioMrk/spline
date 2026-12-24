@@ -78,6 +78,7 @@ pub struct TestServer {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<Request>>>,
     stop: Arc<AtomicBool>,
+    connections: Arc<Mutex<Vec<JoinHandle<()>>>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -93,12 +94,26 @@ impl TestServer {
         let requests_worker = Arc::clone(&requests);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_worker = Arc::clone(&stop);
+        let connections = Arc::new(Mutex::new(Vec::new()));
+        let connections_worker = Arc::clone(&connections);
         let handler = Arc::new(handler);
         let handle = std::thread::spawn(move || {
             while !stop_worker.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        handle_connection(stream, &handler, &requests_worker);
+                        let handler = Arc::clone(&handler);
+                        let requests = Arc::clone(&requests_worker);
+                        let stop = Arc::clone(&stop_worker);
+                        let spawned = std::thread::Builder::new()
+                            .name("spline-test-http".into())
+                            .spawn(move || {
+                                handle_connection(stream, &handler, &requests, &stop);
+                            });
+                        if let Ok(thread) = spawned {
+                            if let Ok(mut list) = connections_worker.lock() {
+                                list.push(thread);
+                            }
+                        }
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(2));
@@ -111,6 +126,7 @@ impl TestServer {
             addr,
             requests,
             stop,
+            connections,
             handle: Some(handle),
         }
     }
@@ -131,34 +147,52 @@ impl TestServer {
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
+        }
+        let threads = {
+            let mut list = self
+                .connections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *list)
+        };
+        for thread in threads {
+            let _ = thread.join();
         }
     }
 }
 
-fn handle_connection<F>(
-    mut stream: TcpStream,
-    handler: &Arc<F>,
-    requests: &Arc<Mutex<Vec<Request>>>,
-) where
-    F: Fn(&Request) -> Response + Send + Sync + 'static,
-{
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-    let mut buffer: Vec<u8> = Vec::new();
+fn is_timeout(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+    )
+}
+
+fn read_request(
+    stream: &mut TcpStream,
+    buffer: &mut Vec<u8>,
+    stop: &AtomicBool,
+) -> Option<(Request, bool)> {
     let mut chunk = [0u8; 4096];
     let header_end = loop {
-        if let Some(pos) = find_bytes(&buffer, b"\r\n\r\n") {
+        if let Some(pos) = find_bytes(buffer, b"\r\n\r\n") {
             break pos;
         }
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
         match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return,
+            Ok(0) => return None,
             Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+            Err(err) if is_timeout(&err) => continue,
+            Err(_) => return None,
         }
         if buffer.len() > 1_000_000 {
-            return;
+            return None;
         }
     };
     let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
@@ -167,6 +201,7 @@ fn handle_connection<F>(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
     let target = parts.next().unwrap_or("/").to_string();
+    let version = parts.next().unwrap_or("HTTP/1.1").to_string();
     let mut headers = HashMap::new();
     for line in lines {
         if let Some((key, value)) = line.split_once(':') {
@@ -178,15 +213,31 @@ fn handle_connection<F>(
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let body_start = header_end + 4;
-    while buffer.len() < body_start + content_length {
+    let total_len = body_start + content_length;
+    while buffer.len() < total_len {
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
         match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => return None,
             Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+            Err(err) if is_timeout(&err) => continue,
+            Err(_) => return None,
+        }
+        if buffer.len() > 2_000_000 {
+            return None;
         }
     }
-    let body =
-        String::from_utf8_lossy(&buffer[body_start..buffer.len().min(body_start + content_length)])
-            .to_string();
+    let body = String::from_utf8_lossy(&buffer[body_start..total_len]).to_string();
+    buffer.drain(..total_len);
+    let connection = headers
+        .get("connection")
+        .map_or_default(|v| v.to_ascii_lowercase());
+    let client_close = if version.eq_ignore_ascii_case("HTTP/1.0") {
+        !connection.contains("keep-alive")
+    } else {
+        connection.contains("close")
+    };
     let (path, query) = split_target(&target);
     let request = Request {
         method,
@@ -196,32 +247,56 @@ fn handle_connection<F>(
         headers,
         body,
     };
-    requests.lock().unwrap().push(request.clone());
-    let response = handler(&request);
-    let reason = match response.status {
-        200 => "OK",
-        201 => "Created",
-        204 => "No Content",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        429 => "Too Many Requests",
-        500 => "Internal Server Error",
-        _ => "Status",
-    };
-    let mut out = format!(
-        "HTTP/1.1 {} {reason}\r\ncontent-length: {}\r\nconnection: close\r\n",
-        response.status,
-        response.body.len()
-    );
-    for (name, value) in &response.headers {
-        let _ = write!(out, "{name}: {value}\r\n");
+    Some((request, client_close))
+}
+
+fn handle_connection<F>(
+    mut stream: TcpStream,
+    handler: &Arc<F>,
+    requests: &Arc<Mutex<Vec<Request>>>,
+    stop: &AtomicBool,
+) where
+    F: Fn(&Request) -> Response + Send + Sync + 'static,
+{
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let mut buffer: Vec<u8> = Vec::new();
+    while let Some((request, client_close)) = read_request(&mut stream, &mut buffer, stop) {
+        requests.lock().unwrap().push(request.clone());
+        let response = handler(&request);
+        let keep_alive = !client_close && !stop.load(Ordering::SeqCst);
+        let reason = match response.status {
+            200 => "OK",
+            201 => "Created",
+            204 => "No Content",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            429 => "Too Many Requests",
+            500 => "Internal Server Error",
+            _ => "Status",
+        };
+        let mut out = format!(
+            "HTTP/1.1 {} {reason}\r\ncontent-length: {}\r\nconnection: {}\r\n",
+            response.status,
+            response.body.len(),
+            if keep_alive { "keep-alive" } else { "close" }
+        );
+        for (name, value) in &response.headers {
+            let _ = write!(out, "{name}: {value}\r\n");
+        }
+        out.push_str("\r\n");
+        out.push_str(&response.body);
+        if stream.write_all(out.as_bytes()).is_err() || stream.flush().is_err() {
+            break;
+        }
+        if !keep_alive {
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            break;
+        }
     }
-    out.push_str("\r\n");
-    out.push_str(&response.body);
-    let _ = stream.write_all(out.as_bytes());
-    let _ = stream.flush();
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {

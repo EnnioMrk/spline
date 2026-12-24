@@ -147,7 +147,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 142 tests.
+The test suite has 143 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
