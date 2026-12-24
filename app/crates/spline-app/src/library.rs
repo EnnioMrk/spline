@@ -775,7 +775,22 @@ impl SplineApp {
         width: f32,
         now: f64,
     ) {
-        let base = ui::c(self.theme.panel);
+        let base = ui::c(self.theme.elevated);
+        ui::spinner(
+            p,
+            pos2(left + 10.0, page.top() + 40.0),
+            7.0,
+            1.8,
+            ui::c(self.theme.accent_text),
+            (now * 0.9) as f32,
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(pos2(left + 26.0, page.top() + 27.0), vec2(240.0, 26.0)),
+            "Loading your library…",
+            fonts::body(14.0),
+            ui::c(self.theme.text_2),
+        );
         ui::skeleton_rect(
             p,
             Rect::from_min_size(pos2(left - 24.0, page.top() + 24.0), vec2(320.0, 32.0)),

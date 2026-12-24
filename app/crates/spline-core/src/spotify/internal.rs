@@ -23,7 +23,7 @@ use sha1::Sha1;
 
 use crate::models::WebTokenStatus;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
-use crate::spotify::http::parse_error_message;
+use crate::spotify::http::{parse_error_message, RateLimitGate};
 use crate::spotify::internal_pq::{
     check_graphql_errors, is_persisted_query_not_found, persisted_query_body, require_operation,
 };
@@ -188,6 +188,7 @@ pub struct InternalClient {
     http: Client,
     store: Arc<dyn SecretStore>,
     state: Mutex<InternalState>,
+    rate_limit: RateLimitGate,
 }
 
 impl std::fmt::Debug for InternalClient {
@@ -220,7 +221,15 @@ impl InternalClient {
             http,
             store,
             state: Mutex::new(InternalState::default()),
+            rate_limit: RateLimitGate::global(),
         }
+    }
+
+    /// Use an explicit rate-limit gate (for tests or shared backend clients).
+    #[must_use]
+    pub fn with_rate_limit_gate(mut self, gate: RateLimitGate) -> Self {
+        self.rate_limit = gate;
+        self
     }
 
     #[must_use]
@@ -464,6 +473,7 @@ impl InternalClient {
     }
 
     fn get_token_json(&self, url: &str, cookie: Option<&str>) -> SpotifyResult<Value> {
+        self.rate_limit.wait_or_rate_limited()?;
         let mut builder = self
             .http
             .get(url)
@@ -480,14 +490,17 @@ impl InternalClient {
             SpotifyError::Transport(format!("web token request failed: {}", short_error(&e)))
         })?;
         let status = response.status().as_u16();
+        let retry_after_header = retry_after_secs(response.headers().get("retry-after"));
         let text = response
             .text()
             .map_err(|e| SpotifyError::Transport(format!("web token read failed: {e}")))?;
         if !(200..300).contains(&status) {
             if status == 429 {
+                let retry_after = retry_after_header.unwrap_or(5);
+                self.rate_limit.arm(retry_after);
                 return Err(SpotifyError::RateLimited {
                     status,
-                    retry_after_secs: 5,
+                    retry_after_secs: retry_after,
                 });
             }
             if status == 401 || status == 403 {
@@ -759,6 +772,7 @@ impl InternalClient {
         let mut auth_retried = false;
         let mut rate_retried = false;
         loop {
+            self.rate_limit.wait_or_rate_limited()?;
             let token = self.token(require_user)?;
             let mut builder = self.http.request(method.clone(), url);
             builder = self.base_headers(builder, &token, accept);
@@ -777,13 +791,20 @@ impl InternalClient {
                 self.clear_tokens(require_user);
                 continue;
             }
-            if status == 429 && !rate_retried {
-                rate_retried = true;
-                let wait = retry_after_secs(response.headers().get("retry-after"))
-                    .unwrap_or(1)
-                    .min(10);
-                std::thread::sleep(Duration::from_secs(wait));
-                continue;
+            if status == 429 {
+                let wait = retry_after_secs(response.headers().get("retry-after")).unwrap_or(1);
+                self.rate_limit.arm(wait);
+                if !rate_retried && wait <= 1 {
+                    rate_retried = true;
+                    if wait > 0 {
+                        std::thread::sleep(Duration::from_secs(wait));
+                    }
+                    continue;
+                }
+                return Err(SpotifyError::RateLimited {
+                    status,
+                    retry_after_secs: wait,
+                });
             }
             let retry_after = retry_after_secs(response.headers().get("retry-after"));
             let bytes = response.bytes().map_err(|e| {

@@ -6,7 +6,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use spline_core::backend::real::RealBackend;
@@ -14,7 +14,8 @@ use spline_core::backend::Backend;
 use spline_core::models::*;
 use spline_core::spotify::auth::{AuthManager, Token, TOKEN_STORE_KEY};
 use spline_core::spotify::error::SpotifyError;
-use spline_core::spotify::http::ApiClient;
+use spline_core::spotify::http::{ApiClient, RateLimitGate};
+use spline_core::spotify::internal::{InternalClient, InternalEndpoints};
 use spline_core::spotify::lyrics::LyricsService;
 use spline_core::storage::{MemorySecretStore, SecretStore};
 
@@ -290,6 +291,92 @@ fn rate_limit_exhaustion_returns_typed_error() {
         }
     );
     assert_eq!(server.requests().len(), 3);
+}
+
+#[test]
+fn rate_limit_429_fails_fast_and_shared_gate_blocks_other_clients() {
+    let server = TestServer::start(|_| {
+        Response::json(429, json!({"error": {"status": 429, "message": "rate"}}))
+            .with_header("Retry-After", "30")
+    });
+    let gate = RateLimitGate::new();
+    let store = memory_store_with_token(&valid_token("tok", None));
+    let typed: Arc<dyn SecretStore> = store;
+    let backend = RealBackend::with_config(test_config(&server.base_url()), Some(typed))
+        .with_rate_limit_gate(gate.clone());
+
+    let start = Instant::now();
+    let err = backend.profile().unwrap_err();
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "429 request blocked for {:?}",
+        start.elapsed()
+    );
+    assert!(err.contains("Spotify rate limit — retry in 30s"), "{err}");
+    assert_eq!(server.requests().len(), 1);
+
+    let start = Instant::now();
+    let err = backend.home().unwrap_err();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(err.contains("Spotify rate limit"), "{err}");
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "shared gate must block a second Web API request"
+    );
+
+    let internal = InternalClient::with_endpoints(
+        InternalEndpoints {
+            open_base: server.base_url(),
+            pathfinder_url: format!("{}/pathfinder/v2/query", server.base_url()),
+            spclient_base: server.base_url(),
+            buddy_base: server.base_url(),
+            clienttoken_url: format!("{}/v1/clienttoken", server.base_url()),
+            cache_dir: None,
+        },
+        Arc::new(MemorySecretStore::default()),
+    )
+    .with_rate_limit_gate(gate);
+    let start = Instant::now();
+    let err = internal.spclient_get_json("/ping", &[], false).unwrap_err();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(matches!(err, SpotifyError::RateLimited { .. }), "{err:?}");
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "shared gate must block an internal request"
+    );
+}
+
+#[test]
+fn home_keeps_other_shelves_when_one_endpoint_fails() {
+    let server = TestServer::start(|req| match req.path.as_str() {
+        "/v1/me" => Response::json(200, json!({"id": "me1", "display_name": "Alex"})),
+        "/v1/me/playlists" => Response::json(
+            200,
+            paging(
+                vec![sample_playlist("p1", "Owned Mix", "me1", "Alex", 2)],
+                None,
+                1,
+            ),
+        ),
+        "/v1/me/player/recently-played" => Response::json(
+            200,
+            json!({
+                "items": [
+                    { "played_at": "2024-05-12T10:30:00Z", "track": track_json("r1", "Recent Track") }
+                ]
+            }),
+        ),
+        "/v1/me/albums" => Response::json(500, json!({"error": {"message": "boom"}})),
+        _ => Response::json(404, json!({"error": "not_found"})),
+    });
+    let backend = backend_with_token(&server.base_url(), &valid_token("tok", None));
+    let home = backend.home().expect("partial home still returns");
+    let shelf_ids: Vec<&str> = home.shelves.iter().map(|s| s.id.as_str()).collect();
+    assert!(shelf_ids.contains(&"recently-played"), "{shelf_ids:?}");
+    assert!(shelf_ids.contains(&"your-playlists"), "{shelf_ids:?}");
+    assert!(!shelf_ids.contains(&"saved-albums"), "{shelf_ids:?}");
 }
 
 #[test]

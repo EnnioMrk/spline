@@ -54,6 +54,20 @@ pub trait Backend: Send {
     fn library_result(&self) -> BackendResult<LibraryData> {
         Ok(self.library_state())
     }
+    /// Playlists section of the library (lazy library tab fetch).
+    fn library_playlists_result(&self) -> BackendResult<Vec<Playlist>> {
+        Ok(self.library_result()?.playlists)
+    }
+    /// Saved albums section of the library (lazy library tab fetch).
+    fn library_albums_result(&self) -> BackendResult<Vec<Album>> {
+        Ok(self.library_result()?.albums)
+    }
+    /// Followed artists section of the library (lazy library tab fetch).
+    fn library_artists_result(&self) -> BackendResult<Vec<Artist>> {
+        Ok(self.library_result()?.artists)
+    }
+    /// Drop cached failures so the next read starts a new prefetch. Non-blocking.
+    fn retry_failed(&self) {}
     fn save_track(&mut self, track: Track) -> BackendResult<()>;
     fn remove_track(&mut self, track: Track) -> BackendResult<()>;
     fn save_album(&mut self, album: Album) -> BackendResult<()>;

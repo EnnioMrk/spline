@@ -40,6 +40,85 @@ impl Default for HoverTip {
     }
 }
 
+/// Library sections needed for the active library tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LibrarySections {
+    pub liked: bool,
+    pub playlists: bool,
+    pub albums: bool,
+    pub artists: bool,
+    pub shows: bool,
+    pub audiobooks: bool,
+}
+
+/// Pick the library sections to fetch for one library tab.
+pub(crate) fn library_sections_for_tab(tab: LibraryTab) -> LibrarySections {
+    match tab {
+        LibraryTab::All => LibrarySections {
+            liked: true,
+            playlists: true,
+            albums: true,
+            artists: true,
+            shows: true,
+            audiobooks: true,
+        },
+        LibraryTab::Playlists => LibrarySections {
+            liked: true,
+            playlists: true,
+            ..LibrarySections::default()
+        },
+        LibraryTab::Albums => LibrarySections {
+            albums: true,
+            ..LibrarySections::default()
+        },
+        LibraryTab::Artists => LibrarySections {
+            artists: true,
+            ..LibrarySections::default()
+        },
+        LibraryTab::Shows => LibrarySections {
+            shows: true,
+            ..LibrarySections::default()
+        },
+        LibraryTab::Audiobooks => LibrarySections {
+            audiobooks: true,
+            ..LibrarySections::default()
+        },
+    }
+}
+
+/// True when the route shows the library page.
+pub(crate) fn route_needs_library(route: &Route) -> bool {
+    matches!(route, Route::Library)
+}
+
+/// Screen state for the Home page, in paint order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum HomeScreenState {
+    Loading,
+    Error(String),
+    Empty,
+    Content,
+}
+
+pub(crate) fn home_screen_state(
+    state_override: Option<&str>,
+    home: &Result<HomeData, String>,
+) -> HomeScreenState {
+    if state_override == Some("loading") {
+        return HomeScreenState::Loading;
+    }
+    match home {
+        Err(err) if is_loading_error(err) => HomeScreenState::Loading,
+        Err(err) => HomeScreenState::Error(err.clone()),
+        Ok(data)
+            if data.mixes.is_empty() && data.shelves.iter().all(|shelf| shelf.items.is_empty()) =>
+        {
+            HomeScreenState::Empty
+        }
+        Ok(_) => HomeScreenState::Content,
+    }
+}
+
 pub struct Snapshot {
     pub player: PlaybackState,
     pub queue: QueueState,
@@ -1174,17 +1253,92 @@ impl SplineApp {
 
         // Backend reads are non-blocking cached reads (the real backend runs
         // behind WorkerBackend). Loading misses return LOADING_ERROR and the
-        // UI shows its loading state.
-        let (library, library_error) = match self.backend.library_result() {
-            Ok(data) => (data, None),
-            Err(err) => (empty_library(), Some(err)),
-        };
+        // UI shows its loading state. Only fetch the data the visible route
+        // needs so startup does not fire a large request burst.
+        let route = self.route.clone();
+        let on_home = route == Route::Home;
+        let on_library = route_needs_library(&route);
+
+        let mut library = self
+            .library_cache
+            .as_ref()
+            .map_or_else(empty_library, |(lib, _)| lib.clone());
+        let mut library_error: Option<String> = None;
+        let mut saved_shows = self.saved_shows_cache.clone().unwrap_or_default();
+        let mut saved_audiobooks = self.saved_audiobooks_cache.clone().unwrap_or_default();
+        if on_library {
+            let sections = library_sections_for_tab(self.library_tab);
+            let mut errors: Vec<String> = Vec::new();
+            if sections.liked {
+                match self.backend.liked_details() {
+                    Ok(details) => {
+                        library.liked = details.playlist;
+                        library.local_files = Some(
+                            details
+                                .track_list
+                                .iter()
+                                .filter(|t| t.is_local)
+                                .cloned()
+                                .collect(),
+                        );
+                    }
+                    Err(err) => errors.push(err),
+                }
+            }
+            if sections.playlists {
+                match self.backend.library_playlists_result() {
+                    Ok(playlists) => library.playlists = playlists,
+                    Err(err) => errors.push(err),
+                }
+            }
+            if sections.albums {
+                match self.backend.library_albums_result() {
+                    Ok(albums) => library.albums = albums,
+                    Err(err) => errors.push(err),
+                }
+            }
+            if sections.artists {
+                match self.backend.library_artists_result() {
+                    Ok(artists) => library.artists = artists,
+                    Err(err) => errors.push(err),
+                }
+            }
+            if sections.shows {
+                match self.backend.saved_shows() {
+                    Ok(shows) => {
+                        saved_shows = shows;
+                        self.saved_shows_cache = Some(saved_shows.clone());
+                    }
+                    Err(err) => errors.push(err),
+                }
+            }
+            if sections.audiobooks {
+                match self.backend.saved_audiobooks() {
+                    Ok(books) => {
+                        saved_audiobooks = books;
+                        self.saved_audiobooks_cache = Some(saved_audiobooks.clone());
+                    }
+                    Err(err) => errors.push(err),
+                }
+            }
+            library_error = errors
+                .iter()
+                .find(|err| !is_loading_error(err))
+                .cloned()
+                .or_else(|| {
+                    if errors.iter().any(|err| is_loading_error(err)) {
+                        Some(crate::backend_worker::LOADING_ERROR.to_string())
+                    } else {
+                        None
+                    }
+                });
+            self.library_cache = Some((library.clone(), library_error.clone()));
+        }
         let library_error = if self.state_is("error") && library_error.is_none() {
             Some("Could not load your library. Check your connection and try again.".into())
         } else {
             library_error
         };
-        self.library_cache = Some((library.clone(), library_error.clone()));
 
         let home = if self.state_is("error") {
             Err("Could not reach the Spline catalog. Check your connection and try again.".into())
@@ -1197,60 +1351,49 @@ impl SplineApp {
                 blend_subtitle: None,
                 hint_seen: Some(true),
             })
-        } else {
+        } else if on_home {
             match self.backend.home() {
-                Ok(mut h) => {
-                    if let Ok(recent) = self.backend.recently_played() {
-                        if !recent.is_empty() {
-                            let items = recent
-                                .into_iter()
-                                .take(10)
-                                .map(|t| SearchItem {
-                                    id: t.id.clone(),
-                                    uri: t.uri.clone(),
-                                    kind: "track".into(),
-                                    title: t.name.clone(),
-                                    subtitle: t
-                                        .artists
-                                        .iter()
-                                        .map(|a| a.name.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join(", "),
-                                    cover: t.cover.clone(),
-                                    round: false,
-                                    duration_ms: Some(t.duration_ms),
-                                    explicit: Some(t.explicit),
-                                    meta: None,
-                                    track: Some(t),
-                                })
-                                .collect();
-                            h.shelves.retain(|s| s.id != "recently-played");
-                            h.shelves.insert(
-                                0,
-                                Shelf {
-                                    id: "recently-played".into(),
-                                    title: "Recently played".into(),
-                                    items,
-                                },
-                            );
-                        }
-                    }
+                Ok(h) => {
+                    self.home_cache = Some(Ok(h.clone()));
                     Ok(h)
                 }
-                Err(err) => Err(err),
+                Err(err) if is_loading_error(&err) => {
+                    self.home_cache = Some(Err(err.clone()));
+                    Err(err)
+                }
+                Err(err) => {
+                    // Keep already rendered Home content if a refresh fails.
+                    if let Some(Ok(previous)) = &self.home_cache {
+                        if !previous.mixes.is_empty()
+                            || previous.shelves.iter().any(|s| !s.items.is_empty())
+                        {
+                            Ok(previous.clone())
+                        } else {
+                            self.home_cache = Some(Err(err.clone()));
+                            Err(err)
+                        }
+                    } else {
+                        self.home_cache = Some(Err(err.clone()));
+                        Err(err)
+                    }
+                }
             }
+        } else {
+            self.home_cache
+                .clone()
+                .unwrap_or_else(|| Err(crate::backend_worker::LOADING_ERROR.to_string()))
         };
         self.home_cache = Some(home.clone());
 
-        let profile = match self.backend.profile() {
-            Err(err) if is_loading_error(&err) => Err("Loading profile…".into()),
-            other => other,
+        let want_profile = on_home || on_library || self.profile_open || self.settings_open;
+        let profile = if want_profile {
+            self.backend.profile()
+        } else {
+            self.profile_cache
+                .clone()
+                .unwrap_or_else(|| Err(crate::backend_worker::LOADING_ERROR.to_string()))
         };
         self.profile_cache = Some(profile.clone());
-        let saved_shows = self.backend.saved_shows().unwrap_or_default();
-        self.saved_shows_cache = Some(saved_shows.clone());
-        let saved_audiobooks = self.backend.saved_audiobooks().unwrap_or_default();
-        self.saved_audiobooks_cache = Some(saved_audiobooks.clone());
 
         let route_key = format!("{:?}", self.route);
         if self.route_cache_key != route_key {
@@ -2474,6 +2617,12 @@ impl SplineApp {
             }
             Action::Retry => {
                 self.state_override = None;
+                self.backend.retry_failed();
+                self.home_cache = None;
+                self.library_cache = None;
+                self.profile_cache = None;
+                self.saved_shows_cache = None;
+                self.saved_audiobooks_cache = None;
                 self.lyrics_loaded_uri.clear();
                 self.lyrics = None;
                 self.lyrics_error = None;
@@ -6506,6 +6655,54 @@ mod tests {
         assert_eq!((pw, ph), (1106.0, 646.0));
         let (qx, qy, qw, qh) = m.player_rect(vp);
         assert_eq!((qx, qy, qw, qh), (68.0, 688.0, 1106.0, 66.0));
+    }
+
+    #[test]
+    fn home_screen_state_shows_loading_quickly_and_rate_limit_error() {
+        let loading = Err(crate::backend_worker::LOADING_ERROR.to_string());
+        assert_eq!(home_screen_state(None, &loading), HomeScreenState::Loading);
+
+        let rate = Err("Spotify rate limit — retry in 29s".to_string());
+        assert_eq!(
+            home_screen_state(None, &rate),
+            HomeScreenState::Error("Spotify rate limit — retry in 29s".into())
+        );
+
+        let empty = Ok(HomeData {
+            mixes: vec![],
+            shelves: vec![],
+            source_choices: vec![],
+            blend_title: None,
+            blend_subtitle: None,
+            hint_seen: None,
+        });
+        assert_eq!(home_screen_state(None, &empty), HomeScreenState::Empty);
+        assert_eq!(
+            home_screen_state(Some("loading"), &empty),
+            HomeScreenState::Loading
+        );
+    }
+
+    #[test]
+    fn lazy_library_sections_follow_route_and_tab() {
+        assert!(!route_needs_library(&Route::Home));
+        assert!(route_needs_library(&Route::Library));
+
+        let playlists = library_sections_for_tab(LibraryTab::Playlists);
+        assert!(playlists.liked && playlists.playlists);
+        assert!(!playlists.albums && !playlists.artists);
+        assert!(!playlists.shows && !playlists.audiobooks);
+
+        let albums = library_sections_for_tab(LibraryTab::Albums);
+        assert!(albums.albums);
+        assert!(!albums.liked && !albums.playlists && !albums.artists);
+
+        let shows = library_sections_for_tab(LibraryTab::Shows);
+        assert!(shows.shows && !shows.audiobooks);
+
+        let all = library_sections_for_tab(LibraryTab::All);
+        assert!(all.liked && all.playlists && all.albums);
+        assert!(all.artists && all.shows && all.audiobooks);
     }
 }
 

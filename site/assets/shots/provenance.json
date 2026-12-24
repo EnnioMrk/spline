@@ -4,12 +4,12 @@
   "labelOnSite": "Spline native app, bundled demo library. Real screenshot, not a live Spotify session.",
   "capture": {
     "source": "app/docs/screenshots",
-    "selectedSiteShots": "20 of 158 PNGs; all 20 match their v0.2.1 source hashes",
+    "selectedSiteShots": "20 of 158 PNGs; all 20 match their v0.2.2 source hashes",
     "host": "Xvfb 1440x900x24, Linux",
     "viewport": "1440x900 window",
     "date": "2026-12-24",
-    "binary": "v0.2.1 hotfix release build (About shows Version 0.2.1; real backend worker prefetch-starvation fix; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
-    "set": "156 app screenshots recaptured from the v0.2.1 release binary; 2 harness PNGs kept (158 PNGs total). Site uses the 20 selected below; 13 of the 20 site PNGs changed bytes in this recapture and were refreshed, 7 were unchanged.",
+    "binary": "v0.2.2 hotfix release build (About shows Version 0.2.2; shared rate-limit gate fail-fast, route-scoped loading, skeletons, retry_failed; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
+    "set": "156 app screenshots recaptured from the v0.2.2 release binary; 2 harness PNGs kept (158 PNGs total). Site uses the 20 selected below; 19 of the 20 site PNGs changed bytes in this recapture and were refreshed, 1 was unchanged.",
     "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
   },
   "files": [

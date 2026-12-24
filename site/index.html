@@ -72,7 +72,7 @@
         <a href="download/spline-windows-x64.zip" download>Windows x64</a>
         <a href="download/spline-linux-x64.tar.gz" download>Linux x64</a>
       </p>
-      <p class="copy__meta"><span>Direct download from spline.ennio.vip</span><span>macOS universal · Windows x64 · Linux x64</span><span>Version 0.2.1</span></p>
+      <p class="copy__meta"><span>Direct download from spline.ennio.vip</span><span>macOS universal · Windows x64 · Linux x64</span><span>Version 0.2.2</span></p>
     </div>
 
     <a class="hero__cue" href="#interface">
@@ -103,7 +103,7 @@
           <div><dt>Audio</dt><dd>6-band EQ · normalize · gapless · Fade in/out</dd></div>
           <div><dt>Account</dt><dd>OAuth PKCE · optional sp_dc cookie (user features)</dd></div>
           <div><dt>Theme</dt><dd>Dark and light from <code>theme/color.ini</code></dd></div>
-          <div><dt>Status</dt><dd>v0.2.1 · native desktop app + Spicetify option</dd></div>
+          <div><dt>Status</dt><dd>v0.2.2 · native desktop app + Spicetify option</dd></div>
         </dl>
       </div>
 
@@ -450,7 +450,7 @@
       <div class="download__slab">
         <div class="download__lead">
           <h2 id="download-title">Download Spline for your desktop.</h2>
-          <p>Spline is one standalone native Rust app per platform. The v0.2.1 builds use the same direct file names on spline.ennio.vip: macOS universal, Windows x64, and Linux x64. Android is an optional, unverified workflow job. No account, email, or sign-up is needed to download. v0.2.1 is a hotfix release: it fixes a real backend worker prefetch starvation bug that could leave screens empty or slow to load.</p>
+          <p>Spline is one standalone native Rust app per platform. The v0.2.2 builds keep the same direct file names on spline.ennio.vip: macOS universal, Windows x64, and Linux x64. Android is an optional, unverified workflow job. No account, email, or sign-up is needed to download. v0.2.2 is a hotfix release: it fixes the 429 rate-limit retry stalls and blank loading screens, adds a shared rate-limit gate, shows loading skeletons, fails faster with a retry action, and loads library data lazily per route.</p>
           <div class="download__actions">
             <a class="btn btn--ink btn--lg" href="download/spline-macos-universal.tar.gz" download data-download-main="download" aria-label="Download Spline for macOS">
               <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
@@ -463,18 +463,18 @@
             <a href="download/spline-windows-x64.zip" download>Windows x64</a>
             <a href="download/spline-linux-x64.tar.gz" download>Linux x64</a>
           </p>
-          <p class="download__note">Direct download · macOS universal · Windows x64 · Linux x64 · v0.2.1</p>
+          <p class="download__note">Direct download · macOS universal · Windows x64 · Linux x64 · v0.2.2</p>
           <p class="download__sub"><a class="link-ink" href="https://github.com/EnnioMrk/spline/releases/latest">Release notes on GitHub</a></p>
-          <p class="download__sub">SHA-256 checksums for all three v0.2.1 files are in <a class="link-ink" href="download/SHA256SUMS" download>download/SHA256SUMS</a>.</p>
+          <p class="download__sub">v0.2.2 keeps the same file names. The size labels and SHA-256 checksum file are refreshed once the v0.2.2 CI files replace the v0.2.1 files; until then the old v0.2.1 SHA256SUMS is still in place.</p>
         </div>
 
         <div class="titleblock">
-          <div class="titleblock__head"><span>Spline / Client</span><span>Version 0.2.1</span></div>
+          <div class="titleblock__head"><span>Spline / Client</span><span>Version 0.2.2</span></div>
           <dl>
-            <div><dt>macOS</dt><dd><a class="file" href="download/spline-macos-universal.tar.gz" download>download/spline-macos-universal.tar.gz</a><br><span class="meta">Universal build (Apple silicon + Intel) · <span data-file-size="download/spline-macos-universal.tar.gz">21.9 MB (22,940,691 bytes) · direct download</span></span></dd></div>
-            <div><dt>Windows</dt><dd><a class="file" href="download/spline-windows-x64.zip" download>download/spline-windows-x64.zip</a><br><span class="meta">x64 build with <code>spline.exe</code> · <span data-file-size="download/spline-windows-x64.zip">11.5 MB (12,054,004 bytes) · direct download</span></span></dd></div>
-            <div><dt>Linux</dt><dd><a class="file" href="download/spline-linux-x64.tar.gz" download>download/spline-linux-x64.tar.gz</a><br><span class="meta">x64 build with <code>spline</code> · <span data-file-size="download/spline-linux-x64.tar.gz">13.3 MB (13,934,967 bytes) · direct download</span></span></dd></div>
-            <div><dt>SHA-256</dt><dd><a class="file" href="download/SHA256SUMS" download>download/SHA256SUMS</a><br><span class="meta">SHA-256 hashes for the three v0.2.1 files (275 bytes)</span></dd></div>
+            <div><dt>macOS</dt><dd><a class="file" href="download/spline-macos-universal.tar.gz" download>download/spline-macos-universal.tar.gz</a><br><span class="meta">Universal build (Apple silicon + Intel) · <span data-file-size="download/spline-macos-universal.tar.gz">size refreshed after v0.2.2 CI attach</span></span></dd></div>
+            <div><dt>Windows</dt><dd><a class="file" href="download/spline-windows-x64.zip" download>download/spline-windows-x64.zip</a><br><span class="meta">x64 build with <code>spline.exe</code> · <span data-file-size="download/spline-windows-x64.zip">size refreshed after v0.2.2 CI attach</span></span></dd></div>
+            <div><dt>Linux</dt><dd><a class="file" href="download/spline-linux-x64.tar.gz" download>download/spline-linux-x64.tar.gz</a><br><span class="meta">x64 build with <code>spline</code> · <span data-file-size="download/spline-linux-x64.tar.gz">size refreshed after v0.2.2 CI attach</span></span></dd></div>
+            <div><dt>SHA-256</dt><dd><a class="file" href="download/SHA256SUMS" download>download/SHA256SUMS</a><br><span class="meta">v0.2.2 hashes · v0.2.1 SHA256SUMS until refreshed after CI attach</span></dd></div>
             <div><dt>Android</dt><dd><span class="file">Optional workflow job</span><br><span class="meta">Gated by the ENABLE_ANDROID variable · unverified</span></dd></div>
             <div><dt>Release notes</dt><dd><a href="https://github.com/EnnioMrk/spline/releases/latest">EnnioMrk/spline releases</a><br><span class="meta">Changes and source notes (secondary)</span></dd></div>
             <div><dt>Install notes</dt><dd><a href="INSTALL.md">INSTALL.md</a> · requirements, OAuth setup, sp_dc steps, troubleshooting, tested scope</dd></div>

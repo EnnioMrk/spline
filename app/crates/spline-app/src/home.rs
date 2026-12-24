@@ -5,8 +5,7 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 use spline_core::models::HomeData;
 use spline_core::theme::ThemeMode;
 
-use crate::app::{Snapshot, SplineApp};
-use crate::backend_worker::is_loading_error;
+use crate::app::{home_screen_state, HomeScreenState, Snapshot, SplineApp};
 use crate::effects::{RibbonCallback, RibbonPalette};
 use crate::fonts;
 use crate::state::*;
@@ -93,15 +92,20 @@ impl SplineApp {
             );
         }
 
-        let loading = self.state_is("loading")
-            || snap
-                .home
-                .as_ref()
-                .err()
-                .is_some_and(|err| is_loading_error(err));
-        if loading {
-            self.paint_home_skeleton(ui, &bg, page, now);
-            return;
+        match home_screen_state(self.state_override.as_deref(), &snap.home) {
+            HomeScreenState::Loading => {
+                self.paint_home_skeleton(ui, &bg, page, now);
+                return;
+            }
+            HomeScreenState::Error(msg) => {
+                self.paint_home_error(ui, &bg, page, &msg);
+                return;
+            }
+            HomeScreenState::Empty => {
+                self.paint_home_empty(ui, &bg, page);
+                return;
+            }
+            HomeScreenState::Content => {}
         }
 
         let data: Result<HomeData, String> = snap.home.clone();
@@ -112,10 +116,6 @@ impl SplineApp {
                 return;
             }
         };
-        if home.mixes.is_empty() && home.shelves.iter().all(|s| s.items.is_empty()) {
-            self.paint_home_empty(ui, &bg, page);
-            return;
-        }
 
         // Scroll handling.
         let viewport = page;
@@ -1002,8 +1002,7 @@ impl SplineApp {
             ui::c(self.theme.btn_text),
         );
         if resp.clicked() {
-            self.state_override = None;
-            self.home_scroll.offset = 0.0;
+            self.apply_action(Action::Retry);
         }
     }
 
@@ -1055,9 +1054,28 @@ impl SplineApp {
         page: Rect,
         now: f64,
     ) {
-        let base = ui::c(self.theme.panel);
+        let base = ui::c(self.theme.elevated);
+        let label_col = ui::c(self.theme.text_2);
+        ui::spinner(
+            painter,
+            pos2(page.left() + 36.0, page.top() + 34.0),
+            7.0,
+            1.8,
+            ui::c(self.theme.accent_text),
+            (now * 0.9) as f32,
+        );
+        ui::text_left(
+            painter,
+            Rect::from_min_size(
+                pos2(page.left() + 54.0, page.top() + 20.0),
+                vec2(220.0, 28.0),
+            ),
+            "Loading Home…",
+            fonts::body(14.0),
+            label_col,
+        );
         let x = page.left() + 24.0;
-        let y = page.top() + 34.0;
+        let y = page.top() + 58.0;
         ui::skeleton_rect(
             painter,
             Rect::from_min_size(pos2(x, y), vec2(160.0, 42.0)),

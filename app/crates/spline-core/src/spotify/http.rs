@@ -1,7 +1,7 @@
 //! Blocking Spotify Web API HTTP client with token refresh, 429 retry, and typed errors.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::{Client, Response};
 use reqwest::Method;
@@ -12,8 +12,94 @@ use crate::spotify::config::SpotifyConfig;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
 
 const MAX_RETRIES: u32 = 3;
-const MAX_RETRY_AFTER_SECS: u64 = 30;
+const MAX_BLOCKING_RETRY_AFTER_SECS: u64 = 1;
 const REQUEST_TIMEOUT_SECS: u64 = 20;
+
+/// Shared rate-limit deadline for Web API and internal web-player calls.
+///
+/// A 429 response with a long `Retry-After` arms this gate. Later requests
+/// return [`SpotifyError::RateLimited`] immediately instead of sleeping in
+/// every queued job. Short waits (1 second or less) are still honored once.
+#[derive(Clone, Default)]
+pub struct RateLimitGate {
+    until: Arc<Mutex<Option<Instant>>>,
+}
+
+impl RateLimitGate {
+    /// Create an isolated gate (used by tests).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Return the process-wide gate shared by all HTTP clients.
+    #[must_use]
+    pub fn global() -> Self {
+        static GLOBAL: OnceLock<RateLimitGate> = OnceLock::new();
+        GLOBAL.get_or_init(Self::new).clone()
+    }
+
+    /// Time left before requests may run again.
+    #[must_use]
+    pub fn remaining(&self) -> Duration {
+        let mut guard = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(until) = *guard else {
+            return Duration::ZERO;
+        };
+        let now = Instant::now();
+        if until > now {
+            until - now
+        } else {
+            *guard = None;
+            Duration::ZERO
+        }
+    }
+
+    /// Whole seconds left, rounded up. Returns 0 when the gate is open.
+    #[must_use]
+    pub fn retry_after_secs(&self) -> u64 {
+        let remaining = self.remaining();
+        if remaining.is_zero() {
+            0
+        } else {
+            remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0)
+        }
+    }
+
+    /// Record a `Retry-After` deadline. A longer deadline wins.
+    pub fn arm(&self, retry_after_secs: u64) {
+        if retry_after_secs == 0 {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(retry_after_secs);
+        let mut guard = self.until.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none_or(|current| deadline > current) {
+            *guard = Some(deadline);
+        }
+    }
+
+    /// Clear the gate (used by tests and explicit recovery).
+    pub fn clear(&self) {
+        *self.until.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Wait for a short deadline, or fail fast when the deadline is far away.
+    pub fn wait_or_rate_limited(&self) -> SpotifyResult<()> {
+        let remaining = self.remaining();
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+        if secs > MAX_BLOCKING_RETRY_AFTER_SECS {
+            return Err(SpotifyError::RateLimited {
+                status: 429,
+                retry_after_secs: secs,
+            });
+        }
+        std::thread::sleep(remaining);
+        Ok(())
+    }
+}
 
 /// Blocking HTTP client for Spotify Web API calls.
 pub struct ApiClient {
@@ -21,6 +107,7 @@ pub struct ApiClient {
     auth: Arc<AuthManager>,
     http: Client,
     max_retries: u32,
+    rate_limit: RateLimitGate,
 }
 
 impl ApiClient {
@@ -37,7 +124,15 @@ impl ApiClient {
             auth,
             http,
             max_retries: MAX_RETRIES,
+            rate_limit: RateLimitGate::global(),
         }
+    }
+
+    /// Use an explicit rate-limit gate (for tests or shared backend clients).
+    #[must_use]
+    pub fn with_rate_limit_gate(mut self, gate: RateLimitGate) -> Self {
+        self.rate_limit = gate;
+        self
     }
 
     #[must_use]
@@ -150,6 +245,7 @@ impl ApiClient {
         let mut auth_retried = false;
         let mut rate_retries = 0u32;
         loop {
+            self.rate_limit.wait_or_rate_limited()?;
             let token = self.auth.access_token()?;
             let mut builder = self
                 .http
@@ -169,17 +265,17 @@ impl ApiClient {
                 self.auth.refresh_token()?;
                 continue;
             }
-            if status.as_u16() == 429 && rate_retries < self.max_retries {
-                rate_retries += 1;
-                let retry_after = parse_retry_after(response.headers().get("retry-after"))
-                    .unwrap_or(1)
-                    .min(MAX_RETRY_AFTER_SECS);
-                std::thread::sleep(Duration::from_secs(retry_after));
-                continue;
-            }
             if status.as_u16() == 429 {
                 let retry_after =
                     parse_retry_after(response.headers().get("retry-after")).unwrap_or(1);
+                self.rate_limit.arm(retry_after);
+                if retry_after <= MAX_BLOCKING_RETRY_AFTER_SECS && rate_retries < self.max_retries {
+                    rate_retries += 1;
+                    if retry_after > 0 {
+                        std::thread::sleep(Duration::from_secs(retry_after));
+                    }
+                    continue;
+                }
                 return Err(SpotifyError::RateLimited {
                     status: status.as_u16(),
                     retry_after_secs: retry_after,
@@ -273,6 +369,27 @@ mod tests {
             Some("invalid_grant: Refresh token revoked")
         );
         assert_eq!(parse_error_message("not json"), None);
+    }
+
+    #[test]
+    fn rate_limit_gate_fails_fast_for_far_deadlines() {
+        let gate = RateLimitGate::new();
+        gate.arm(30);
+        let start = Instant::now();
+        let err = gate.wait_or_rate_limited().unwrap_err();
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(
+            matches!(
+                err,
+                SpotifyError::RateLimited {
+                    status: 429,
+                    retry_after_secs
+                } if (29..=30).contains(&retry_after_secs)
+            ),
+            "unexpected error: {err:?}"
+        );
+        gate.clear();
+        assert!(gate.wait_or_rate_limited().is_ok());
     }
 
     #[test]

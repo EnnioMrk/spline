@@ -320,3 +320,21 @@ the 2 harness shots), including the new Browse, radio, recommendations,
 related artists, credits, user search/profile, advanced account, friend
 activity, Now Playing panel, Blend, storage/offline and fade shots in dark and
 light at 1440x900 and a key 1024x700 dark set.
+
+## Strand s20: rate-limit gate and route-scoped startup loads
+
+`spotify/http.rs` defines `RateLimitGate`, a shared deadline used by both
+`ApiClient` and `InternalClient`. A 429 with a long `Retry-After` arms the
+gate and returns `RateLimited` immediately; later requests fail fast with the
+remaining seconds. Short `Retry-After` (1 s or less) keeps a bounded retry.
+`SpotifyError::RateLimited` displays as `Spotify rate limit — retry in Ns`.
+
+The app snapshot fetches only data for the visible route and library tab.
+Home calls `home()` (no separate `recently_played()` duplicate) and keeps
+already rendered Home content if a refresh fails. Library exposes lazy
+`library_playlists_result`, `library_albums_result`, and
+`library_artists_result` methods; shows and audiobooks load only for their
+tabs. `WorkerBackend` caches rate-limit errors until their `Retry-After`
+deadline, and `Backend::retry_failed()` clears error entries for Retry
+buttons. Home, library, and profile paint a visible skeleton/spinner while
+loading, and all error surfaces show the rate-limit message with Try again.

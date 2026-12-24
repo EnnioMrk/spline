@@ -991,6 +991,18 @@ impl SplineApp {
             fonts::medium(14.0),
             ui::c(self.theme.text),
         );
+        if let Some(err) = self.search_error.clone() {
+            ui::wrap_centered(
+                painter,
+                Rect::from_min_size(
+                    pos2(body.left() + 24.0, top + 52.0),
+                    vec2(body.width() - 48.0, 32.0),
+                ),
+                &err,
+                fonts::body(12.5),
+                ui::c(self.theme.text_3),
+            );
+        }
         let btn = Rect::from_center_size(
             pos2(center.x, top + 30.0 + 18.0 + 10.0 + 18.0),
             vec2(112.0, 36.0),
@@ -1026,6 +1038,7 @@ impl SplineApp {
         );
         if resp.clicked() {
             self.state_override = None;
+            self.backend.retry_failed();
             self.search_error = None;
             self.search_executed_query.clear();
             self.search_executed_filter = None;

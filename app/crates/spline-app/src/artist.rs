@@ -1416,7 +1416,7 @@ impl SplineApp {
             ui::c(self.theme.btn_text),
         );
         if resp.clicked() {
-            self.state_override = None;
+            self.apply_action(Action::Retry);
         }
     }
 }

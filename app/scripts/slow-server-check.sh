@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Regression proof for the non-blocking real backend worker.
+# Regression proof for the non-blocking, route-scoped real backend worker.
 # Starts a local Spotify Web API stub that delays every response, seeds a
 # signed-in token store, runs the app under Xvfb with frame timing, and checks
-# that no frame took more than 100 ms.
+# that no settled frame took more than 100 ms while only route data is fetched.
 # Usage: scripts/slow-server-check.sh [binary]
 set -euo pipefail
 BIN="${1:-./target/release/spline}"
 DELAY_SECS=2
-RUN_MS=32000
 TMP="$(mktemp -d /tmp/spline-slow-server.XXXXXX)"
 SERVER_PID=""
 cleanup() {
@@ -132,50 +131,82 @@ token = {
 store.write_text(json.dumps({"spotify.oauth.token": json.dumps(token)}))
 PY
 
-set +e
-timeout 75 xvfb-run -a -s "-screen 0 1280x800x24" env \
-  SPLINE_BACKEND=real SPLINE_DISABLE_NATIVE=1 SPLINE_DISABLE_EFFECTS=1 \
-  SPLINE_SPOTIFY_STREAMING=0 SPLINE_SPOTIFY_STORE="$TMP/store.json" \
-  SPLINE_SPOTIFY_API_BASE="http://127.0.0.1:${PORT}/v1" \
-  SPLINE_SCENE=search SPLINE_QUERY=slow \
-  SPLINE_EXIT_AFTER_MS="$RUN_MS" SPLINE_FRAME_LOG=1 \
-  "$BIN" >"$TMP/app.log" 2>&1
-APP_EXIT=$?
-set -e
-cat "$TMP/app.log"
-echo "--- slow server requests ---"
-head -40 "$TMP/requests.log" 2>/dev/null || true
-STATS="$(grep 'spline: frame stats' "$TMP/app.log" | tail -1 || true)"
-echo "--- result ---"
-echo "app_exit=$APP_EXIT"
-echo "$STATS"
-if [ "$APP_EXIT" -ne 0 ]; then
-  echo "FAIL: app exit $APP_EXIT" >&2
-  exit 1
-fi
-if ! echo "$STATS" | grep -q 'settled_over_100ms=0'; then
-  echo "FAIL: a settled frame took more than 100 ms" >&2
-  exit 1
-fi
-WARMUP_MS="$(echo "$STATS" | sed -n 's/.*warmup_max_ms=\([0-9.]*\).*/\1/p')"
-if [ -z "$WARMUP_MS" ] || ! python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 1000.0 else 1)' "$WARMUP_MS"; then
-  echo "FAIL: startup warmup frame suggests a blocking call (warmup_max_ms=$WARMUP_MS)" >&2
-  exit 1
-fi
+run_app() {
+  local label="$1" scene="$2" tab="$3" run_ms="$4"
+  : >"$TMP/requests.log"
+  set +e
+  timeout 45 xvfb-run -a -s "-screen 0 1280x800x24" env \
+    SPLINE_BACKEND=real SPLINE_DISABLE_NATIVE=1 SPLINE_DISABLE_EFFECTS=1 \
+    SPLINE_SPOTIFY_STREAMING=0 SPLINE_SPOTIFY_STORE="$TMP/store.json" \
+    SPLINE_SPOTIFY_API_BASE="http://127.0.0.1:${PORT}/v1" \
+    SPLINE_SCENE="$scene" SPLINE_QUERY=slow SPLINE_LIBRARY_TAB="$tab" \
+    SPLINE_EXIT_AFTER_MS="$run_ms" SPLINE_FRAME_LOG=1 \
+    "$BIN" >"$TMP/app-$label.log" 2>&1
+  local app_exit=$?
+  set -e
+  local stats
+  stats="$(grep 'spline: frame stats' "$TMP/app-$label.log" | tail -1 || true)"
+  echo "--- $label requests ---"
+  head -40 "$TMP/requests.log" || true
+  echo "--- $label result ---"
+  echo "app_exit=$app_exit"
+  echo "$stats"
+  if [ "$app_exit" -ne 0 ]; then
+    echo "FAIL($label): app exit $app_exit" >&2
+    exit 1
+  fi
+  if ! echo "$stats" | grep -q 'settled_over_100ms=0'; then
+    echo "FAIL($label): a settled frame took more than 100 ms" >&2
+    exit 1
+  fi
+  local warmup
+  warmup="$(echo "$stats" | sed -n 's/.*warmup_max_ms=\([0-9.]*\).*/\1/p')"
+  if [ -z "$warmup" ] || ! python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 1000.0 else 1)' "$warmup"; then
+    echo "FAIL($label): startup warmup frame suggests a blocking call (warmup_max_ms=$warmup)" >&2
+    exit 1
+  fi
+  WARMUP_LAST="$warmup"
+}
+
+# Run 1: Home with Search open. Fetch Home data and Search only; do not fire
+# Library or secondary library endpoints.
+run_app home search "" 12000
 if ! grep -q '^/v1/me ' "$TMP/requests.log"; then
-  echo "FAIL: slow profile/library prefetch was not requested" >&2
-  exit 1
-fi
-if ! grep -q '^/v1/me/tracks' "$TMP/requests.log"; then
-  echo "FAIL: slow library prefetch was not requested" >&2
+  echo "FAIL(home): slow profile/home bootstrap was not requested" >&2
   exit 1
 fi
 if ! grep -q '^/v1/me/player/recently-played' "$TMP/requests.log"; then
-  echo "FAIL: slow home prefetch was not requested" >&2
+  echo "FAIL(home): slow home prefetch was not requested" >&2
   exit 1
 fi
 if ! grep -q '^/v1/search' "$TMP/requests.log"; then
-  echo "FAIL: slow search prefetch was not requested" >&2
+  echo "FAIL(home): slow search prefetch was not requested" >&2
   exit 1
 fi
-echo "PASS: settled UI frames stayed under 100 ms while the backend waited on 2 s HTTP responses; library, home, profile and search prefetches all ran (warmup_max_ms=$WARMUP_MS)"
+for path in '/v1/me/tracks' '/v1/me/following' '/v1/me/shows' '/v1/me/audiobooks'; do
+  if grep -q "^${path}" "$TMP/requests.log"; then
+    echo "FAIL(home): startup fetched $path on the Home route" >&2
+    exit 1
+  fi
+done
+HOME_WARMUP="$WARMUP_LAST"
+
+# Run 2: Library Playlists tab. Fetch liked tracks and playlists only; defer
+# albums, followed artists, shows, and audiobooks to their own tabs.
+run_app library library playlists 9000
+if ! grep -q '^/v1/me/tracks' "$TMP/requests.log"; then
+  echo "FAIL(library): slow liked/library prefetch was not requested" >&2
+  exit 1
+fi
+if ! grep -q '^/v1/me/playlists' "$TMP/requests.log"; then
+  echo "FAIL(library): slow playlists prefetch was not requested" >&2
+  exit 1
+fi
+for path in '/v1/me/albums' '/v1/me/following' '/v1/me/shows' '/v1/me/audiobooks'; do
+  if grep -q "^${path}" "$TMP/requests.log"; then
+    echo "FAIL(library): Playlists tab fetched secondary $path" >&2
+    exit 1
+  fi
+done
+
+echo "PASS: settled UI frames stayed under 100 ms while the backend waited on 2 s HTTP responses; Home+Search and Library(Playlists) fetched only their route data (home_warmup_max_ms=$HOME_WARMUP, library_warmup_max_ms=$WARMUP_LAST)"

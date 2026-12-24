@@ -94,8 +94,12 @@ Environment overrides (`SpotifyConfig::from_env`):
 
 `ApiClient` (`spotify/http.rs`, `spotify/api.rs`) uses blocking `reqwest` with
 rustls. It adds bearer auth, handles 401 by refreshing once and retrying, and
-handles 429 by reading `Retry-After` seconds (capped at 30 s, up to 3 retries).
-Exhausted retries return `SpotifyError::RateLimited`. Errors are typed:
+handles 429 with a shared `RateLimitGate` used by both the Web API client and
+the internal web-player client. A short `Retry-After` (1 s or less) is retried
+a bounded number of times; a longer `Retry-After` arms the shared deadline and
+returns `SpotifyError::RateLimited` immediately without sleeping. Later
+requests fail fast with the remaining seconds instead of stacking sleeps.
+`RateLimited` displays as `Spotify rate limit — retry in Ns`. Errors are typed:
 `NotConfigured`, `Auth`, `Api { status, message }`, `RateLimited`,
 `Transport`, `Parse`, `Unsupported`, `Playback`. `NotConfigured` displays as
 `not configured: ...` so the unauthenticated UI message is unchanged.
@@ -694,9 +698,10 @@ New dependencies in `crates/spline-core/Cargo.toml`: `hmac = "0.12"`,
   `accept-language: en`, `Authorization: Bearer`, optional `client-token`,
   and `sec-ch-ua*`. The HTTP client uses rustls with 20 s timeout and 10 s
   connect timeout.
-- One retry is allowed on HTTP 429, with a short `Retry-After` wait (max 10 s).
-  HTTP 403 is not retried in a loop; it returns a clear "blocked on this
-  network" error. One token refresh retry is allowed on HTTP 401.
+- One short retry (1 s or less) is allowed on HTTP 429; a longer `Retry-After`
+  arms the shared `RateLimitGate` and fails fast. HTTP 403 is not retried in a
+  loop; it returns a clear "blocked on this network" error. One token refresh
+  retry is allowed on HTTP 401.
 - Persisted queries post to
   `https://api-partner.spotify.com/pathfinder/v2/query` with the
   `extensions.persistedQuery` shape from the research spec. All hashes are in
@@ -791,7 +796,11 @@ All methods have defaults in `backend/mod.rs`, so old callers and
 
 - No background scraping. Internal calls happen only on user actions or
   engine calls that request them.
-- One retry for 429; no retry loop for 403.
+- A 429 with a long `Retry-After` arms the same `RateLimitGate` as the Web API
+  client and fails fast; no retry loop for 403.
+- Startup fetches only the visible route: Home loads Home/Search data, and
+  Library fetches only the active tab (`liked`/playlists, albums, artists,
+  shows, or audiobooks). Secondary library tabs load when opened.
 - Browse, profile, related, credits, and panel results are cached to keep
   request count low.
 - Internal failures show typed errors. A 403 reports that the network may block

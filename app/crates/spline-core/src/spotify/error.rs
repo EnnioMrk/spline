@@ -32,12 +32,8 @@ impl fmt::Display for SpotifyError {
                 write!(f, "spotify api error ({status}): {message}")
             }
             Self::RateLimited {
-                status,
-                retry_after_secs,
-            } => write!(
-                f,
-                "spotify rate limited ({status}) after retries, retry after {retry_after_secs}s"
-            ),
+                retry_after_secs, ..
+            } => write!(f, "Spotify rate limit — retry in {retry_after_secs}s"),
             Self::Transport(msg) => write!(f, "spotify transport error: {msg}"),
             Self::Parse(msg) => write!(f, "spotify response parse error: {msg}"),
             Self::Unsupported(msg) => write!(f, "spotify unsupported: {msg}"),

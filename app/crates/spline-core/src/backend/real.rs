@@ -256,6 +256,14 @@ impl RealBackend {
         self
     }
 
+    /// Share one rate-limit gate between the Web API and internal clients.
+    #[must_use]
+    pub fn with_rate_limit_gate(mut self, gate: crate::spotify::http::RateLimitGate) -> Self {
+        self.api = self.api.with_rate_limit_gate(gate.clone());
+        self.internal = self.internal.with_rate_limit_gate(gate);
+        self
+    }
+
     fn current_is_local(&self) -> bool {
         self.lock()
             .player
@@ -1517,6 +1525,28 @@ impl Backend for RealBackend {
 
     fn library_result(&self) -> BackendResult<LibraryData> {
         map_err(self.fetch_library_state())
+    }
+
+    fn library_playlists_result(&self) -> BackendResult<Vec<Playlist>> {
+        let me = map_err(self.me_id())?;
+        let playlists = map_err(self.api.playlists(&me))?;
+        let mut st = self.lock();
+        st.saved_playlist_uris = playlists.iter().map(|p| p.uri.clone()).collect();
+        Ok(playlists)
+    }
+
+    fn library_albums_result(&self) -> BackendResult<Vec<Album>> {
+        let albums = map_err(self.api.saved_albums())?;
+        let mut st = self.lock();
+        st.saved_album_uris = albums.iter().map(|a| a.uri.clone()).collect();
+        Ok(albums)
+    }
+
+    fn library_artists_result(&self) -> BackendResult<Vec<Artist>> {
+        let artists = map_err(self.api.followed_artists())?;
+        let mut st = self.lock();
+        st.followed_artist_uris = artists.iter().map(|a| a.uri.clone()).collect();
+        Ok(artists)
     }
 
     fn save_track(&mut self, track: Track) -> BackendResult<()> {

@@ -37,6 +37,7 @@ struct CacheEntry {
     loading: bool,
     loaded_at: Option<Instant>,
     is_error: bool,
+    retry_after_secs: Option<u64>,
 }
 
 impl CacheEntry {
@@ -46,8 +47,22 @@ impl CacheEntry {
             loading: false,
             loaded_at: None,
             is_error: false,
+            retry_after_secs: None,
         }
     }
+}
+
+/// Parse "retry in Ns" / "retry after Ns" from a rate-limit error string.
+fn retry_after_from_error(message: &str) -> Option<u64> {
+    for marker in ["retry in ", "retry after "] {
+        if let Some((_, rest)) = message.rsplit_once(marker) {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(secs) = digits.parse::<u64>() {
+                return Some(secs);
+            }
+        }
+    }
+    None
 }
 
 struct Shared {
@@ -151,6 +166,10 @@ fn store_result<T>(
 ) where
     T: Send + Sync + 'static,
 {
+    let retry_after_secs = res
+        .as_ref()
+        .err()
+        .and_then(|message| retry_after_from_error(message));
     let is_error = res.is_err();
     let mut state = lock(shared);
     if state.epoch != epoch {
@@ -165,6 +184,7 @@ fn store_result<T>(
     entry.loading = false;
     entry.loaded_at = Some(Instant::now());
     entry.is_error = is_error;
+    entry.retry_after_secs = retry_after_secs;
     state.generation = state.generation.wrapping_add(1);
 }
 
@@ -275,7 +295,10 @@ impl WorkerBackend {
             let now = Instant::now();
             let fresh = entry.loaded_at.is_some_and(|at| {
                 let effective = if entry.is_error {
-                    ttl.min(Duration::from_secs(2))
+                    match entry.retry_after_secs {
+                        Some(secs) => Duration::from_secs(secs.max(1)),
+                        None => ttl.min(Duration::from_secs(2)),
+                    }
                 } else {
                     ttl
                 };
@@ -336,6 +359,7 @@ impl WorkerBackend {
                     loading: true,
                     loaded_at: None,
                     is_error: false,
+                    retry_after_secs: None,
                 },
             );
             state.epoch
@@ -527,8 +551,16 @@ fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
 }
 
 fn invalidate_library_related(state: &mut Shared) {
-    state.mark_stale("library");
-    state.mark_stale("home");
+    for key in [
+        "library",
+        "library_playlists",
+        "library_albums",
+        "library_artists",
+        "liked_details",
+        "home",
+    ] {
+        state.mark_stale(key);
+    }
 }
 
 fn invalidate_web_session_caches(state: &mut Shared) {
@@ -537,6 +569,9 @@ fn invalidate_web_session_caches(state: &mut Shared) {
         "account_info",
         "friend_activity",
         "library",
+        "library_playlists",
+        "library_albums",
+        "library_artists",
         "home",
         "profile",
     ] {
@@ -922,6 +957,69 @@ impl Backend for WorkerBackend {
                 }
             },
         )
+    }
+
+    fn library_playlists_result(&self) -> BackendResult<Vec<Playlist>> {
+        self.fetch_cached_after(
+            "library_playlists".into(),
+            Duration::from_secs(30),
+            |backend| backend.library_playlists_result(),
+            |state, res| {
+                if let Ok(playlists) = res {
+                    state
+                        .saved_uris
+                        .retain(|uri| !uri.starts_with("spotify:playlist:"));
+                    state
+                        .saved_uris
+                        .extend(playlists.iter().map(|p| p.uri.clone()));
+                }
+            },
+        )
+    }
+
+    fn library_albums_result(&self) -> BackendResult<Vec<Album>> {
+        self.fetch_cached_after(
+            "library_albums".into(),
+            Duration::from_secs(30),
+            |backend| backend.library_albums_result(),
+            |state, res| {
+                if let Ok(albums) = res {
+                    state
+                        .saved_uris
+                        .retain(|uri| !uri.starts_with("spotify:album:"));
+                    state
+                        .saved_uris
+                        .extend(albums.iter().map(|a| a.uri.clone()));
+                }
+            },
+        )
+    }
+
+    fn library_artists_result(&self) -> BackendResult<Vec<Artist>> {
+        self.fetch_cached_after(
+            "library_artists".into(),
+            Duration::from_secs(30),
+            |backend| backend.library_artists_result(),
+            |state, res| {
+                if let Ok(artists) = res {
+                    state
+                        .saved_uris
+                        .retain(|uri| !uri.starts_with("spotify:artist:"));
+                    state
+                        .saved_uris
+                        .extend(artists.iter().map(|a| a.uri.clone()));
+                }
+            },
+        )
+    }
+
+    fn retry_failed(&self) {
+        let mut state = lock(&self.shared);
+        let before = state.entries.len();
+        state.entries.retain(|_, entry| !entry.is_error);
+        if state.entries.len() != before {
+            state.generation = state.generation.wrapping_add(1);
+        }
     }
 
     fn save_track(&mut self, track: Track) -> BackendResult<()> {
@@ -2786,6 +2884,19 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn rate_limit_error_messages_parse_retry_after() {
+        assert_eq!(
+            retry_after_from_error("Spotify rate limit — retry in 29s"),
+            Some(29)
+        );
+        assert_eq!(
+            retry_after_from_error("spotify rate limited (429) after retries, retry after 12s"),
+            Some(12)
+        );
+        assert_eq!(retry_after_from_error("network error"), None);
     }
 
     fn check_resolved<T>(name: &str, result: BackendResult<T>) -> bool {

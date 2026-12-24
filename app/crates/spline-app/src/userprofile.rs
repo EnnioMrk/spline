@@ -116,6 +116,7 @@ impl SplineApp {
                     ui::c(self.theme.btn_text),
                 );
                 if resp.clicked() {
+                    self.apply_action(Action::Retry);
                     self.user_profile_cache = None;
                 }
             }

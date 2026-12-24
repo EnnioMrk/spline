@@ -389,9 +389,9 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.2.1 suite: 205 passed; see the v0.2.1 hotfix addendum); release
+(current v0.2.2 suite: 212 passed; see the v0.2.2 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.2.1 set: 156 script
+`docs/screenshots/` (2 harness shots kept; current v0.2.2 set: 156 script
 shots, 158 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
@@ -520,4 +520,29 @@ bytes changed were refreshed (7 unchanged); `provenance.json` updated to
 v0.2.1. Download file names are unchanged; the existing `site/download/`
 binaries and `SHA256SUMS` were not modified. The v0.2.0 size/SHA-256 labels are
 marked stale placeholders to refresh after the v0.2.1 CI artifacts are
+attached. No Worker deploy, no commit or push.
+
+# Strand s20 hotfix addendum — v0.2.2
+
+Date: 2026-12-24. Version bumped 0.2.1 -> 0.2.2 in `Cargo.toml`/`Cargo.lock`
+for the s20 rate-limit and blank-loading fix (shared fail-fast
+`RateLimitGate` for Web and internal clients, `Retry-After` error caching and
+`retry_failed`, route-scoped lazy startup fetches, loading skeletons, fast
+rate-limit error with Try again). Release binary rebuilt.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(212 tests passed, 0 failed), `cargo build --release -p spline-app`,
+`cargo fmt --all -- --check`, `scripts/slow-server-check.sh` PASS (home
+warmup max 103.50 ms, library warmup max 76.91 ms, 0 settled frames over
+100 ms), `scripts/rate-limit-check.sh` PASS (1 request, settled max 40.51 ms,
+0 over 100 ms), and `bash scripts/screenshots.sh docs/screenshots
+./target/release/spline` (156 ok, 0 ERR, 158 PNGs; About shows
+Version 0.2.2).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`
+updated to 0.2.2 / 212 tests / rate-limit hotfix note. 19 of 20 site shots
+whose bytes changed were refreshed (1 unchanged); `provenance.json` updated to
+v0.2.2. Download file names are unchanged; the existing `site/download/`
+binaries and `SHA256SUMS` were not modified. The v0.2.1 size/SHA-256 labels are
+marked stale placeholders to refresh after the v0.2.2 CI artifacts are
 attached. No Worker deploy, no commit or push.

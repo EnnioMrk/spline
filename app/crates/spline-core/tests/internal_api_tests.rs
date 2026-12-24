@@ -14,6 +14,7 @@ use spline_core::backend::Backend;
 use spline_core::models::*;
 use spline_core::spotify::auth::TOKEN_STORE_KEY;
 use spline_core::spotify::error::SpotifyError;
+use spline_core::spotify::http::RateLimitGate;
 use spline_core::spotify::internal::{
     derive_totp_key, extract_main_bundle_url, parse_bundle_secrets, totp_code, InternalClient,
     InternalEndpoints, WebToken, WEB_COOKIE_KEY,
@@ -594,6 +595,13 @@ fn internal_test_server() -> (TestServer, ServerState) {
                     }
                     return Response::json(200, fixture("search_users.json"));
                 }
+                if vars["searchTerm"] == "ratelimit_slow" {
+                    return Response::json(
+                        429,
+                        json!({"error": {"status": 429, "message": "slow down"}}),
+                    )
+                    .with_header("retry-after", "30");
+                }
                 if vars["searchTerm"] == "forbidden" {
                     return Response::json(
                         403,
@@ -917,6 +925,66 @@ fn handles_persisted_query_not_found_403_and_429_once() {
         .expect("retry after 429 succeeds");
     assert!(slow.pointer("/data/searchV2/users").is_some());
     assert_eq!(state.rate_limit.load(Ordering::SeqCst), 2);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn internal_429_with_long_retry_after_fails_fast_and_gates_requests() {
+    let (server, _state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("slow429");
+    let store = Arc::new(MemorySecretStore::default());
+    let gate = RateLimitGate::new();
+    let client =
+        InternalClient::with_endpoints(endpoints_for(&base, Some(cache_dir.clone())), store)
+            .with_rate_limit_gate(gate.clone());
+
+    let start = std::time::Instant::now();
+    let err = client
+        .persisted_query(
+            "searchUsers",
+            json!({"searchTerm": "ratelimit_slow"}),
+            false,
+        )
+        .unwrap_err();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "429 blocked for {:?}",
+        start.elapsed()
+    );
+    assert!(
+        matches!(
+            err,
+            SpotifyError::RateLimited {
+                status: 429,
+                retry_after_secs: 30
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+    let pathfinder_calls = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query")
+        .count();
+    assert_eq!(pathfinder_calls, 1);
+
+    server.clear_requests();
+    let start = std::time::Instant::now();
+    let err = client
+        .persisted_query(
+            "searchUsers",
+            json!({"searchTerm": "ratelimit_slow"}),
+            false,
+        )
+        .unwrap_err();
+    assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    assert!(matches!(err, SpotifyError::RateLimited { .. }));
+    assert!(
+        server.requests().is_empty(),
+        "shared gate must stop the second request before HTTP"
+    );
+    assert!(gate.retry_after_secs() <= 30);
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
 

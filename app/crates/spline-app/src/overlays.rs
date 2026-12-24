@@ -4578,17 +4578,55 @@ impl SplineApp {
         let p = &painter.with_clip_rect(clip_rect);
         let user = match &snap.profile {
             Ok(u) => u.clone(),
+            Err(e) if is_loading_error(e) => {
+                ui::spinner(
+                    p,
+                    pos2(body_left + 10.0, body_top + 140.0),
+                    7.0,
+                    1.8,
+                    ui::c(self.theme.accent_text),
+                    (now * 0.9) as f32,
+                );
+                ui::text_left(
+                    p,
+                    Rect::from_min_size(
+                        pos2(body_left + 26.0, body_top + 128.0),
+                        vec2(body_right - body_left - 26.0, 26.0),
+                    ),
+                    "Loading your profile…",
+                    fonts::body(14.0),
+                    ui::c(self.theme.text_2),
+                );
+                return;
+            }
             Err(e) => {
+                let err_text = e.clone();
                 ui::wrap_centered(
                     p,
                     Rect::from_min_size(
-                        pos2(body_left, body_top + 120.0),
+                        pos2(body_left, body_top + 96.0),
                         vec2(body_right - body_left, 80.0),
                     ),
-                    e,
+                    &err_text,
                     fonts::body(13.5),
                     ui::c(self.theme.text_3),
                 );
+                let btn = Rect::from_center_size(
+                    pos2(body_left.midpoint(body_right), body_top + 196.0),
+                    vec2(112.0, 36.0),
+                );
+                let resp = ui.interact(btn, egui::Id::new("profile-retry"), Sense::click());
+                painter.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.accent));
+                ui::text_center(
+                    p,
+                    btn,
+                    "Try again",
+                    fonts::body(13.0),
+                    ui::c(self.theme.btn_text),
+                );
+                if resp.clicked() {
+                    self.apply_action(Action::Retry);
+                }
                 return;
             }
         };
