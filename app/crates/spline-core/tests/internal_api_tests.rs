@@ -957,8 +957,8 @@ fn internal_429_with_long_retry_after_fails_fast_and_gates_requests() {
             err,
             SpotifyError::RateLimited {
                 status: 429,
-                retry_after_secs: 30
-            }
+                retry_after_secs
+            } if (60..=64).contains(&retry_after_secs)
         ),
         "unexpected error: {err:?}"
     );
@@ -984,7 +984,8 @@ fn internal_429_with_long_retry_after_fails_fast_and_gates_requests() {
         server.requests().is_empty(),
         "shared gate must stop the second request before HTTP"
     );
-    assert!(gate.retry_after_secs() <= 30);
+    assert!(gate.is_hold());
+    assert!((1..=64).contains(&gate.retry_after_secs()));
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
 

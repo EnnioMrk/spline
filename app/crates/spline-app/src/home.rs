@@ -5,7 +5,10 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 use spline_core::models::HomeData;
 use spline_core::theme::ThemeMode;
 
-use crate::app::{home_screen_state, HomeScreenState, Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, home_screen_state, retry_button_label, HomeScreenState, Snapshot,
+    SplineApp,
+};
 use crate::effects::{RibbonCallback, RibbonPalette};
 use crate::fonts;
 use crate::state::*;
@@ -98,7 +101,14 @@ impl SplineApp {
                 return;
             }
             HomeScreenState::Error(msg) => {
-                self.paint_home_error(ui, &bg, page, &msg);
+                self.paint_home_error(
+                    ui,
+                    &bg,
+                    page,
+                    &msg,
+                    snap.rate_limit_hold,
+                    snap.rate_limit_remaining_secs,
+                );
                 return;
             }
             HomeScreenState::Empty => {
@@ -112,7 +122,14 @@ impl SplineApp {
         let home = match data {
             Ok(h) => h,
             Err(msg) => {
-                self.paint_home_error(ui, &bg, page, &msg);
+                self.paint_home_error(
+                    ui,
+                    &bg,
+                    page,
+                    &msg,
+                    snap.rate_limit_hold,
+                    snap.rate_limit_remaining_secs,
+                );
                 return;
             }
         };
@@ -959,7 +976,11 @@ impl SplineApp {
         painter: &egui::Painter,
         page: Rect,
         message: &str,
+        rate_limit_hold: bool,
+        remaining_secs: u64,
     ) {
+        let display = format_error_message(message, rate_limit_hold, remaining_secs);
+        let retry_label = retry_button_label("Try again", rate_limit_hold, remaining_secs);
         let center = page.center();
         let icon = Rect::from_center_size(pos2(center.x, center.y - 70.0), vec2(62.0, 62.0));
         painter.circle_filled(icon.center(), 31.0, ui::c(self.theme.elevated));
@@ -981,11 +1002,11 @@ impl SplineApp {
         ui::wrap_centered(
             painter,
             desc_rect,
-            message,
+            &display,
             fonts::body(13.5),
             ui::c(self.theme.text_3),
         );
-        let btn = Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(112.0, 36.0));
+        let btn = Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(132.0, 36.0));
         let resp = ui
             .interact(btn, egui::Id::new("home-retry"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -997,7 +1018,7 @@ impl SplineApp {
         ui::text_center(
             painter,
             btn,
-            "Try again",
+            &retry_label,
             fonts::body(13.0),
             ui::c(self.theme.btn_text),
         );

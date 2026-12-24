@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Rate-limit regression check: every Spotify Web API request answers 429 with
-# Retry-After: 30. Spline must fail fast, arm the shared gate, keep frames
-# smooth, and not fire a burst of retries or library prefetches.
+# Persistent rate-limit regression check: every Spotify Web API request answers
+# 429 with Retry-After: 59. Spline must fail fast, show the countdown, keep the
+# hold sticky after it reaches 0, and make no automatic retry or secondary
+# request burst over 71 seconds.
 # Usage: scripts/rate-limit-check.sh [binary]
+# Optional: SPLINE_RATE_SHOT=/path/expired.png captures the expired-state screen.
 set -euo pipefail
 BIN="${1:-./target/release/spline}"
+RUN_MS="${SPLINE_RATE_RUN_MS:-71000}"
+SHOT_DELAY="${SPLINE_RATE_SHOT_AT:-69}"
 TMP="$(mktemp -d /tmp/spline-rate-limit.XXXXXX)"
 SERVER_PID=""
 cleanup() {
@@ -26,7 +30,7 @@ PY
 )"
 
 python3 - "$PORT" "$TMP/requests.log" >"$TMP/server.out" 2>&1 <<'PY' &
-import json, sys, time
+import json, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -54,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.send_response(429)
             self.send_header("content-type", "application/json")
-            self.send_header("retry-after", "30")
+            self.send_header("retry-after", "59")
             self.send_header("content-length", str(len(body)))
             self.send_header("connection", "close")
             self.end_headers()
@@ -101,13 +105,21 @@ token = {
 store.write_text(json.dumps({"spotify.oauth.token": json.dumps(token)}))
 PY
 
+SHOT="${SPLINE_RATE_SHOT:-}"
 set +e
-timeout 25 xvfb-run -a -s "-screen 0 1280x800x24" env \
-  SPLINE_BACKEND=real SPLINE_DISABLE_NATIVE=1 SPLINE_DISABLE_EFFECTS=1 \
-  SPLINE_SPOTIFY_STREAMING=0 SPLINE_SPOTIFY_STORE="$TMP/store.json" \
-  SPLINE_SPOTIFY_API_BASE="http://127.0.0.1:${PORT}/v1" \
-  SPLINE_EXIT_AFTER_MS=5000 SPLINE_FRAME_LOG=1 \
-  "$BIN" >"$TMP/app.log" 2>&1
+timeout 95 xvfb-run -a -s "-screen 0 1280x800x24" bash -c "
+  env SPLINE_BACKEND=real SPLINE_DISABLE_NATIVE=1 SPLINE_DISABLE_EFFECTS=1 \
+    SPLINE_SPOTIFY_STREAMING=0 SPLINE_SPOTIFY_STORE='$TMP/store.json' \
+    SPLINE_SPOTIFY_API_BASE='http://127.0.0.1:${PORT}/v1' \
+    SPLINE_EXIT_AFTER_MS='$RUN_MS' SPLINE_FRAME_LOG=1 \
+    '$BIN' >'$TMP/app.log' 2>&1 &
+  pid=\$!
+  sleep '$SHOT_DELAY'
+  if [ -n '$SHOT' ]; then
+    import -window root '$SHOT' 2>/dev/null || true
+  fi
+  wait \$pid
+"
 APP_EXIT=$?
 set -e
 cat "$TMP/app.log"
@@ -132,17 +144,23 @@ if [ -z "$WARMUP_MS" ] || ! python3 -c 'import sys; sys.exit(0 if float(sys.argv
 fi
 REQ_COUNT="$(wc -l <"$TMP/requests.log" 2>/dev/null || echo 0)"
 if [ "$REQ_COUNT" -lt 1 ] || [ "$REQ_COUNT" -gt 2 ]; then
-  echo "FAIL: expected 1-2 rate-limited HTTP requests, got $REQ_COUNT" >&2
+  echo "FAIL: expected 1-2 rate-limited HTTP requests over 71 s, got $REQ_COUNT" >&2
   exit 1
 fi
-if ! grep -q '^GET /v1/me$' "$TMP/requests.log"; then
+if grep -q '^GET /v1/me$' "$TMP/requests.log"; then
+  :
+else
   echo "FAIL: Home did not try the profile/home bootstrap endpoint" >&2
   exit 1
 fi
-for path in '/v1/me/tracks' '/v1/me/albums' '/v1/me/following' '/v1/me/shows' '/v1/me/audiobooks'; do
+if [ -n "$(sort "$TMP/requests.log" | uniq -d)" ]; then
+  echo "FAIL: repeated request after countdown or during hold" >&2
+  exit 1
+fi
+for path in '/v1/me/tracks' '/v1/me/albums' '/v1/me/following' '/v1/me/shows' '/v1/me/audiobooks' '/v1/me/player' '/v1/me/player/queue'; do
   if grep -q " ${path}$" "$TMP/requests.log"; then
-    echo "FAIL: startup fired secondary endpoint $path under rate limit" >&2
+    echo "FAIL: startup fired secondary/background endpoint $path under rate limit" >&2
     exit 1
   fi
 done
-echo "PASS: 429 with Retry-After: 30 failed fast (requests=$REQ_COUNT, warmup_max_ms=$WARMUP_MS); frames stayed under 100 ms and no retry burst fired"
+echo "PASS: persistent 429 with Retry-After: 59 failed fast (requests=$REQ_COUNT over 71 s, warmup_max_ms=$WARMUP_MS); hold stayed sticky at 0 s, no retry storm or secondary requests fired, frames stayed under 100 ms"

@@ -4,7 +4,7 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense};
 
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_time, Snapshot, SplineApp};
+use crate::app::{format_error_message, format_time, retry_button_label, Snapshot, SplineApp};
 use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
@@ -1381,6 +1381,10 @@ impl SplineApp {
         title: &str,
         message: &str,
     ) {
+        let rate_hold = self.backend.rate_limit_hold();
+        let remaining = self.backend.rate_limit_remaining_secs();
+        let display = format_error_message(message, rate_hold, remaining);
+        let retry_label = retry_button_label("Try again", rate_hold, remaining);
         let center = page.center();
         let icon = Rect::from_center_size(pos2(center.x, center.y - 60.0), vec2(62.0, 62.0));
         painter.circle_filled(icon.center(), 31.0, ui::c(self.theme.elevated));
@@ -1401,17 +1405,17 @@ impl SplineApp {
         ui::wrap_centered(
             painter,
             Rect::from_center_size(pos2(center.x, center.y + 20.0), vec2(420.0, 40.0)),
-            message,
+            &display,
             fonts::body(13.5),
             ui::c(self.theme.text_3),
         );
-        let btn = Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(104.0, 36.0));
+        let btn = Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(132.0, 36.0));
         let resp = ui.interact(btn, egui::Id::new("page-error-retry"), Sense::click());
         painter.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.accent));
         ui::text_center(
             painter,
             btn,
-            "Try again",
+            &retry_label,
             fonts::body(13.0),
             ui::c(self.theme.btn_text),
         );

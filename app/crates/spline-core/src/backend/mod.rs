@@ -3,6 +3,7 @@
 //! `RealBackend` is a stub that returns clear "not configured" errors.
 
 use crate::models::*;
+use crate::spotify::http::RateLimitGate;
 
 pub mod mock;
 pub mod real;
@@ -67,7 +68,23 @@ pub trait Backend: Send {
         Ok(self.library_result()?.artists)
     }
     /// Drop cached failures so the next read starts a new prefetch. Non-blocking.
+    /// If rate limited, this only allows one probe after the countdown is done.
     fn retry_failed(&self) {}
+    /// Shared rate-limit gate handle when this backend exposes one.
+    fn rate_limit_gate(&self) -> Option<RateLimitGate> {
+        None
+    }
+    /// Seconds left on the shared rate-limit countdown.
+    fn rate_limit_remaining_secs(&self) -> u64 {
+        self.rate_limit_gate()
+            .map_or(0, |gate| gate.retry_after_secs())
+    }
+    /// True while a rate-limit hold is active (also after countdown reaches 0).
+    fn rate_limit_hold(&self) -> bool {
+        self.rate_limit_gate().is_some_and(|gate| gate.is_hold())
+    }
+    /// Tell the backend whether the queue drawer is visible. Default: no-op.
+    fn set_queue_visible(&self, _visible: bool) {}
     fn save_track(&mut self, track: Track) -> BackendResult<()>;
     fn remove_track(&mut self, track: Track) -> BackendResult<()>;
     fn save_album(&mut self, album: Album) -> BackendResult<()>;
@@ -304,6 +321,10 @@ pub trait Backend: Send {
     /// Report whether an anonymous or user web token is available.
     fn web_token_status(&self) -> WebTokenStatus {
         WebTokenStatus::Missing
+    }
+    /// Cached web token status. Must not perform network I/O.
+    fn cached_web_token_status(&self) -> WebTokenStatus {
+        self.web_token_status()
     }
 
     // browse (internal browseAll / browsePage / browseSection)

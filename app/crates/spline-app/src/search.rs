@@ -3,7 +3,7 @@
 use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense};
 use spline_core::models::SearchItem;
 
-use crate::app::{format_time, Snapshot, SplineApp};
+use crate::app::{format_error_message, format_time, retry_button_label, Snapshot, SplineApp};
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -972,6 +972,14 @@ impl SplineApp {
     }
 
     fn paint_search_error(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, body: Rect) {
+        let rate_hold = self.backend.rate_limit_hold();
+        let remaining = self.backend.rate_limit_remaining_secs();
+        let display = format_error_message(
+            self.search_error.as_deref().unwrap_or_default(),
+            rate_hold,
+            remaining,
+        );
+        let retry_label = retry_button_label("Try again", rate_hold, remaining);
         let center = body.center();
         let top = center.y - 45.5;
         ui::icon_center(
@@ -991,21 +999,19 @@ impl SplineApp {
             fonts::medium(14.0),
             ui::c(self.theme.text),
         );
-        if let Some(err) = self.search_error.clone() {
-            ui::wrap_centered(
-                painter,
-                Rect::from_min_size(
-                    pos2(body.left() + 24.0, top + 52.0),
-                    vec2(body.width() - 48.0, 32.0),
-                ),
-                &err,
-                fonts::body(12.5),
-                ui::c(self.theme.text_3),
-            );
-        }
+        ui::wrap_centered(
+            painter,
+            Rect::from_min_size(
+                pos2(body.left() + 24.0, top + 52.0),
+                vec2(body.width() - 48.0, 32.0),
+            ),
+            &display,
+            fonts::body(12.5),
+            ui::c(self.theme.text_3),
+        );
         let btn = Rect::from_center_size(
             pos2(center.x, top + 30.0 + 18.0 + 10.0 + 18.0),
-            vec2(112.0, 36.0),
+            vec2(132.0, 36.0),
         );
         let resp = ui
             .interact(btn, egui::Id::new("search-retry"), Sense::click())
@@ -1032,12 +1038,15 @@ impl SplineApp {
                 pos2(btn.left() + 34.0, btn.top()),
                 vec2(btn.width() - 38.0, 36.0),
             ),
-            "Try again",
+            &retry_label,
             fonts::body(13.0),
             ui::c(self.theme.text),
         );
         if resp.clicked() {
             self.state_override = None;
+            if self.backend.rate_limit_hold() && self.backend.rate_limit_remaining_secs() > 0 {
+                return;
+            }
             self.backend.retry_failed();
             self.search_error = None;
             self.search_executed_query.clear();

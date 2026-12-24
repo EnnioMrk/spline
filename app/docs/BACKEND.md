@@ -94,12 +94,19 @@ Environment overrides (`SpotifyConfig::from_env`):
 
 `ApiClient` (`spotify/http.rs`, `spotify/api.rs`) uses blocking `reqwest` with
 rustls. It adds bearer auth, handles 401 by refreshing once and retrying, and
-handles 429 with a shared `RateLimitGate` used by both the Web API client and
-the internal web-player client. A short `Retry-After` (1 s or less) is retried
-a bounded number of times; a longer `Retry-After` arms the shared deadline and
-returns `SpotifyError::RateLimited` immediately without sleeping. Later
-requests fail fast with the remaining seconds instead of stacking sleeps.
-`RateLimited` displays as `Spotify rate limit — retry in Ns`. Errors are typed:
+handles 429 with a shared `RateLimitGate` used by the Web API client, internal
+web-player client, OAuth token refresh, and lyrics. A short `Retry-After`
+(1 s or less) is retried a bounded number of times. A longer `Retry-After`
+arms the shared deadline and returns `SpotifyError::RateLimited` immediately
+without sleeping. The hold is sticky: after the countdown reaches 0 s, requests
+still fail fast until a manual Retry. Manual Retry allows one probe. If that
+probe gets 429, the backoff doubles. Backoff starts at 60 s, doubles, caps at
+900 s, and adds a 5 s margin and 0–4 s jitter. A successful request clears the
+hold and resets the backoff. Later requests fail fast with the remaining
+seconds instead of stacking sleeps. Set `SPLINE_RATE_LOG=1` to log each 429
+source without token data. `RateLimited` displays as
+`Spotify rate limit — retry in Ns`, or `Spotify rate limit — retry now` at
+0 s. Errors are typed:
 `NotConfigured`, `Auth`, `Api { status, message }`, `RateLimited`,
 `Transport`, `Parse`, `Unsupported`, `Playback`. `NotConfigured` displays as
 `not configured: ...` so the unauthenticated UI message is unchanged.
@@ -796,8 +803,14 @@ All methods have defaults in `backend/mod.rs`, so old callers and
 
 - No background scraping. Internal calls happen only on user actions or
   engine calls that request them.
-- A 429 with a long `Retry-After` arms the same `RateLimitGate` as the Web API
-  client and fails fast; no retry loop for 403.
+- A 429 with a long `Retry-After` arms the shared `RateLimitGate` and fails
+  fast. The hold stays sticky at 0 s and needs a manual Retry probe. No retry
+  loop for 403.
+- Background polling is bounded. Player poll is 1 s while playing and 10 s
+  when paused or idle. Queue poll is 20 s and runs only while the queue drawer
+  or Now Playing panel is visible. Polls skip while the rate-limit hold is
+  active. `WorkerBackend` caches rate-limit errors and does not auto-refetch
+  them.
 - Startup fetches only the visible route: Home loads Home/Search data, and
   Library fetches only the active tab (`liked`/playlists, albums, artists,
   shows, or audiobooks). Secondary library tabs load when opened.

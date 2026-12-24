@@ -5,7 +5,7 @@ use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense};
 use spline_core::models::UserProfile;
 use spline_core::theme::ThemeMode;
 
-use crate::app::{spotify_link, Snapshot, SplineApp};
+use crate::app::{format_error_message, retry_button_label, spotify_link, Snapshot, SplineApp};
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -97,27 +97,35 @@ impl SplineApp {
                     fonts::semibold(22.0),
                     ui::c(self.theme.text),
                 );
+                let rate_hold = self.backend.rate_limit_hold();
+                let remaining = self.backend.rate_limit_remaining_secs();
+                let display = format_error_message(&err, rate_hold, remaining);
+                let retry_label = retry_button_label("Try again", rate_hold, remaining);
                 ui::wrap_centered(
                     painter,
                     Rect::from_center_size(pos2(center.x, center.y + 20.0), vec2(440.0, 40.0)),
-                    &err,
+                    &display,
                     fonts::body(13.5),
                     ui::c(self.theme.text_3),
                 );
                 let btn =
-                    Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(104.0, 36.0));
+                    Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(132.0, 36.0));
                 let resp = ui.interact(btn, egui::Id::new("user-retry"), Sense::click());
                 painter.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.accent));
                 ui::text_center(
                     painter,
                     btn,
-                    "Try again",
+                    &retry_label,
                     fonts::body(13.0),
                     ui::c(self.theme.btn_text),
                 );
                 if resp.clicked() {
-                    self.apply_action(Action::Retry);
-                    self.user_profile_cache = None;
+                    if !(self.backend.rate_limit_hold()
+                        && self.backend.rate_limit_remaining_secs() > 0)
+                    {
+                        self.apply_action(Action::Retry);
+                        self.user_profile_cache = None;
+                    }
                 }
             }
             None => self.paint_user_skeleton(painter, page, now),

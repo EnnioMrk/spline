@@ -389,9 +389,9 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.2.2 suite: 212 passed; see the v0.2.2 hotfix addendum); release
+(current v0.2.3 suite: 218 passed; see the v0.2.3 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.2.2 set: 156 script
+`docs/screenshots/` (2 harness shots kept; current v0.2.3 set: 156 script
 shots, 158 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
@@ -546,3 +546,31 @@ v0.2.2. Download file names are unchanged; the existing `site/download/`
 binaries and `SHA256SUMS` were not modified. The v0.2.1 size/SHA-256 labels are
 marked stale placeholders to refresh after the v0.2.2 CI artifacts are
 attached. No Worker deploy, no commit or push.
+
+# Strand s21 hotfix addendum — v0.2.3
+
+Date: 2026-12-24. Version bumped 0.2.2 -> 0.2.3 in `Cargo.toml`/`Cargo.lock`
+for the s21 permanent 429 loop fix: sticky `RateLimitGate` hold with a
+manual-only probe after the countdown reaches 0 s, exponential backoff 60 s to
+900 s with margin and jitter, all network paths gated (Web API, internal,
+OAuth, lyrics), sticky worker error cache, and lower idle polling (1 s only
+while playing, 10 s idle; queue 20 s only while queue/Now Playing visible).
+Release binary rebuilt.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(218 tests passed, 0 failed), `cargo build --release -p spline-app`,
+`cargo fmt --all -- --check`, `scripts/slow-server-check.sh` PASS (home
+warmup max 101.89 ms, library warmup max 79.99 ms, settled max 47.70 ms,
+0 settled frames over 100 ms), `scripts/rate-limit-check.sh` PASS (persistent
+429 `Retry-After: 59` for 71 s: 1 request, hold sticky at 0 s, no retry storm
+or secondary requests, settled max 51.71 ms, 0 over 100 ms), and
+`bash scripts/screenshots.sh docs/screenshots ./target/release/spline`
+(156 ok, 0 ERR, 158 PNGs; About shows Version 0.2.3).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`
+updated to 0.2.3 / 218 tests / permanent-429-loop hotfix note. 14 of 20 site
+shots whose bytes changed were refreshed (6 unchanged); `provenance.json`
+updated to v0.2.3. Download file names are unchanged; the existing
+`site/download/` binaries and `SHA256SUMS` were not modified. The v0.2.2
+size/SHA-256 labels are marked stale placeholders to refresh after the v0.2.3
+CI artifacts are attached. No Worker deploy, no commit or push.

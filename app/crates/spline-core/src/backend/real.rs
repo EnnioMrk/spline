@@ -25,7 +25,7 @@ use crate::spotify::api::{bare_id, parse_spotify_reference};
 use crate::spotify::auth::AuthManager;
 use crate::spotify::config::SpotifyConfig;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
-use crate::spotify::http::ApiClient;
+use crate::spotify::http::{ApiClient, RateLimitGate};
 use crate::spotify::internal::InternalClient;
 use crate::spotify::internal_api;
 use crate::spotify::lyrics::{self, LyricsService};
@@ -34,8 +34,9 @@ use crate::spotify::streaming::{EngineQueuePushEntry, EngineQueueSnapshot, Strea
 use crate::storage::{FileSecretStore, MemorySecretStore, SecretStore};
 
 const REMOTE_POLL: Duration = Duration::from_millis(1000);
+const REMOTE_IDLE_POLL: Duration = Duration::from_secs(10);
 const STREAM_POLL: Duration = Duration::from_secs(5);
-const QUEUE_POLL: Duration = Duration::from_secs(5);
+const QUEUE_POLL: Duration = Duration::from_secs(20);
 const AUDIO_SETTINGS_KEY: &str = "spline.audio.settings";
 const AUDIO_CACHE_PATH_KEY: &str = "spline.audio.cache_path";
 const AUDIO_CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -193,6 +194,7 @@ pub struct RealBackend {
     internal: InternalClient,
     internal_cache: Mutex<InternalCache>,
     login_task: Option<LoginTask>,
+    queue_visible: AtomicBool,
     #[cfg(feature = "streaming")]
     engine: Option<StreamingEngine>,
     local_audio: LocalPlayer,
@@ -237,6 +239,7 @@ impl RealBackend {
             internal,
             internal_cache: Mutex::new(InternalCache::default()),
             login_task: None,
+            queue_visible: AtomicBool::new(true),
             #[cfg(feature = "streaming")]
             engine: None,
             local_audio: LocalPlayer::new(),
@@ -258,10 +261,28 @@ impl RealBackend {
 
     /// Share one rate-limit gate between the Web API and internal clients.
     #[must_use]
-    pub fn with_rate_limit_gate(mut self, gate: crate::spotify::http::RateLimitGate) -> Self {
+    pub fn with_rate_limit_gate(mut self, gate: RateLimitGate) -> Self {
+        self.auth.set_rate_limit_gate(gate.clone());
         self.api = self.api.with_rate_limit_gate(gate.clone());
+        self.lyrics = self.lyrics.with_rate_limit_gate(gate.clone());
         self.internal = self.internal.with_rate_limit_gate(gate);
         self
+    }
+
+    fn poll_interval(&self) -> Duration {
+        if self.engine_running() {
+            STREAM_POLL
+        } else {
+            let playing = {
+                let st = self.lock();
+                st.player.track.is_some() && !st.player.paused
+            };
+            if playing {
+                REMOTE_POLL
+            } else {
+                REMOTE_IDLE_POLL
+            }
+        }
     }
 
     fn current_is_local(&self) -> bool {
@@ -431,14 +452,10 @@ impl RealBackend {
     }
 
     fn poll_player(&self, force: bool) -> SpotifyResult<bool> {
-        if !self.is_authed() {
+        if !self.is_authed() || self.api.rate_limit_gate().is_hold() {
             return Ok(false);
         }
-        let interval = if self.engine_running() {
-            STREAM_POLL
-        } else {
-            REMOTE_POLL
-        };
+        let interval = self.poll_interval();
         {
             let st = self.lock();
             if !force && st.last_poll.is_some_and(|t| t.elapsed() < interval) {
@@ -546,16 +563,12 @@ impl RealBackend {
     }
 
     fn refresh_queue(&self, force: bool) -> SpotifyResult<bool> {
-        if !self.is_authed() {
+        if !self.is_authed() || self.api.rate_limit_gate().is_hold() {
             return Ok(false);
         }
         if !force {
             let st = self.lock();
-            if st.queue_valid
-                && st
-                    .last_queue_poll
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
-            {
+            if st.queue_valid && st.last_queue_poll.is_some_and(|t| t.elapsed() < QUEUE_POLL) {
                 return Ok(false);
             }
         }
@@ -1402,7 +1415,7 @@ impl Backend for RealBackend {
     fn queue_state(&self) -> QueueState {
         if self.engine_running() {
             let seeded = self.lock().queue_overlay.seeded;
-            if !seeded && self.is_authed() {
+            if !seeded && self.is_authed() && self.queue_visible.load(Ordering::Relaxed) {
                 let _ = self.refresh_queue(false);
             }
             let st = self.lock();
@@ -1410,10 +1423,18 @@ impl Backend for RealBackend {
                 return st.queue_overlay.to_queue_state(true);
             }
         }
-        if self.is_authed() {
+        if self.is_authed() && self.queue_visible.load(Ordering::Relaxed) {
             let _ = self.refresh_queue(false);
         }
         self.lock().queue.clone()
+    }
+
+    fn set_queue_visible(&self, visible: bool) {
+        let was_visible = self.queue_visible.swap(visible, Ordering::Relaxed);
+        if visible && !was_visible {
+            let mut st = self.lock();
+            st.last_queue_poll = None;
+        }
     }
 
     fn queue_prepend_supported(&self) -> bool {
@@ -2174,6 +2195,22 @@ impl Backend for RealBackend {
 
     fn web_token_status(&self) -> WebTokenStatus {
         self.internal.web_token_status()
+    }
+
+    fn cached_web_token_status(&self) -> WebTokenStatus {
+        self.internal.cached_web_token_status()
+    }
+
+    fn rate_limit_gate(&self) -> Option<RateLimitGate> {
+        Some(self.api.rate_limit_gate())
+    }
+
+    fn rate_limit_remaining_secs(&self) -> u64 {
+        self.api.rate_limit_gate().retry_after_secs()
+    }
+
+    fn rate_limit_hold(&self) -> bool {
+        self.api.rate_limit_gate().is_hold()
     }
 
     fn browse_all(&self) -> BackendResult<BrowseAll> {
@@ -3068,27 +3105,21 @@ impl Backend for RealBackend {
                 st.player.progress_ms = if dur > 0 { next.min(dur) } else { next };
             }
         }
-        let interval = if self.engine_running() {
-            STREAM_POLL
-        } else {
-            REMOTE_POLL
-        };
+        let interval = self.poll_interval();
+        let gate_hold = self.api.rate_limit_gate().is_hold();
         let due = {
             let st = self.lock();
             st.last_poll.is_none_or(|t| t.elapsed() >= interval)
         };
-        if due {
+        if due && !gate_hold {
             if let Ok(changed) = self.poll_player(true) {
                 player_changed |= changed;
             }
         }
-        let queue_due = {
+        let queue_visible = self.queue_visible.load(Ordering::Relaxed);
+        let queue_due = queue_visible && !gate_hold && {
             let st = self.lock();
-            if self.engine_running() {
-                st.last_queue_poll.is_none_or(|t| t.elapsed() >= QUEUE_POLL)
-            } else {
-                st.queue_valid && st.last_queue_poll.is_none_or(|t| t.elapsed() >= QUEUE_POLL)
-            }
+            st.last_queue_poll.is_none_or(|t| t.elapsed() >= QUEUE_POLL)
         };
         if queue_due {
             if let Ok(changed) = self.refresh_queue(true) {

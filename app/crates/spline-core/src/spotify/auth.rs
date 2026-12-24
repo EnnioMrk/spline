@@ -14,6 +14,7 @@ use sha2::{Digest as _, Sha256};
 use crate::models::{AuthEvent, AuthStatus};
 use crate::spotify::config::SpotifyConfig;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
+use crate::spotify::http::{log_rate_limit, parse_retry_after, RateLimitGate};
 use crate::storage::SecretStore;
 
 /// Secret store key for the OAuth token JSON.
@@ -157,6 +158,7 @@ pub struct AuthManager {
     events: Mutex<Vec<AuthEvent>>,
     pending: Mutex<Option<PendingLogin>>,
     now: Box<dyn Fn() -> u64 + Send + Sync>,
+    rate_limit: Mutex<RateLimitGate>,
 }
 
 impl AuthManager {
@@ -176,6 +178,7 @@ impl AuthManager {
             events: Mutex::new(Vec::new()),
             pending: Mutex::new(None),
             now: Box::new(unix_now),
+            rate_limit: Mutex::new(RateLimitGate::global()),
         };
         let loaded = manager.load_stored_token();
         if let Ok(mut guard) = manager.token.lock() {
@@ -189,6 +192,19 @@ impl AuthManager {
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.now = Box::new(now);
         self
+    }
+
+    /// Replace the shared rate-limit gate.
+    pub fn set_rate_limit_gate(&self, gate: RateLimitGate) {
+        if let Ok(mut guard) = self.rate_limit.lock() {
+            *guard = gate;
+        }
+    }
+
+    fn rate_limit_gate(&self) -> RateLimitGate {
+        self.rate_limit
+            .lock()
+            .map_or_else(|_| RateLimitGate::global(), |guard| guard.clone())
     }
 
     #[must_use]
@@ -330,6 +346,8 @@ impl AuthManager {
     }
 
     fn request_token(&self, params: &[(&str, &str)]) -> SpotifyResult<TokenResponse> {
+        let gate = self.rate_limit_gate();
+        gate.wait_or_rate_limited()?;
         let response = self
             .http
             .post(&self.config.token_url)
@@ -337,6 +355,20 @@ impl AuthManager {
             .send()
             .map_err(|e| SpotifyError::Transport(format!("token request: {e}")))?;
         let status = response.status();
+        if status.as_u16() == 429 {
+            let retry_after = parse_retry_after(response.headers().get("retry-after")).unwrap_or(5);
+            let wait_secs = gate.arm(retry_after);
+            log_rate_limit("auth token", retry_after, wait_secs);
+            return Err(SpotifyError::RateLimited {
+                status: 429,
+                retry_after_secs: if wait_secs > 0 {
+                    wait_secs
+                } else {
+                    retry_after
+                },
+            });
+        }
+        gate.record_success();
         let body = response
             .text()
             .map_err(|e| SpotifyError::Transport(format!("read token response: {e}")))?;

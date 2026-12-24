@@ -4,7 +4,7 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use spline_core::backend::Backend;
 use spline_core::models::*;
 use spline_core::spotify::auth::{AuthManager, Token, TOKEN_STORE_KEY};
 use spline_core::spotify::error::SpotifyError;
-use spline_core::spotify::http::{ApiClient, RateLimitGate};
+use spline_core::spotify::http::{ApiClient, RateLimitGate, RateLimitPolicy};
 use spline_core::spotify::internal::{InternalClient, InternalEndpoints};
 use spline_core::spotify::lyrics::LyricsService;
 use spline_core::storage::{MemorySecretStore, SecretStore};
@@ -312,7 +312,9 @@ fn rate_limit_429_fails_fast_and_shared_gate_blocks_other_clients() {
         "429 request blocked for {:?}",
         start.elapsed()
     );
-    assert!(err.contains("Spotify rate limit — retry in 30s"), "{err}");
+    assert!(err.contains("Spotify rate limit — retry in "), "{err}");
+    assert!(gate.is_hold());
+    assert!((60..=64).contains(&gate.retry_after_secs()));
     assert_eq!(server.requests().len(), 1);
 
     let start = Instant::now();
@@ -346,6 +348,181 @@ fn rate_limit_429_fails_fast_and_shared_gate_blocks_other_clients() {
         1,
         "shared gate must block an internal request"
     );
+}
+
+#[test]
+fn persistent_429_never_auto_probes_and_manual_retry_recovers() {
+    let recover = Arc::new(AtomicBool::new(false));
+    let recover_handler = Arc::clone(&recover);
+    let server = TestServer::start(move |req| {
+        if req.path == "/v1/me" {
+            if recover_handler.load(Ordering::SeqCst) {
+                Response::json(
+                    200,
+                    json!({"id": "me1", "display_name": "Recovered User", "product": "premium"}),
+                )
+            } else {
+                Response::json(429, json!({"error": {"status": 429, "message": "rate"}}))
+                    .with_header("Retry-After", "59")
+            }
+        } else {
+            Response::json(404, json!({"error": "not_found"}))
+        }
+    });
+    let clock = Arc::new(AtomicU64::new(0));
+    let clock_gate = Arc::clone(&clock);
+    let gate = RateLimitGate::with_clock(
+        RateLimitPolicy::default(),
+        Arc::new(move || clock_gate.load(Ordering::SeqCst)),
+    );
+    let store = memory_store_with_token(&valid_token("tok", None));
+    let typed: Arc<dyn SecretStore> = store;
+    let mut backend = RealBackend::with_config(test_config(&server.base_url()), Some(typed))
+        .with_rate_limit_gate(gate.clone());
+
+    let start = Instant::now();
+    let err = backend.profile().unwrap_err();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(err.contains("retry in 64s"), "{err}");
+    assert_eq!(server.requests().len(), 1);
+    assert!(gate.is_hold());
+    assert_eq!(gate.retry_after_secs(), 64);
+    assert_eq!(gate.backoff_secs(), 64);
+
+    assert!(backend.home().is_err());
+    assert!(backend.profile().is_err());
+    backend.set_queue_visible(true);
+    for _ in 0..5 {
+        let _ = backend.tick(1000);
+    }
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "hold blocks background requests"
+    );
+
+    clock.store(32_000, Ordering::SeqCst);
+    assert_eq!(gate.retry_after_secs(), 32);
+    assert!(gate.begin_manual_retry().is_err());
+    let err = backend.profile().unwrap_err();
+    assert!(err.contains("retry in 32s"), "{err}");
+    assert_eq!(server.requests().len(), 1);
+
+    clock.store(64_000, Ordering::SeqCst);
+    assert_eq!(gate.retry_after_secs(), 0);
+    assert!(gate.is_hold(), "countdown zero keeps the hold sticky");
+    let err = backend.profile().unwrap_err();
+    assert!(err.contains("retry in 0s"), "{err}");
+    assert_eq!(server.requests().len(), 1, "no auto probe at zero");
+
+    assert!(gate.begin_manual_retry().is_ok());
+    let err = backend.profile().unwrap_err();
+    assert!(err.contains("Spotify rate limit — retry in "), "{err}");
+    assert_eq!(server.requests().len(), 2, "manual retry sends one probe");
+    assert!(gate.backoff_secs() >= 128, "backoff doubled");
+    assert!(gate.is_hold());
+
+    assert!(gate.begin_manual_retry().is_err());
+    let _ = backend.profile().unwrap_err();
+    assert_eq!(server.requests().len(), 2, "early retry sends no probe");
+
+    clock.store(400_000, Ordering::SeqCst);
+    recover.store(true, Ordering::SeqCst);
+    assert!(gate.begin_manual_retry().is_ok());
+    let user = backend.profile().unwrap();
+    assert_eq!(user.name, "Recovered User");
+    assert_eq!(server.requests().len(), 3);
+    assert!(!gate.is_hold());
+    assert_eq!(gate.retry_after_secs(), 0);
+    assert_eq!(gate.backoff_secs(), 0);
+}
+
+#[test]
+fn auth_token_refresh_respects_shared_rate_limit_gate() {
+    let server = TestServer::start(|req| {
+        if req.path == "/api/token" {
+            Response::json(429, json!({"error": "slow_down"})).with_header("Retry-After", "59")
+        } else {
+            Response::json(404, json!({"error": "not_found"}))
+        }
+    });
+    let cfg = test_config(&server.base_url());
+    let store = memory_store_with_token(&expired_token("old", Some("refresh")));
+    let auth = RateLimitGate::new();
+    let manager = AuthManager::new(cfg, store);
+    manager.set_rate_limit_gate(auth.clone());
+    let start = Instant::now();
+    let err = manager.refresh_token().unwrap_err();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(
+        err.to_string().contains("Spotify rate limit — retry in "),
+        "{err}"
+    );
+    assert!(auth.is_hold());
+    let token_requests = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/api/token")
+        .count();
+    assert_eq!(token_requests, 1);
+    let err = manager.refresh_token().unwrap_err();
+    assert!(err.to_string().contains("Spotify rate limit"), "{err}");
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/api/token")
+            .count(),
+        1,
+        "shared gate must block automatic token refresh retry"
+    );
+}
+
+#[test]
+fn idle_polling_backs_off_and_queue_polls_only_when_visible() {
+    let server = TestServer::start(|req| match req.path.as_str() {
+        "/v1/me/player" => Response::json(
+            200,
+            json!({"is_playing": false, "progress_ms": 0, "item": Value::Null, "currently_playing_type": "unknown"}),
+        ),
+        "/v1/me/player/queue" => {
+            Response::json(200, json!({"currently_playing": null, "queue": []}))
+        }
+        _ => Response::json(404, json!({"error": "not_found"})),
+    });
+    let mut backend = backend_with_token(&server.base_url(), &valid_token("tok", None));
+    backend.set_queue_visible(false);
+    let _ = backend.tick(1000);
+    let player_requests = |server: &TestServer| {
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/v1/me/player")
+            .count()
+    };
+    let queue_requests = |server: &TestServer| {
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/v1/me/player/queue")
+            .count()
+    };
+    assert_eq!(player_requests(&server), 1);
+    assert_eq!(queue_requests(&server), 0);
+
+    std::thread::sleep(Duration::from_millis(1100));
+    let _ = backend.tick(1000);
+    assert_eq!(
+        player_requests(&server),
+        1,
+        "paused/no-track poll backoff is slower than 1 s"
+    );
+    assert_eq!(queue_requests(&server), 0);
+
+    backend.set_queue_visible(true);
+    let _ = backend.tick(1000);
+    assert_eq!(queue_requests(&server), 1);
+    assert_eq!(player_requests(&server), 1);
 }
 
 #[test]

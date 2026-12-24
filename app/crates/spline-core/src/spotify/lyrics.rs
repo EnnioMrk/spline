@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::models::{LyricLine, LyricWord, Lyrics, LyricsProviderOption, Track};
 use crate::spotify::config::SpotifyConfig;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
+use crate::spotify::http::{log_rate_limit, parse_retry_after, RateLimitGate};
 
 pub const PROVIDER_LRCLIB: &str = "lrclib";
 pub const PROVIDER_NETEASE: &str = "netease";
@@ -54,6 +55,7 @@ pub fn providers() -> Vec<LyricsProviderOption> {
 pub struct LyricsService {
     config: SpotifyConfig,
     http: Client,
+    rate_limit: RateLimitGate,
 }
 
 impl LyricsService {
@@ -64,7 +66,18 @@ impl LyricsService {
             .use_rustls_tls()
             .build()
             .unwrap_or_else(|_| Client::new());
-        Self { config, http }
+        Self {
+            config,
+            http,
+            rate_limit: RateLimitGate::global(),
+        }
+    }
+
+    /// Use an explicit shared rate-limit gate (for tests or shared backend).
+    #[must_use]
+    pub fn with_rate_limit_gate(mut self, gate: RateLimitGate) -> Self {
+        self.rate_limit = gate;
+        self
     }
 
     /// Fetch lyrics for a track. A specific provider is honored; `None`/`auto` tries all.
@@ -189,6 +202,7 @@ impl LyricsService {
     }
 
     fn get_json(&self, url: &str, headers: &[(&str, &str)]) -> SpotifyResult<Option<Value>> {
+        self.rate_limit.wait_or_rate_limited()?;
         let mut req = self.http.get(url).header("accept", "application/json");
         for (key, value) in headers {
             req = req.header(*key, *value);
@@ -197,6 +211,20 @@ impl LyricsService {
             .send()
             .map_err(|e| SpotifyError::Transport(e.to_string()))?;
         let status = res.status();
+        if status.as_u16() == 429 {
+            let retry_after = parse_retry_after(res.headers().get("retry-after")).unwrap_or(5);
+            let wait_secs = self.rate_limit.arm(retry_after);
+            log_rate_limit("lyrics", retry_after, wait_secs);
+            return Err(SpotifyError::RateLimited {
+                status: 429,
+                retry_after_secs: if wait_secs > 0 {
+                    wait_secs
+                } else {
+                    retry_after
+                },
+            });
+        }
+        self.rate_limit.record_success();
         if status.as_u16() == 404 {
             return Ok(None);
         }

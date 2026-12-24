@@ -7,7 +7,9 @@ use spline_core::backend::BackendResult;
 use spline_core::models::{BlendInfo, Playlist, PlaylistPatch, Track};
 use spline_core::theme::{Color, ThemeMode};
 
-use crate::app::{format_time, spotify_link, Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, format_time, retry_button_label, spotify_link, Snapshot, SplineApp,
+};
 use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
@@ -4600,7 +4602,10 @@ impl SplineApp {
                 return;
             }
             Err(e) => {
-                let err_text = e.clone();
+                let rate_hold = self.backend.rate_limit_hold();
+                let remaining = self.backend.rate_limit_remaining_secs();
+                let err_text = format_error_message(e, rate_hold, remaining);
+                let retry_label = retry_button_label("Try again", rate_hold, remaining);
                 ui::wrap_centered(
                     p,
                     Rect::from_min_size(
@@ -4613,14 +4618,14 @@ impl SplineApp {
                 );
                 let btn = Rect::from_center_size(
                     pos2(body_left.midpoint(body_right), body_top + 196.0),
-                    vec2(112.0, 36.0),
+                    vec2(132.0, 36.0),
                 );
                 let resp = ui.interact(btn, egui::Id::new("profile-retry"), Sense::click());
                 painter.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.accent));
                 ui::text_center(
                     p,
                     btn,
-                    "Try again",
+                    &retry_label,
                     fonts::body(13.0),
                     ui::c(self.theme.btn_text),
                 );

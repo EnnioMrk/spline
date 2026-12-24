@@ -60,7 +60,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 212 tests.
+The test suite has 218 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -79,7 +79,7 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 The current set has 158 PNGs in `docs/screenshots/` (156 recaptured from the
-v0.2.2 release binary plus 2 harness PNGs).
+v0.2.3 release binary plus 2 harness PNGs).
 
 ## Features
 

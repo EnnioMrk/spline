@@ -119,6 +119,42 @@ pub(crate) fn home_screen_state(
     }
 }
 
+/// True when an error text is a local Spotify rate-limit error.
+pub(crate) fn is_rate_limit_text(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("rate limit") || lower.contains("rate limited")
+}
+
+/// Format an error with the live shared-gate countdown.
+pub(crate) fn format_error_message(
+    message: &str,
+    rate_limit_hold: bool,
+    remaining_secs: u64,
+) -> String {
+    if rate_limit_hold || is_rate_limit_text(message) {
+        if remaining_secs > 0 {
+            format!("Spotify rate limit — retry in {remaining_secs}s")
+        } else {
+            "Spotify rate limit — retry now".to_string()
+        }
+    } else {
+        message.to_string()
+    }
+}
+
+/// Retry button label while a rate-limit countdown is active.
+pub(crate) fn retry_button_label(base: &str, rate_limit_hold: bool, remaining_secs: u64) -> String {
+    if rate_limit_hold {
+        if remaining_secs > 0 {
+            format!("Retry in {remaining_secs}s")
+        } else {
+            "Retry".to_string()
+        }
+    } else {
+        base.to_string()
+    }
+}
+
 pub struct Snapshot {
     pub player: PlaybackState,
     pub queue: QueueState,
@@ -139,6 +175,8 @@ pub struct Snapshot {
     pub saved_audiobooks: Vec<Audiobook>,
     pub show: Option<Result<ShowDetails, String>>,
     pub audiobook: Option<Result<AudiobookDetails, String>>,
+    pub rate_limit_hold: bool,
+    pub rate_limit_remaining_secs: u64,
 }
 
 pub struct SplineApp {
@@ -1249,7 +1287,12 @@ impl SplineApp {
 
     fn snapshot(&mut self, now: f64) -> Snapshot {
         let player = self.backend.player_state();
+        let queue_visible =
+            self.queue_open || (self.side_open && self.side_tab == SideTab::NowPlaying);
+        self.backend.set_queue_visible(queue_visible);
         let queue = self.backend.queue_state();
+        let rate_limit_hold = self.backend.rate_limit_hold();
+        let rate_limit_remaining_secs = self.backend.rate_limit_remaining_secs();
 
         // Backend reads are non-blocking cached reads (the real backend runs
         // behind WorkerBackend). Loading misses return LOADING_ERROR and the
@@ -1592,6 +1635,8 @@ impl SplineApp {
                 Route::Audiobook(_) => self.audiobook_cache.clone(),
                 _ => None,
             },
+            rate_limit_hold,
+            rate_limit_remaining_secs,
         }
     }
 
@@ -2617,15 +2662,18 @@ impl SplineApp {
             }
             Action::Retry => {
                 self.state_override = None;
-                self.backend.retry_failed();
-                self.home_cache = None;
-                self.library_cache = None;
-                self.profile_cache = None;
-                self.saved_shows_cache = None;
-                self.saved_audiobooks_cache = None;
-                self.lyrics_loaded_uri.clear();
-                self.lyrics = None;
-                self.lyrics_error = None;
+                if !(self.backend.rate_limit_hold() && self.backend.rate_limit_remaining_secs() > 0)
+                {
+                    self.backend.retry_failed();
+                    self.home_cache = None;
+                    self.library_cache = None;
+                    self.profile_cache = None;
+                    self.saved_shows_cache = None;
+                    self.saved_audiobooks_cache = None;
+                    self.lyrics_loaded_uri.clear();
+                    self.lyrics = None;
+                    self.lyrics_error = None;
+                }
             }
             Action::QueueRemove(queue_id) => {
                 let queue = self.backend.queue_state();
@@ -6681,6 +6729,29 @@ mod tests {
             home_screen_state(Some("loading"), &empty),
             HomeScreenState::Loading
         );
+    }
+
+    #[test]
+    fn live_rate_limit_message_uses_live_remaining_countdown() {
+        assert_eq!(
+            format_error_message("frozen retry in 59s", true, 42),
+            "Spotify rate limit — retry in 42s"
+        );
+        assert_eq!(
+            format_error_message("Spotify rate limit — retry in 59s", true, 0),
+            "Spotify rate limit — retry now"
+        );
+        assert_eq!(
+            format_error_message("Spotify rate limit — retry in 5s", false, 0),
+            "Spotify rate limit — retry now"
+        );
+        assert_eq!(
+            format_error_message("network error", false, 0),
+            "network error"
+        );
+        assert_eq!(retry_button_label("Try again", true, 9), "Retry in 9s");
+        assert_eq!(retry_button_label("Try again", true, 0), "Retry");
+        assert_eq!(retry_button_label("Try again", false, 0), "Try again");
     }
 
     #[test]

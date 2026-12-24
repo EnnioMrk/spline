@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use spline_core::backend::{Backend, BackendResult, TickOutcome};
 use spline_core::models::*;
+use spline_core::spotify::http::RateLimitGate;
 
 /// Sentinel error returned while a background fetch is still running.
 pub const LOADING_ERROR: &str = "__spline_loading__";
@@ -37,7 +38,7 @@ struct CacheEntry {
     loading: bool,
     loaded_at: Option<Instant>,
     is_error: bool,
-    retry_after_secs: Option<u64>,
+    rate_limited: bool,
 }
 
 impl CacheEntry {
@@ -47,22 +48,15 @@ impl CacheEntry {
             loading: false,
             loaded_at: None,
             is_error: false,
-            retry_after_secs: None,
+            rate_limited: false,
         }
     }
 }
 
-/// Parse "retry in Ns" / "retry after Ns" from a rate-limit error string.
-fn retry_after_from_error(message: &str) -> Option<u64> {
-    for marker in ["retry in ", "retry after "] {
-        if let Some((_, rest)) = message.rsplit_once(marker) {
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            if let Ok(secs) = digits.parse::<u64>() {
-                return Some(secs);
-            }
-        }
-    }
-    None
+/// True when an error string is a local Spotify rate-limit error.
+fn is_rate_limit_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("rate limit") || lower.contains("rate limited")
 }
 
 struct Shared {
@@ -72,6 +66,7 @@ struct Shared {
     player: PlaybackState,
     player_at: Instant,
     queue: QueueState,
+    queue_visible: bool,
     auth_status: AuthStatus,
     auth_events: Vec<AuthEvent>,
     search_history: SearchHistory,
@@ -166,10 +161,10 @@ fn store_result<T>(
 ) where
     T: Send + Sync + 'static,
 {
-    let retry_after_secs = res
+    let rate_limited = res
         .as_ref()
         .err()
-        .and_then(|message| retry_after_from_error(message));
+        .is_some_and(|message| is_rate_limit_error(message));
     let is_error = res.is_err();
     let mut state = lock(shared);
     if state.epoch != epoch {
@@ -184,7 +179,7 @@ fn store_result<T>(
     entry.loading = false;
     entry.loaded_at = Some(Instant::now());
     entry.is_error = is_error;
-    entry.retry_after_secs = retry_after_secs;
+    entry.rate_limited = rate_limited;
     state.generation = state.generation.wrapping_add(1);
 }
 
@@ -193,6 +188,7 @@ pub struct WorkerBackend {
     tx: Sender<Message>,
     tick_accum_ms: u64,
     tick_sent_at: Instant,
+    rate_limit: RateLimitGate,
 }
 
 impl WorkerBackend {
@@ -204,7 +200,8 @@ impl WorkerBackend {
         let player = backend.player_state();
         let audio_settings = backend.get_audio_settings();
         let cache_path = backend.get_cache_path();
-        let web_token_status = backend.web_token_status();
+        let web_token_status = backend.cached_web_token_status();
+        let rate_limit = backend.rate_limit_gate().unwrap_or_default();
         let offline = backend.offline_state();
         let platform = backend.platform_info();
         let search_history = backend.search_history();
@@ -221,6 +218,7 @@ impl WorkerBackend {
             player,
             player_at: Instant::now(),
             queue: initial_queue,
+            queue_visible: false,
             auth_status,
             auth_events,
             search_history,
@@ -251,6 +249,7 @@ impl WorkerBackend {
             tx,
             tick_accum_ms: 0,
             tick_sent_at: Instant::now(),
+            rate_limit,
         }
     }
 
@@ -293,17 +292,15 @@ impl WorkerBackend {
                 .entry(key.clone())
                 .or_insert_with(CacheEntry::empty);
             let now = Instant::now();
-            let fresh = entry.loaded_at.is_some_and(|at| {
-                let effective = if entry.is_error {
-                    match entry.retry_after_secs {
-                        Some(secs) => Duration::from_secs(secs.max(1)),
-                        None => ttl.min(Duration::from_secs(2)),
-                    }
-                } else {
-                    ttl
-                };
-                now.duration_since(at) < effective
-            });
+            let fresh = entry.rate_limited
+                || entry.loaded_at.is_some_and(|at| {
+                    let effective = if entry.is_error {
+                        ttl.min(Duration::from_secs(2))
+                    } else {
+                        ttl
+                    };
+                    now.duration_since(at) < effective
+                });
             let need_fetch = !entry.loading && !fresh;
             if need_fetch {
                 entry.loading = true;
@@ -359,7 +356,7 @@ impl WorkerBackend {
                     loading: true,
                     loaded_at: None,
                     is_error: false,
-                    retry_after_secs: None,
+                    rate_limited: false,
                 },
             );
             state.epoch
@@ -374,15 +371,20 @@ impl WorkerBackend {
     }
 }
 
+const QUEUE_SYNC_INTERVAL: Duration = Duration::from_secs(15);
+
 fn run_tick(
     backend: &mut Box<dyn Backend>,
     shared: &Arc<Mutex<Shared>>,
     elapsed_ms: u64,
     last_queue_sync: &mut Instant,
 ) {
-    let _ = backend.tick(elapsed_ms);
+    let queue_visible = lock(shared).queue_visible;
+    backend.set_queue_visible(queue_visible);
+    let outcome = backend.tick(elapsed_ms);
     sync_player(backend, shared);
-    if last_queue_sync.elapsed() >= Duration::from_secs(5) {
+    if outcome.queue_changed || (queue_visible && last_queue_sync.elapsed() >= QUEUE_SYNC_INTERVAL)
+    {
         sync_queue(backend, shared);
         *last_queue_sync = Instant::now();
     }
@@ -537,7 +539,7 @@ fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     let platform = backend.platform_info();
     let audio_settings = backend.get_audio_settings();
     let cache_path = backend.get_cache_path();
-    let web_token_status = backend.web_token_status();
+    let web_token_status = backend.cached_web_token_status();
     let offline = backend.offline_state();
     let mut state = lock(shared);
     state.auth_status = auth_status;
@@ -884,6 +886,10 @@ impl Backend for WorkerBackend {
         lock(&self.shared).queue.clone()
     }
 
+    fn set_queue_visible(&self, visible: bool) {
+        lock(&self.shared).queue_visible = visible;
+    }
+
     fn queue_add(&mut self, track: Track, position: &str) -> BackendResult<()> {
         if !matches!(position, "next" | "end") {
             return Err(format!("Invalid queue position: {position}"));
@@ -1014,12 +1020,27 @@ impl Backend for WorkerBackend {
     }
 
     fn retry_failed(&self) {
+        if self.rate_limit.begin_manual_retry().is_err() {
+            return;
+        }
         let mut state = lock(&self.shared);
         let before = state.entries.len();
         state.entries.retain(|_, entry| !entry.is_error);
         if state.entries.len() != before {
             state.generation = state.generation.wrapping_add(1);
         }
+    }
+
+    fn rate_limit_gate(&self) -> Option<RateLimitGate> {
+        Some(self.rate_limit.clone())
+    }
+
+    fn rate_limit_remaining_secs(&self) -> u64 {
+        self.rate_limit.retry_after_secs()
+    }
+
+    fn rate_limit_hold(&self) -> bool {
+        self.rate_limit.is_hold()
     }
 
     fn save_track(&mut self, track: Track) -> BackendResult<()> {
@@ -2406,7 +2427,8 @@ impl Backend for WorkerBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use spline_core::spotify::http::RateLimitPolicy;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     struct SlowBackend {
         delay: Duration,
@@ -2414,6 +2436,9 @@ mod tests {
         login_stage: u8,
         tick_delay: Duration,
         ticks: Option<Arc<AtomicUsize>>,
+        rate_gate: Option<RateLimitGate>,
+        home_calls: Option<Arc<AtomicUsize>>,
+        recover_home: Option<Arc<AtomicBool>>,
     }
 
     impl SlowBackend {
@@ -2424,12 +2449,27 @@ mod tests {
                 login_stage: 0,
                 tick_delay: Duration::ZERO,
                 ticks: None,
+                rate_gate: None,
+                home_calls: None,
+                recover_home: None,
             }
         }
 
         fn with_slow_tick(mut self, tick_delay: Duration, ticks: Arc<AtomicUsize>) -> Self {
             self.tick_delay = tick_delay;
             self.ticks = Some(ticks);
+            self
+        }
+
+        fn with_rate_limited_home(
+            mut self,
+            gate: RateLimitGate,
+            calls: Arc<AtomicUsize>,
+            recover: Arc<AtomicBool>,
+        ) -> Self {
+            self.rate_gate = Some(gate);
+            self.home_calls = Some(calls);
+            self.recover_home = Some(recover);
             self
         }
     }
@@ -2618,6 +2658,21 @@ mod tests {
         }
 
         fn home(&self) -> BackendResult<HomeData> {
+            if let Some(gate) = &self.rate_gate {
+                if let Some(calls) = &self.home_calls {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                }
+                gate.wait_or_rate_limited().map_err(|err| err.to_string())?;
+                let recover = self
+                    .recover_home
+                    .as_ref()
+                    .is_none_or(|flag| flag.load(Ordering::SeqCst));
+                if !recover {
+                    let wait = gate.arm(59);
+                    return Err(format!("Spotify rate limit — retry in {wait}s"));
+                }
+                gate.record_success();
+            }
             thread::sleep(self.delay);
             Ok(HomeData {
                 mixes: vec![],
@@ -2627,6 +2682,10 @@ mod tests {
                 blend_subtitle: None,
                 hint_seen: None,
             })
+        }
+
+        fn rate_limit_gate(&self) -> Option<RateLimitGate> {
+            self.rate_gate.clone()
         }
 
         fn start_blend(&mut self, _source_id: &str) -> BackendResult<BlendSourceResult> {
@@ -2887,16 +2946,105 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_error_messages_parse_retry_after() {
-        assert_eq!(
-            retry_after_from_error("Spotify rate limit — retry in 29s"),
-            Some(29)
+    fn rate_limited_cache_is_sticky_and_manual_retry_recovers() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let clock_gate = Arc::clone(&clock);
+        let gate = RateLimitGate::with_clock(
+            RateLimitPolicy::default(),
+            Arc::new(move || clock_gate.load(Ordering::SeqCst)),
         );
-        assert_eq!(
-            retry_after_from_error("spotify rate limited (429) after retries, retry after 12s"),
-            Some(12)
+        let calls = Arc::new(AtomicUsize::new(0));
+        let recover = Arc::new(AtomicBool::new(false));
+        let backend = SlowBackend::new(Duration::from_millis(1), true).with_rate_limited_home(
+            gate.clone(),
+            Arc::clone(&calls),
+            Arc::clone(&recover),
         );
-        assert_eq!(retry_after_from_error("network error"), None);
+        let worker = WorkerBackend::spawn(Box::new(backend));
+
+        let _ = worker.home();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match worker.home() {
+                Err(err) if is_loading_error(&err) => {}
+                Err(err) => {
+                    assert!(err.contains("retry in 64s"), "{err}");
+                    break;
+                }
+                Ok(_) => panic!("first home fetch unexpectedly succeeded"),
+            }
+            assert!(Instant::now() < deadline, "rate limit error did not arrive");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(worker.rate_limit_hold());
+        assert_eq!(worker.rate_limit_remaining_secs(), 64);
+        assert_eq!(gate.retry_after_secs(), 64);
+
+        clock.store(64_000, Ordering::SeqCst);
+        for _ in 0..10 {
+            let err = worker.home().unwrap_err();
+            assert!(err.contains("Spotify rate limit"), "{err}");
+            assert_eq!(worker.rate_limit_remaining_secs(), 0);
+        }
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "cached rate-limit error must not refetch at countdown zero"
+        );
+        assert!(worker.rate_limit_hold());
+        assert_eq!(gate.retry_after_secs(), 0);
+
+        worker.retry_failed();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match worker.home() {
+                Err(err) if is_loading_error(&err) => {}
+                Err(err) => {
+                    assert!(err.contains("Spotify rate limit"), "{err}");
+                    break;
+                }
+                Ok(_) => panic!("probe unexpectedly succeeded while server is 429"),
+            }
+            assert!(Instant::now() < deadline, "manual probe did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "one manual probe");
+        assert!(worker.rate_limit_hold());
+        assert!(worker.rate_limit_remaining_secs() >= 128);
+
+        worker.retry_failed();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "early retry during countdown must not send a probe"
+        );
+
+        clock.store(400_000, Ordering::SeqCst);
+        recover.store(true, Ordering::SeqCst);
+        worker.retry_failed();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if worker.home().is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "manual retry did not recover");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(!worker.rate_limit_hold());
+        assert_eq!(worker.rate_limit_remaining_secs(), 0);
+    }
+
+    #[test]
+    fn rate_limit_error_messages_are_detected() {
+        assert!(is_rate_limit_error("Spotify rate limit — retry in 29s"));
+        assert!(is_rate_limit_error(
+            "spotify rate limited (429) after retries, retry after 12s"
+        ));
+        assert!(!is_rate_limit_error("network error"));
     }
 
     fn check_resolved<T>(name: &str, result: BackendResult<T>) -> bool {

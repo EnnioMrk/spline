@@ -1,6 +1,6 @@
 //! Blocking Spotify Web API HTTP client with token refresh, 429 retry, and typed errors.
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::{Client, Response};
@@ -15,21 +15,94 @@ const MAX_RETRIES: u32 = 3;
 const MAX_BLOCKING_RETRY_AFTER_SECS: u64 = 1;
 const REQUEST_TIMEOUT_SECS: u64 = 20;
 
-/// Shared rate-limit deadline for Web API and internal web-player calls.
+/// Backoff policy for rate-limited requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RateLimitPolicy {
+    /// Extra safety margin added to the server `Retry-After`.
+    pub margin_secs: u64,
+    /// Minimum wait before any automatic/manual recovery attempt.
+    pub min_backoff_secs: u64,
+    /// Maximum exponential backoff.
+    pub max_backoff_secs: u64,
+    /// Maximum non-negative jitter added to the wait.
+    pub jitter_ms: u64,
+}
+
+impl Default for RateLimitPolicy {
+    fn default() -> Self {
+        Self {
+            margin_secs: 5,
+            min_backoff_secs: 60,
+            max_backoff_secs: 15 * 60,
+            jitter_ms: 4_000,
+        }
+    }
+}
+
+fn real_now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed();
+    let millis = elapsed.as_millis();
+    u64::try_from(millis).unwrap_or(u64::MAX)
+}
+
+#[derive(Default)]
+struct GateState {
+    hold: bool,
+    blocked_until_ms: u64,
+    backoff_ms: u64,
+    probe_pending: bool,
+    hits: u32,
+}
+
+fn ceil_secs(ms: u64) -> u64 {
+    if ms == 0 {
+        0
+    } else {
+        ms.div_ceil(1_000)
+    }
+}
+
+/// Shared rate-limit state for Web API, internal, auth, and lyrics calls.
 ///
-/// A 429 response with a long `Retry-After` arms this gate. Later requests
-/// return [`SpotifyError::RateLimited`] immediately instead of sleeping in
-/// every queued job. Short waits (1 second or less) are still honored once.
-#[derive(Clone, Default)]
+/// A 429 arms a sticky hold with exponential backoff. Background calls fail
+/// fast without network while the hold is active, even after the countdown
+/// reaches zero. Only an explicit manual retry can issue one probe; success
+/// clears the hold and a new 429 doubles the backoff.
+#[derive(Clone)]
 pub struct RateLimitGate {
-    until: Arc<Mutex<Option<Instant>>>,
+    state: Arc<Mutex<GateState>>,
+    policy: RateLimitPolicy,
+    now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
+}
+
+impl Default for RateLimitGate {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RateLimitGate {
-    /// Create an isolated gate (used by tests).
+    /// Create an isolated gate with the real clock (used by tests).
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::with_policy(RateLimitPolicy::default())
+    }
+
+    /// Create an isolated gate with a custom policy and the real clock.
+    #[must_use]
+    pub fn with_policy(policy: RateLimitPolicy) -> Self {
+        Self::with_clock(policy, Arc::new(real_now_ms))
+    }
+
+    /// Create an isolated gate with a custom policy and injected clock in ms.
+    #[must_use]
+    pub fn with_clock(policy: RateLimitPolicy, now_ms: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(GateState::default())),
+            policy,
+            now_ms,
+        }
     }
 
     /// Return the process-wide gate shared by all HTTP clients.
@@ -39,65 +112,143 @@ impl RateLimitGate {
         GLOBAL.get_or_init(Self::new).clone()
     }
 
-    /// Time left before requests may run again.
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// True while a rate-limit hold is active. This stays true after the
+    /// countdown reaches zero until a manual retry succeeds.
+    #[must_use]
+    pub fn is_hold(&self) -> bool {
+        self.lock().hold
+    }
+
+    /// Time left before a manual retry may probe. Zero when the countdown is
+    /// finished; zero also when no hold is active.
     #[must_use]
     pub fn remaining(&self) -> Duration {
-        let mut guard = self.until.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(until) = *guard else {
+        let state = self.lock();
+        if !state.hold {
             return Duration::ZERO;
-        };
-        let now = Instant::now();
-        if until > now {
-            until - now
-        } else {
-            *guard = None;
-            Duration::ZERO
         }
+        let now = (self.now_ms)();
+        Duration::from_millis(state.blocked_until_ms.saturating_sub(now))
     }
 
-    /// Whole seconds left, rounded up. Returns 0 when the gate is open.
+    /// Whole seconds left, rounded up. Returns 0 when the countdown is done.
     #[must_use]
     pub fn retry_after_secs(&self) -> u64 {
-        let remaining = self.remaining();
-        if remaining.is_zero() {
+        ceil_secs(self.remaining().as_millis().try_into().unwrap_or(u64::MAX))
+    }
+
+    /// Current exponential backoff in whole seconds.
+    #[must_use]
+    pub fn backoff_secs(&self) -> u64 {
+        ceil_secs(self.lock().backoff_ms)
+    }
+
+    /// Record a 429 deadline and apply exponential backoff with jitter.
+    /// Returns the new wait in seconds (0 for a zero-delay test response).
+    #[must_use]
+    pub fn arm(&self, retry_after_secs: u64) -> u64 {
+        let now = (self.now_ms)();
+        let mut state = self.lock();
+        if retry_after_secs == 0 && !state.hold {
+            return 0;
+        }
+        let margin_ms = self.policy.margin_secs.saturating_mul(1_000);
+        let min_ms = self.policy.min_backoff_secs.saturating_mul(1_000);
+        let max_ms = self.policy.max_backoff_secs.saturating_mul(1_000);
+        let retry_ms = retry_after_secs.saturating_mul(1_000);
+        let from_retry = retry_ms.saturating_add(margin_ms);
+        let doubled = if state.backoff_ms > 0 {
+            state.backoff_ms.saturating_mul(2)
+        } else {
+            0
+        };
+        let base = from_retry.max(doubled).max(min_ms).min(max_ms);
+        let jitter_max = self.policy.jitter_ms.min(max_ms.saturating_sub(base));
+        let jitter = if jitter_max == 0 {
             0
         } else {
-            remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0)
-        }
+            let mixed = now
+                .wrapping_mul(1_103_515_245)
+                .wrapping_add(u64::from(state.hits).wrapping_mul(12_345))
+                .wrapping_add(7);
+            (mixed >> 16) % (jitter_max.saturating_add(1))
+        };
+        let wait_ms = base.saturating_add(jitter).min(max_ms);
+        state.blocked_until_ms = now.saturating_add(wait_ms);
+        state.backoff_ms = base;
+        state.hold = true;
+        state.probe_pending = false;
+        state.hits = state.hits.saturating_add(1);
+        ceil_secs(wait_ms)
     }
 
-    /// Record a `Retry-After` deadline. A longer deadline wins.
-    pub fn arm(&self, retry_after_secs: u64) {
-        if retry_after_secs == 0 {
-            return;
-        }
-        let deadline = Instant::now() + Duration::from_secs(retry_after_secs);
-        let mut guard = self.until.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.is_none_or(|current| deadline > current) {
-            *guard = Some(deadline);
-        }
-    }
-
-    /// Clear the gate (used by tests and explicit recovery).
+    /// Clear the hold and backoff (used by tests and explicit recovery).
     pub fn clear(&self) {
-        *self.until.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.lock() = GateState::default();
     }
 
-    /// Wait for a short deadline, or fail fast when the deadline is far away.
-    pub fn wait_or_rate_limited(&self) -> SpotifyResult<()> {
-        let remaining = self.remaining();
-        if remaining.is_zero() {
+    /// Remember a successful non-429 response. While a probe is in flight,
+    /// only a response after the old deadline clears the hold.
+    pub fn record_success(&self) {
+        let now = (self.now_ms)();
+        let mut state = self.lock();
+        if state.hold && now >= state.blocked_until_ms {
+            *state = GateState::default();
+        }
+    }
+
+    /// Allow one probe after the countdown finished. While the countdown is
+    /// still running this returns the remaining seconds and allows no probe.
+    pub fn begin_manual_retry(&self) -> SpotifyResult<()> {
+        let now = (self.now_ms)();
+        let mut state = self.lock();
+        if !state.hold {
             return Ok(());
         }
-        let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-        if secs > MAX_BLOCKING_RETRY_AFTER_SECS {
+        let remaining = state.blocked_until_ms.saturating_sub(now);
+        if remaining > 0 {
             return Err(SpotifyError::RateLimited {
                 status: 429,
-                retry_after_secs: secs,
+                retry_after_secs: ceil_secs(remaining),
             });
         }
-        std::thread::sleep(remaining);
+        state.probe_pending = true;
         Ok(())
+    }
+
+    /// Gate a network request. Background callers fail fast for the whole
+    /// hold, including after the countdown reaches zero. One manually
+    /// permitted probe is allowed to proceed.
+    pub fn wait_or_rate_limited(&self) -> SpotifyResult<()> {
+        let now = (self.now_ms)();
+        let mut state = self.lock();
+        if !state.hold {
+            return Ok(());
+        }
+        if state.probe_pending && now >= state.blocked_until_ms {
+            state.probe_pending = false;
+            return Ok(());
+        }
+        let remaining = state.blocked_until_ms.saturating_sub(now);
+        Err(SpotifyError::RateLimited {
+            status: 429,
+            retry_after_secs: ceil_secs(remaining),
+        })
+    }
+}
+
+/// Log a 429 source when `SPLINE_RATE_LOG=1`. Never logs tokens or query data.
+pub fn log_rate_limit(source: &str, retry_after_secs: u64, wait_secs: u64) {
+    let enabled = std::env::var("SPLINE_RATE_LOG")
+        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+    if enabled {
+        eprintln!(
+            "spline: rate limit 429 source={source} retry_after={retry_after_secs}s wait={wait_secs}s"
+        );
     }
 }
 
@@ -133,6 +284,12 @@ impl ApiClient {
     pub fn with_rate_limit_gate(mut self, gate: RateLimitGate) -> Self {
         self.rate_limit = gate;
         self
+    }
+
+    /// Shared rate-limit gate used by this client.
+    #[must_use]
+    pub fn rate_limit_gate(&self) -> RateLimitGate {
+        self.rate_limit.clone()
     }
 
     #[must_use]
@@ -260,6 +417,9 @@ impl ApiClient {
                 .send()
                 .map_err(|e| SpotifyError::Transport(format!("{method} {url}: {e}")))?;
             let status = response.status();
+            if status.as_u16() != 429 {
+                self.rate_limit.record_success();
+            }
             if status.as_u16() == 401 && !auth_retried {
                 auth_retried = true;
                 self.auth.refresh_token()?;
@@ -268,7 +428,6 @@ impl ApiClient {
             if status.as_u16() == 429 {
                 let retry_after =
                     parse_retry_after(response.headers().get("retry-after")).unwrap_or(1);
-                self.rate_limit.arm(retry_after);
                 if retry_after <= MAX_BLOCKING_RETRY_AFTER_SECS && rate_retries < self.max_retries {
                     rate_retries += 1;
                     if retry_after > 0 {
@@ -276,9 +435,16 @@ impl ApiClient {
                     }
                     continue;
                 }
+                let wait_secs = self.rate_limit.arm(retry_after);
+                let source = format!("{} {}", method, url.path());
+                log_rate_limit(&source, retry_after, wait_secs);
                 return Err(SpotifyError::RateLimited {
                     status: status.as_u16(),
-                    retry_after_secs: retry_after,
+                    retry_after_secs: if wait_secs > 0 {
+                        wait_secs
+                    } else {
+                        retry_after
+                    },
                 });
             }
             return handle_response(response, &method, &url);
@@ -371,10 +537,20 @@ mod tests {
         assert_eq!(parse_error_message("not json"), None);
     }
 
+    fn manual_gate() -> (RateLimitGate, Arc<std::sync::atomic::AtomicU64>) {
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let clock_ref = Arc::clone(&clock);
+        let gate = RateLimitGate::with_clock(
+            RateLimitPolicy::default(),
+            Arc::new(move || clock_ref.load(std::sync::atomic::Ordering::SeqCst)),
+        );
+        (gate, clock)
+    }
+
     #[test]
     fn rate_limit_gate_fails_fast_for_far_deadlines() {
-        let gate = RateLimitGate::new();
-        gate.arm(30);
+        let (gate, clock) = manual_gate();
+        assert_eq!(gate.arm(30), 60);
         let start = Instant::now();
         let err = gate.wait_or_rate_limited().unwrap_err();
         assert!(start.elapsed() < Duration::from_millis(100));
@@ -383,13 +559,58 @@ mod tests {
                 err,
                 SpotifyError::RateLimited {
                     status: 429,
-                    retry_after_secs
-                } if (29..=30).contains(&retry_after_secs)
+                    retry_after_secs: 60
+                }
             ),
             "unexpected error: {err:?}"
         );
+        assert_eq!(gate.retry_after_secs(), 60);
+        clock.store(20_000, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(gate.retry_after_secs(), 40);
+        clock.store(60_000, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(gate.retry_after_secs(), 0);
+        assert!(gate.is_hold());
+        assert!(matches!(
+            gate.wait_or_rate_limited(),
+            Err(SpotifyError::RateLimited {
+                retry_after_secs: 0,
+                ..
+            })
+        ));
         gate.clear();
+        assert!(!gate.is_hold());
         assert!(gate.wait_or_rate_limited().is_ok());
+    }
+
+    #[test]
+    fn rate_limit_gate_requires_manual_probe_and_doubles_backoff() {
+        let (gate, clock) = manual_gate();
+        assert_eq!(gate.arm(59), 64);
+        clock.store(64_000, std::sync::atomic::Ordering::SeqCst);
+        assert!(gate.begin_manual_retry().is_ok());
+        assert!(gate.wait_or_rate_limited().is_ok());
+        assert!(
+            gate.wait_or_rate_limited().is_err(),
+            "only one probe is allowed per manual retry"
+        );
+        let second_wait = gate.arm(59);
+        assert!((128..=132).contains(&second_wait), "{second_wait}");
+        assert_eq!(gate.backoff_secs(), 128);
+        assert!(gate.is_hold());
+        assert!(gate.begin_manual_retry().is_err());
+        for _ in 0..8 {
+            let _ = gate.arm(59);
+        }
+        assert_eq!(
+            gate.backoff_secs(),
+            RateLimitPolicy::default().max_backoff_secs
+        );
+        clock.store(1_000_000, std::sync::atomic::Ordering::SeqCst);
+        assert!(gate.begin_manual_retry().is_ok());
+        assert!(gate.wait_or_rate_limited().is_ok());
+        gate.record_success();
+        assert!(!gate.is_hold());
+        assert_eq!(gate.backoff_secs(), 0);
     }
 
     #[test]

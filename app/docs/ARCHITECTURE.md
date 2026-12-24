@@ -338,3 +338,33 @@ tabs. `WorkerBackend` caches rate-limit errors until their `Retry-After`
 deadline, and `Backend::retry_failed()` clears error entries for Retry
 buttons. Home, library, and profile paint a visible skeleton/spinner while
 loading, and all error surfaces show the rate-limit message with Try again.
+
+## Strand s21: sticky rate-limit hold, backoff, and lower poll load
+
+The rate-limit hold is now sticky. When a 429 countdown reaches 0 s, the gate
+keeps the hold and does not probe again by itself. Only a manual Retry sends
+one probe. If that probe also gets 429, the backoff doubles. Backoff starts at
+60 s, doubles, caps at 900 s, and adds a 5 s margin plus 0–4 s jitter. A
+successful request clears the hold and resets the backoff. The gate uses an
+injectable clock in tests. Set `SPLINE_RATE_LOG=1` to log the 429 source
+without tokens.
+
+Every network path now consults the shared gate: Web API, internal web-player
+API (token, bundle, server time, client token, persisted queries), OAuth token
+refresh, and lyrics. The app no longer calls `web_token_status()` on a path
+that mints a token; `cached_web_token_status()` reads the cache only.
+
+Background load is smaller. Player poll uses 1 s while a track plays and 10 s
+when paused or idle. Queue poll runs only while the queue drawer or the Now
+Playing panel is visible, at 20 s. Player and queue polls skip while the gate
+hold is active. `WorkerBackend` caches rate-limit errors as sticky and never
+auto-refetches them. Retry clears the error entries only when the gate permits
+a manual probe.
+
+The UI counts down from the shared gate deadline, not from frozen error text.
+It shows `Spotify rate limit — retry in Ns` and the button label `Retry in Ns`
+until 0 s, then shows `Spotify rate limit — retry now` and `Retry`. A click
+during the countdown is a no-op. `scripts/rate-limit-check.sh` runs an
+always-429 server with `Retry-After: 59` for 71 s and checks that the request
+count stays 1–2 and that no secondary requests fire. `scripts/slow-server-check.sh`
+still checks route-scoped loading and UI frame time.
