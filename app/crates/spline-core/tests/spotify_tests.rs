@@ -2506,3 +2506,134 @@ fn authorize_urls_use_expected_clients_and_redirects() {
         .unwrap()
         .contains("user-personalized"));
 }
+
+#[test]
+fn null_sequence_fields_parse_in_library_playlists_and_search() {
+    let null_track = json!({
+        "id": "t1",
+        "uri": "spotify:track:t1",
+        "name": "Null Track",
+        "artists": null,
+        "album": {
+            "id": "al1",
+            "uri": "spotify:album:al1",
+            "name": "Album",
+            "artists": null,
+            "images": null,
+            "tracks": { "items": null, "total": null, "next": null }
+        },
+        "duration_ms": 1234,
+        "explicit": false,
+        "is_local": false,
+        "is_playable": true,
+        "popularity": null,
+        "disc_number": null
+    });
+    let server = TestServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/me") => Response::json(200, json!({ "id": "me1", "display_name": "Alex" })),
+        ("GET", "/v1/me/tracks") => Response::json(
+            200,
+            paging(
+                vec![json!({ "added_at": null, "track": null_track.clone() })],
+                None,
+                1,
+            ),
+        ),
+        ("GET", "/v1/me/playlists") => Response::json(
+            200,
+            paging(
+                vec![
+                    json!({
+                        "id": "p1", "uri": "spotify:playlist:p1", "name": "Nulls",
+                        "owner": null, "description": null, "images": null,
+                        "tracks": null, "items": null, "public": null,
+                        "collaborative": false
+                    }),
+                    json!({
+                        "id": "bad", "name": { "unexpected": true }, "images": null
+                    }),
+                ],
+                None,
+                2,
+            ),
+        ),
+        ("GET", "/v1/playlists/p1") => Response::json(
+            200,
+            json!({
+                "id": "p1", "uri": "spotify:playlist:p1", "name": "Nulls",
+                "owner": null, "images": null, "tracks": null,
+                "items": {
+                    "items": [
+                        { "track": null },
+                        { "track": {
+                            "id": "t2", "uri": "spotify:track:t2", "name": "In Playlist",
+                            "artists": null, "album": null, "duration_ms": 900
+                        } }
+                    ],
+                    "total": 2
+                }
+            }),
+        ),
+        ("GET", "/v1/me/albums") => Response::json(
+            200,
+            paging(
+                vec![json!({
+                    "added_at": null,
+                    "album": {
+                        "id": "al1", "name": "Album", "artists": null, "images": null,
+                        "release_date": "2024", "album_type": null, "total_tracks": null,
+                        "tracks": { "items": null, "total": null }
+                    }
+                })],
+                None,
+                1,
+            ),
+        ),
+        ("GET", "/v1/me/following") => Response::json(
+            200,
+            json!({
+                "artists": {
+                    "items": [{
+                        "id": "ar1", "name": "Artist", "images": null, "genres": null,
+                        "followers": null
+                    }],
+                    "next": null,
+                    "total": 1
+                }
+            }),
+        ),
+        ("GET", "/v1/search") => Response::json(
+            200,
+            json!({
+                "tracks": { "items": [null_track] },
+                "artists": { "items": [{ "id": "ar1", "name": "Artist", "images": null, "genres": null }] },
+                "albums": { "items": [{ "id": "al1", "name": "Album", "images": null, "artists": null, "tracks": null }] },
+                "playlists": { "items": [{ "id": "p1", "name": "Nulls", "images": null, "tracks": null, "items": null }] },
+                "shows": { "items": [{ "id": "sh1", "name": "Show", "images": null, "languages": null }] },
+                "episodes": { "items": [{ "id": "ep1", "name": "Episode", "images": null }] },
+                "audiobooks": { "items": [{ "id": "ab1", "name": "Book", "authors": null, "narrators": null, "languages": null, "images": null }] }
+            }),
+        ),
+        _ => Response::json(404, json!({ "error": "not_found" })),
+    });
+    let backend = backend_with_token(&server.base_url(), &valid_token("tok", None));
+    let lib = backend
+        .library_result()
+        .expect("null fields and one bad playlist must not fail the library");
+    assert_eq!(lib.liked.track_count, 1);
+    assert_eq!(lib.playlists.len(), 1, "the unreadable playlist is skipped");
+    assert_eq!(lib.playlists[0].id, "p1");
+    assert_eq!(lib.playlists[0].cover, "");
+    assert_eq!(lib.albums.len(), 1);
+    assert_eq!(lib.albums[0].cover, "");
+    assert_eq!(lib.artists.len(), 1);
+
+    let details = backend.playlist_get("p1").unwrap();
+    assert_eq!(details.track_list.len(), 1);
+    assert_eq!(details.track_list[0].id, "t2");
+
+    let all = backend.search("nulls", "all").unwrap();
+    assert_eq!(all.items.len(), 7);
+    assert_eq!(all.items[0].kind, "track");
+    assert_eq!(all.items[0].track.as_ref().unwrap().artists, Vec::new());
+}

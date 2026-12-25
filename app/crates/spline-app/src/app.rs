@@ -285,6 +285,7 @@ pub struct SplineApp {
     pub collection_scroll: ScrollState,
     pub artist_scroll: ScrollState,
     pub local_scroll: ScrollState,
+    pub rail_scroll: ScrollState,
     pub shelf_scroll: BTreeMap<String, ScrollState>,
     pub scrollbar_tag_seq: u32,
 
@@ -585,6 +586,10 @@ impl SplineApp {
             },
             local_scroll: ScrollState {
                 tag: 6,
+                ..Default::default()
+            },
+            rail_scroll: ScrollState {
+                tag: 24,
                 ..Default::default()
             },
             shelf_scroll: BTreeMap::new(),
@@ -1180,6 +1185,7 @@ impl SplineApp {
     pub fn close_search(&mut self, now: f64) {
         if self.search_open {
             self.search_open = false;
+            self.search_focus_once = false;
             self.search_closed_at = Some(now);
         }
     }
@@ -1302,6 +1308,7 @@ impl SplineApp {
         let on_home = route == Route::Home;
         let on_library = route_needs_library(&route);
 
+        let cached_library_error = self.library_cache.as_ref().and_then(|(_, err)| err.clone());
         let mut library = self
             .library_cache
             .as_ref()
@@ -1309,6 +1316,7 @@ impl SplineApp {
         let mut library_error: Option<String> = None;
         let mut saved_shows = self.saved_shows_cache.clone().unwrap_or_default();
         let mut saved_audiobooks = self.saved_audiobooks_cache.clone().unwrap_or_default();
+        let mut fetched_playlists = false;
         if on_library {
             let sections = library_sections_for_tab(self.library_tab);
             let mut errors: Vec<String> = Vec::new();
@@ -1329,10 +1337,12 @@ impl SplineApp {
                 }
             }
             if sections.playlists {
-                match self.backend.library_playlists_result() {
-                    Ok(playlists) => library.playlists = playlists,
-                    Err(err) => errors.push(err),
+                fetched_playlists = true;
+                let result = self.backend.library_playlists_result();
+                if let Err(err) = &result {
+                    errors.push(err.clone());
                 }
+                apply_rail_playlists(&mut library, result);
             }
             if sections.albums {
                 match self.backend.library_albums_result() {
@@ -1375,13 +1385,25 @@ impl SplineApp {
                         None
                     }
                 });
-            self.library_cache = Some((library.clone(), library_error.clone()));
+        }
+        // The rail shows playlists on every route, not only on the Library
+        // page. Keep the last good list when the request fails or another
+        // library tab is in error.
+        if self.settings.sidebar_show && !fetched_playlists {
+            let playlists = self.backend.library_playlists_result();
+            apply_rail_playlists(&mut library, playlists);
         }
         let library_error = if self.state_is("error") && library_error.is_none() {
             Some("Could not load your library. Check your connection and try again.".into())
         } else {
             library_error
         };
+        let cache_error = if on_library {
+            library_error.clone()
+        } else {
+            cached_library_error
+        };
+        self.library_cache = Some((library.clone(), cache_error));
 
         let home = if self.state_is("error") {
             Err("Could not reach the Spline catalog. Check your connection and try again.".into())
@@ -1996,8 +2018,13 @@ impl SplineApp {
             if query_changed || self.search_debounce_filter != Some(self.search_filter) {
                 self.search_debounce_query = q.clone();
                 self.search_debounce_filter = Some(self.search_filter);
-                // Query typing waits 320 ms; filter changes apply immediately.
-                self.search_debounce_at = if query_changed { now + 0.32 } else { now };
+                // Query typing waits for the short debounce; filter changes
+                // apply immediately.
+                self.search_debounce_at = if query_changed {
+                    now + crate::search::SEARCH_DEBOUNCE_SECS
+                } else {
+                    now
+                };
             }
             if now >= self.search_debounce_at {
                 self.search_loading = true;
@@ -3397,6 +3424,18 @@ impl SplineApp {
         if self.dialog.is_some() || self.settings_open || self.profile_open {
             return;
         }
+
+        // The search shortcut works even while the search input owns focus:
+        // it re-focuses the open input instead of closing it.
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "search") {
+            if self.search_open {
+                self.search_focus_once = true;
+            } else {
+                self.open_search(now);
+            }
+            return;
+        }
+
         if typing {
             if self.search_open {
                 let (down, up, enter) = ctx.input(|i| {
@@ -3428,39 +3467,17 @@ impl SplineApp {
             return;
         }
 
-        let combo_matches = |combo_key: &str| -> bool {
-            let combo = self
-                .settings
-                .shortcuts
-                .get(combo_key)
-                .cloned()
-                .unwrap_or_default();
-            if let Some(key) = combo.strip_prefix("Mod+") {
-                mod_key && key_match(ctx, key)
-            } else if let Some(key) = combo.strip_prefix("Alt+") {
-                mods.alt && key_match(ctx, key)
-            } else if combo == "Space" {
-                ctx.input(|i| i.key_pressed(Key::Space))
-            } else {
-                !mod_key && key_match(ctx, &combo)
-            }
-        };
-
-        if combo_matches("search") {
-            self.open_search(now);
-            return;
-        }
-        if combo_matches("queue") {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "queue") {
             self.queue_open = !self.queue_open;
             return;
         }
-        if combo_matches("fullscreen") {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "fullscreen") {
             if self.backend.player_state().track.is_some() {
                 self.fullscreen_open = !self.fullscreen_open;
             }
             return;
         }
-        if combo_matches("playPause") {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "playPause") {
             if self.backend.player_state().track.is_some() {
                 let _ = {
                     let r = self.backend.toggle_play();
@@ -3469,21 +3486,25 @@ impl SplineApp {
             }
             return;
         }
-        if combo_matches("next") || (!mod_key && ctx.input(|i| i.key_pressed(Key::N))) {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "next")
+            || (!mod_key && ctx.input(|i| i.key_pressed(Key::N)))
+        {
             let _ = {
                 let r = self.backend.next();
                 self.act(r, "Could not skip track")
             };
             return;
         }
-        if combo_matches("previous") || (!mod_key && ctx.input(|i| i.key_pressed(Key::P))) {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "previous")
+            || (!mod_key && ctx.input(|i| i.key_pressed(Key::P)))
+        {
             let _ = {
                 let r = self.backend.back();
                 self.act(r, "Could not go back")
             };
             return;
         }
-        if combo_matches("seekForward") {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "seekForward") {
             let p = self.backend.progress_ms();
             let d = self.backend.duration_ms();
             if let Err(e) = self.backend.seek((p + 5000).min(d.max(p))) {
@@ -3491,14 +3512,14 @@ impl SplineApp {
             }
             return;
         }
-        if combo_matches("seekBack") {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "seekBack") {
             let p = self.backend.progress_ms();
             if let Err(e) = self.backend.seek(p.saturating_sub(5000)) {
                 self.push_toast("Could not seek", e, None, None);
             }
             return;
         }
-        if combo_matches("like") {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "like") {
             if let Some(track) = self.backend.player_state().track {
                 let liked = self.backend.is_liked(&track.uri);
                 if self.backend.set_liked(&track.uri, !liked).is_ok() {
@@ -3516,7 +3537,7 @@ impl SplineApp {
             }
             return;
         }
-        if combo_matches("mute") {
+        if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "mute") {
             let _ = {
                 let r = self.backend.toggle_mute();
                 self.act(r, "Could not change mute")
@@ -3744,39 +3765,29 @@ impl SplineApp {
         let list_bottom = shell.bottom() - 6.0 - avatar_size - 12.0;
         let list_rect =
             Rect::from_min_max(pos2(rail.left(), list_top), pos2(rail.right(), list_bottom));
-        let mut items: Vec<(String, String, bool, Option<&str>)> = Vec::new(); // key, cover, pinned, kind
-        items.push(("liked".into(), "liked".into(), false, Some("liked")));
-        if !self.settings.hidden.contains(&"local".to_string()) {
-            items.push(("local".into(), "local".into(), false, Some("local")));
-        }
-        let mut playlists: Vec<&Playlist> = snap
-            .library
-            .playlists
-            .iter()
-            .filter(|p| {
-                !self.settings.hidden.contains(&p.id)
-                    && !self.settings.hidden.contains(&format!("playlist:{}", p.id))
-            })
-            .collect();
-        playlists.sort_by_key(|p| !self.settings.pinned.contains(&p.id));
-        if self.settings.sidebar_pinned_only {
-            playlists.retain(|p| self.settings.pinned.contains(&p.id));
-        }
-        for p in playlists {
-            items.push((
-                p.id.clone(),
-                p.cover.clone(),
-                self.settings.pinned.contains(&p.id),
-                None,
-            ));
-        }
+        let items = rail_entries(&snap.library, &self.settings);
         if self.settings.sidebar_show {
-            let mut cy = list_top;
+            let pitch = 46.0;
+            let total_h = items.len() as f32 * pitch - 6.0;
+            self.rail_scroll.max = (total_h - list_rect.height()).max(0.0);
+            if self.rail_scroll.max > 0.0 && ui.rect_contains_pointer(list_rect) {
+                let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+                if wheel.abs() > 0.05 {
+                    self.rail_scroll.scroll_by(-wheel, now);
+                }
+            }
+            self.rail_scroll.clamp();
+            let scroll = self.rail_scroll.offset;
             let clip = painter.with_clip_rect(list_rect);
-            for (idx, (key, cover, pinned, kind)) in items.iter().enumerate() {
-                let item_rect = Rect::from_min_size(pos2(cx - 20.0, cy), vec2(40.0, 40.0));
-                if item_rect.top() >= list_bottom {
-                    break;
+            for (idx, entry) in items.iter().enumerate() {
+                let key = entry.key.as_str();
+                let cover = entry.cover.as_str();
+                let pinned = entry.pinned;
+                let kind = entry.kind;
+                let y = list_top + idx as f32 * pitch - scroll;
+                let item_rect = Rect::from_min_size(pos2(cx - 20.0, y), vec2(40.0, 40.0));
+                if item_rect.bottom() <= list_top || item_rect.top() >= list_bottom {
+                    continue;
                 }
                 // Staggered entry: each cover slides in 6px and fades over 280 ms.
                 let enter = if self.reduced() {
@@ -3839,7 +3850,7 @@ impl SplineApp {
                     );
                 }
                 // Pinned badge: circular cutout in the shell background with an accent pin.
-                if *pinned {
+                if pinned {
                     let corner_pt = item_rect.right_bottom() - vec2(1.0, 1.0);
                     ip.circle_filled(corner_pt, 11.0, c(self.theme.bg));
                     ip.circle_filled(corner_pt, 7.5, c(self.theme.accent));
@@ -3863,17 +3874,13 @@ impl SplineApp {
                     ip.rect_filled(item_rect, corner(8.0), ui::white(20));
                 }
                 if resp.hovered() || resp.has_focus() {
-                    self.tip(
-                        ui,
-                        &key_label(snap, key.as_str(), cover.as_str()),
-                        item_rect,
-                    );
+                    self.tip(ui, &key_label(snap, key, cover), item_rect);
                 }
                 if resp.clicked() {
                     match kind {
                         Some("liked") => self.navigate(Route::Liked),
                         Some("local") => self.navigate(Route::LocalFiles),
-                        _ => self.navigate(Route::Playlist(key.clone())),
+                        _ => self.navigate(Route::Playlist(key.to_string())),
                     }
                 }
                 if resp.secondary_clicked() {
@@ -3889,16 +3896,16 @@ impl SplineApp {
                     } else if kind.is_none() {
                         let mut pin = MenuItem::new(
                             "pin",
-                            if *pinned { "Unpin" } else { "Pin" },
+                            if pinned { "Unpin" } else { "Pin" },
                             egui_phosphor::regular::PUSH_PIN,
-                            Action::PinSidebar(key.clone()),
+                            Action::PinSidebar(key.to_string()),
                         );
                         menu.push(pin);
                         pin = MenuItem::new(
                             "hide",
                             "Hide",
                             egui_phosphor::regular::EYE_SLASH,
-                            Action::HideSidebar(key.clone()),
+                            Action::HideSidebar(key.to_string()),
                         );
                         menu.push(pin);
                     }
@@ -3906,10 +3913,8 @@ impl SplineApp {
                         self.open_context_menu(pos, menu, now);
                     }
                 }
-                cy += 46.0;
             }
             // Edge fades when the list can scroll.
-            let total_h = items.len() as f32 * 46.0 - 6.0;
             if total_h > list_rect.height() {
                 for i in 0..8 {
                     let a = (1.0 - i as f32 / 8.0) * 0.65;
@@ -5844,6 +5849,66 @@ fn first_pressed_key(ctx: &egui::Context) -> Option<Key> {
     ctx.input(|i| KEYS.iter().copied().find(|k| i.key_pressed(*k)))
 }
 
+/// Keep the last good playlist list when a load fails.
+pub(crate) fn apply_rail_playlists(
+    library: &mut LibraryData,
+    result: BackendResult<Vec<Playlist>>,
+) {
+    if let Ok(playlists) = result {
+        library.playlists = playlists;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RailEntry {
+    pub key: String,
+    pub cover: String,
+    pub pinned: bool,
+    pub kind: Option<&'static str>,
+}
+
+/// Entries shown in the rail sidebar list: liked, local files, and playlists
+/// ordered pinned-first. Playlists are kept even while the Library page has an
+/// error, so a failing tab never empties the rail.
+pub(crate) fn rail_entries(library: &LibraryData, settings: &Settings) -> Vec<RailEntry> {
+    let mut items = Vec::new();
+    items.push(RailEntry {
+        key: "liked".into(),
+        cover: "liked".into(),
+        pinned: false,
+        kind: Some("liked"),
+    });
+    if !settings.hidden.contains(&"local".to_string()) {
+        items.push(RailEntry {
+            key: "local".into(),
+            cover: "local".into(),
+            pinned: false,
+            kind: Some("local"),
+        });
+    }
+    let mut playlists: Vec<&Playlist> = library
+        .playlists
+        .iter()
+        .filter(|p| {
+            !settings.hidden.contains(&p.id)
+                && !settings.hidden.contains(&format!("playlist:{}", p.id))
+        })
+        .collect();
+    playlists.sort_by_key(|p| !settings.pinned.contains(&p.id));
+    if settings.sidebar_pinned_only {
+        playlists.retain(|p| settings.pinned.contains(&p.id));
+    }
+    for p in playlists {
+        items.push(RailEntry {
+            key: p.id.clone(),
+            cover: p.cover.clone(),
+            pinned: settings.pinned.contains(&p.id),
+            kind: None,
+        });
+    }
+    items
+}
+
 fn key_label(snap: &Snapshot, key: &str, cover: &str) -> String {
     if cover == "liked" {
         return "Liked Songs".into();
@@ -5856,6 +5921,29 @@ fn key_label(snap: &Snapshot, key: &str, cover: &str) -> String {
         .iter()
         .find(|p| p.id == key)
         .map_or_else(|| key.to_string(), |p| p.name.clone())
+}
+
+fn combo_matches_shortcut(
+    settings: &Settings,
+    ctx: &egui::Context,
+    mods: egui::Modifiers,
+    mod_key: bool,
+    combo_key: &str,
+) -> bool {
+    let combo = settings
+        .shortcuts
+        .get(combo_key)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(key) = combo.strip_prefix("Mod+") {
+        mod_key && key_match(ctx, key)
+    } else if let Some(key) = combo.strip_prefix("Alt+") {
+        mods.alt && key_match(ctx, key)
+    } else if combo == "Space" {
+        ctx.input(|i| i.key_pressed(Key::Space))
+    } else {
+        !mod_key && key_match(ctx, &combo)
+    }
 }
 
 fn key_match(ctx: &egui::Context, key: &str) -> bool {
@@ -6175,6 +6263,7 @@ impl eframe::App for SplineApp {
         self.collection_scroll.step_inertia(dt);
         self.artist_scroll.step_inertia(dt);
         self.local_scroll.step_inertia(dt);
+        self.rail_scroll.step_inertia(dt);
         for s in self.shelf_scroll.values_mut() {
             s.step_inertia(dt);
         }
@@ -6299,8 +6388,6 @@ impl eframe::App for SplineApp {
         // so the app content must stay visible behind the overlay.
         let blocking = self.has_modal() || self.search_open;
         let search_only = self.search_open && !self.has_modal();
-        let search_blur_waiting =
-            self.blur_waiting && self.search_open && !self.has_modal() && !self.settings_open;
         if self.fullscreen_t < 0.999 {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
@@ -6357,6 +6444,14 @@ impl eframe::App for SplineApp {
             }
             self.paint_fullscreen(&mut child, &snap, screen, now);
         }
+        if self.search_open && !self.has_modal() {
+            // Search can open from the rail button during shell painting, after
+            // the first blur pass. Request the clean backdrop capture here,
+            // before the overlay paints this frame.
+            self.prepare_blur(&ctx, screen, now);
+        }
+        let search_blur_waiting =
+            self.blur_waiting && self.search_open && !self.has_modal() && !self.settings_open;
         if (self.search_t > 0.01 || self.search_open) && !search_blur_waiting {
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
@@ -6374,6 +6469,10 @@ impl eframe::App for SplineApp {
                 ),
             );
             self.paint_search_overlay_if_open(&mut child, &snap, shell_rect, now);
+        } else if self.search_open && search_blur_waiting {
+            // The overlay paints again after the backdrop frame; keep asking
+            // for focus until the input actually owns it.
+            self.search_focus_once = true;
         }
 
         // Modals.
@@ -6815,6 +6914,79 @@ mod tests {
         assert_eq!(retry_button_label("Try again", true, 9), "Retry in 9s");
         assert_eq!(retry_button_label("Try again", true, 0), "Retry");
         assert_eq!(retry_button_label("Try again", false, 0), "Try again");
+    }
+
+    fn test_playlist(id: &str, name: &str, cover: &str) -> Playlist {
+        Playlist {
+            id: id.into(),
+            uri: format!("spotify:playlist:{id}"),
+            name: name.into(),
+            description: None,
+            owner: UserRef {
+                id: "alex".into(),
+                uri: "spotify:user:alex".into(),
+                name: "Alex Rivera".into(),
+                avatar: String::new(),
+            },
+            cover: cover.into(),
+            track_count: 12,
+            duration_ms: None,
+            is_owned: true,
+            is_public: Some(true),
+            is_external: None,
+            is_liked: None,
+            is_local_files: None,
+        }
+    }
+
+    #[test]
+    fn rail_entries_keep_playlists_when_library_errors_partially() {
+        let settings = Settings::default();
+        assert!(settings.sidebar_show);
+        let mut library = empty_library();
+        apply_rail_playlists(
+            &mut library,
+            Ok(vec![
+                test_playlist("focus", "Late Night Focus", "https://img/focus.jpg"),
+                test_playlist("drive", "Long Drive", "https://img/drive.jpg"),
+            ]),
+        );
+        // A later failure (parse error or another library tab) must not clear
+        // the cached playlist list.
+        let library_error = Some("Could not parse playlist page".to_string());
+        apply_rail_playlists(&mut library, Err(library_error.clone().unwrap()));
+        assert!(library_error.is_some());
+
+        let entries = rail_entries(&library, &settings);
+        let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(keys, vec!["liked", "local", "focus", "drive"]);
+        let focus = entries
+            .iter()
+            .find(|entry| entry.key == "focus")
+            .expect("focus playlist entry");
+        assert_eq!(focus.cover, "https://img/focus.jpg");
+        assert!(focus.kind.is_none());
+    }
+
+    #[test]
+    fn rail_entries_order_pinned_playlists_first() {
+        let mut library = empty_library();
+        apply_rail_playlists(
+            &mut library,
+            Ok(vec![
+                test_playlist("one", "One", "cover-1"),
+                test_playlist("two", "Two", "cover-2"),
+            ]),
+        );
+        let mut settings = Settings::default();
+        settings.pinned.push("two".into());
+        let entries = rail_entries(&library, &settings);
+        let playlist_keys: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.kind.is_none())
+            .map(|entry| entry.key.as_str())
+            .collect();
+        assert_eq!(playlist_keys, vec!["two", "one"]);
     }
 
     #[test]

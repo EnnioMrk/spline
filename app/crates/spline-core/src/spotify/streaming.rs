@@ -4,6 +4,7 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
@@ -18,7 +19,7 @@ use librespot_core::config::{DeviceType, SessionConfig};
 use librespot_core::Session;
 use librespot_core::SpotifyUri;
 use librespot_metadata::audio::{AudioFileFormat, AudioItem};
-use librespot_playback::audio_backend::{self, Sink, SinkResult};
+use librespot_playback::audio_backend::{self, Sink, SinkError, SinkResult};
 use librespot_playback::config::{AudioFormat, Bitrate, PlayerConfig};
 use librespot_playback::convert::Converter;
 use librespot_playback::decoder::AudioPacket;
@@ -62,6 +63,25 @@ impl Sink for DspSink {
             }
         }
         self.inner.write(packet, converter)
+    }
+}
+
+/// Sink that reports an audio output error instead of panicking.
+struct FailingSink {
+    message: String,
+}
+
+impl Sink for FailingSink {
+    fn start(&mut self) -> SinkResult<()> {
+        Err(SinkError::ConnectionRefused(self.message.clone()))
+    }
+
+    fn stop(&mut self) -> SinkResult<()> {
+        Ok(())
+    }
+
+    fn write(&mut self, _packet: AudioPacket, _converter: &mut Converter) -> SinkResult<()> {
+        Err(SinkError::OnWrite(self.message.clone()))
     }
 }
 
@@ -127,6 +147,17 @@ enum EngineCommand {
         start_index: usize,
         start_playing: bool,
     },
+    Pause,
+    Resume,
+    Next,
+    Previous,
+    Seek(u32),
+    SetVolume(u16),
+    SetShuffle(bool),
+    SetRepeat {
+        context: bool,
+        track: bool,
+    },
     SetQueue {
         next: Vec<EngineQueuePushEntry>,
         prev: Vec<EngineQueuePushEntry>,
@@ -178,124 +209,236 @@ impl StreamingEngine {
         let seq = Arc::new(AtomicU64::new(0));
         let seq_worker = Arc::clone(&seq);
         let has_audio_cache = cache_dir.is_some();
+        let mut ready_tx = Some(ready_tx);
         let join = std::thread::Builder::new()
             .name("spline-spotify-engine".into())
             .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(err) => {
-                        let _ = ready_tx.send(Err(format!("tokio runtime: {err}")));
-                        return;
-                    }
-                };
-                runtime.block_on(async move {
-                    let result = start_inner(
-                        session_config,
-                        device_name,
-                        access_token,
-                        Arc::clone(&shared_worker),
-                        Arc::clone(&seq_worker),
-                        settings,
-                        cache_dir,
-                        dsp_worker,
-                    )
-                    .await;
-                    match result {
-                        Ok((spirc, spirc_task, _player, session)) => {
-                            if let Ok(mut status) = shared_worker.status.lock() {
-                                status.connected = true;
-                                status.last_event = Some("engine_started".into());
+                eprintln!("spline: playback: engine worker starting");
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    let runtime = match tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt,
+                        Err(err) => {
+                            let message = format!("tokio runtime: {err}");
+                            eprintln!("spline: playback: {message}");
+                            if let Some(tx) = ready_tx.take() {
+                                let _ = tx.send(Err(message));
                             }
-                            let _ = ready_tx.send(Ok(()));
-                            tokio::spawn(spirc_task);
-                            while let Some(command) = command_rx.recv().await {
-                                match command {
-                                    EngineCommand::Shutdown => {
-                                        let _ = spirc.shutdown();
-                                        break;
-                                    }
-                                    EngineCommand::PlayQueue {
-                                        uris,
-                                        start_index,
-                                        start_playing,
-                                    } => {
-                                        if uris.is_empty() {
-                                            continue;
+                            return;
+                        }
+                    };
+                    runtime.block_on(async {
+                        let result = start_inner(
+                            session_config,
+                            device_name,
+                            access_token,
+                            Arc::clone(&shared_worker),
+                            Arc::clone(&seq_worker),
+                            settings,
+                            cache_dir,
+                            dsp_worker,
+                        )
+                        .await;
+                        match result {
+                            Ok((spirc, spirc_task, player, session)) => {
+                                if let Ok(mut status) = shared_worker.status.lock() {
+                                    status.connected = true;
+                                    status.last_event = Some("engine_started".into());
+                                }
+                                if let Some(tx) = ready_tx.take() {
+                                    let _ = tx.send(Ok(()));
+                                }
+                                // Activate the Connect device before any command.
+                                // Spirc ignores commands while the device is inactive.
+                                let _ = spirc.activate();
+                                let mut spirc_handle = Some(tokio::spawn(spirc_task));
+                                let mut shutdown_sent = false;
+                                while let Some(command) = command_rx.recv().await {
+                                    match command {
+                                        EngineCommand::Shutdown => {
+                                            eprintln!("spline: playback: engine shutdown requested");
+                                            let _ = spirc.shutdown();
+                                            shutdown_sent = true;
+                                            break;
                                         }
-                                        let request = LoadRequest::from_tracks(
+                                        EngineCommand::PlayQueue {
                                             uris,
-                                            LoadRequestOptions {
-                                                start_playing,
-                                                seek_to: 0,
-                                                context_options: None,
-                                                playing_track: Some(PlayingTrack::Index(
-                                                    start_index as u32,
-                                                )),
-                                            },
-                                        );
-                                        if let Err(err) = spirc.load(request) {
-                                            if let Ok(mut status) = shared_worker.status.lock() {
-                                                status.last_command_error =
-                                                    Some(format!("engine play_queue: {err}"));
+                                            start_index,
+                                            start_playing,
+                                        } => {
+                                            if uris.is_empty() {
+                                                continue;
+                                            }
+                                            let request = LoadRequest::from_tracks(
+                                                uris,
+                                                LoadRequestOptions {
+                                                    start_playing,
+                                                    seek_to: 0,
+                                                    context_options: None,
+                                                    playing_track: Some(PlayingTrack::Index(
+                                                        start_index as u32,
+                                                    )),
+                                                },
+                                            );
+                                            let _ = spirc.activate();
+                                            if let Err(err) = spirc.load(request) {
+                                                record_command_error(
+                                                    Err(err),
+                                                    "play_queue",
+                                                    &shared_worker,
+                                                );
                                             }
                                         }
+                                        EngineCommand::Pause => {
+                                            record_command_error(
+                                                spirc.pause(),
+                                                "pause",
+                                                &shared_worker,
+                                            );
+                                        }
+                                        EngineCommand::Resume => {
+                                            record_command_error(
+                                                spirc.play(),
+                                                "resume",
+                                                &shared_worker,
+                                            );
+                                        }
+                                        EngineCommand::Next => {
+                                            record_command_error(
+                                                spirc.next(),
+                                                "next",
+                                                &shared_worker,
+                                            );
+                                        }
+                                        EngineCommand::Previous => {
+                                            record_command_error(
+                                                spirc.prev(),
+                                                "previous",
+                                                &shared_worker,
+                                            );
+                                        }
+                                        EngineCommand::Seek(position_ms) => {
+                                            record_command_error(
+                                                spirc.set_position_ms(position_ms),
+                                                "seek",
+                                                &shared_worker,
+                                            );
+                                        }
+                                        EngineCommand::SetVolume(volume) => {
+                                            record_command_error(
+                                                spirc.set_volume(volume),
+                                                "set_volume",
+                                                &shared_worker,
+                                            );
+                                        }
+                                        EngineCommand::SetShuffle(on) => {
+                                            record_command_error(
+                                                spirc.shuffle(on),
+                                                "shuffle",
+                                                &shared_worker,
+                                            );
+                                        }
+                                        EngineCommand::SetRepeat { context, track } => {
+                                            record_command_error(
+                                                spirc.repeat(context),
+                                                "repeat_context",
+                                                &shared_worker,
+                                            );
+                                            record_command_error(
+                                                spirc.repeat_track(track),
+                                                "repeat_track",
+                                                &shared_worker,
+                                            );
+                                        }
+                                        EngineCommand::SetQueue {
+                                            next,
+                                            prev,
+                                            queue_revision,
+                                        } => {
+                                            let session = session.clone();
+                                            let shared = Arc::clone(&shared_worker);
+                                            tokio::spawn(async move {
+                                                let result = push_set_queue(
+                                                    &session,
+                                                    &next,
+                                                    &prev,
+                                                    &queue_revision,
+                                                )
+                                                .await;
+                                                if let Ok(mut status) = shared.status.lock() {
+                                                    status.last_queue_push_error = result.err();
+                                                }
+                                            });
+                                        }
+                                        EngineCommand::Prefetch { uris, cancel } => {
+                                            let session = session.clone();
+                                            tokio::spawn(async move {
+                                                run_prefetch(session, uris, cancel).await;
+                                            });
+                                        }
                                     }
-                                    EngineCommand::SetQueue {
-                                        next,
-                                        prev,
-                                        queue_revision,
-                                    } => {
-                                        let session = session.clone();
-                                        let shared = Arc::clone(&shared_worker);
-                                        tokio::spawn(async move {
-                                            let result = push_set_queue(
-                                                &session,
-                                                &next,
-                                                &prev,
-                                                &queue_revision,
-                                            )
-                                            .await;
-                                            if let Ok(mut status) = shared.status.lock() {
-                                                status.last_queue_push_error = result.err();
-                                            }
-                                        });
+                                }
+                                if !shutdown_sent {
+                                    let _ = spirc.shutdown();
+                                }
+                                if let Some(handle) = spirc_handle.take() {
+                                    let mut handle = handle;
+                                    if tokio::time::timeout(Duration::from_secs(3), &mut handle)
+                                        .await
+                                        .is_err()
+                                    {
+                                        eprintln!(
+                                            "spline: playback: spirc shutdown timed out; aborting task"
+                                        );
+                                        handle.abort();
                                     }
-                                    EngineCommand::Prefetch { uris, cancel } => {
-                                        let session = session.clone();
-                                        tokio::spawn(async move {
-                                            run_prefetch(session, uris, cancel).await;
-                                        });
-                                    }
+                                }
+                                drop(player);
+                                eprintln!("spline: playback: engine worker stopped");
+                            }
+                            Err(err) => {
+                                eprintln!("spline: playback: engine start failed: {err}");
+                                if let Ok(mut status) = shared_worker.status.lock() {
+                                    status.error = Some(err.clone());
+                                }
+                                if let Some(tx) = ready_tx.take() {
+                                    let _ = tx.send(Err(err));
                                 }
                             }
                         }
-                        Err(err) => {
-                            if let Ok(mut status) = shared_worker.status.lock() {
-                                status.error = Some(err.clone());
-                            }
-                            let _ = ready_tx.send(Err(err));
-                        }
+                    });
+                }));
+                if let Err(payload) = outcome {
+                    let message = panic_message(payload.as_ref());
+                    eprintln!("spline: playback: engine worker panicked: {message}");
+                    if let Some(tx) = ready_tx.take() {
+                        let _ = tx.send(Err(format!("Spotify engine failed: {message}")));
                     }
-                });
+                }
             })
             .map_err(|e| SpotifyError::Playback(format!("spawn engine thread: {e}")))?;
         match ready_rx.recv_timeout(Duration::from_secs(12)) {
-            Ok(Ok(())) => Ok(Self {
-                shared,
-                dsp,
-                commands,
-                join: Some(join),
-                has_audio_cache,
-                prefetch_cancel: None,
-            }),
+            Ok(Ok(())) => {
+                eprintln!("spline: playback: engine ready device={device_id}");
+                Ok(Self {
+                    shared,
+                    dsp,
+                    commands,
+                    join: Some(join),
+                    has_audio_cache,
+                    prefetch_cancel: None,
+                })
+            }
             Ok(Err(err)) => Err(SpotifyError::Playback(err)),
-            Err(_) => Err(SpotifyError::Playback(
-                "timed out starting the integrated Spotify player".into(),
-            )),
+            Err(_) => {
+                eprintln!("spline: playback: engine start timed out");
+                Err(SpotifyError::Playback(
+                    "timed out starting the integrated Spotify player".into(),
+                ))
+            }
         }
     }
 
@@ -330,6 +473,65 @@ impl StreamingEngine {
                 start_playing,
             })
             .map_err(|_| SpotifyError::Playback("Spotify engine is not running".into()))
+    }
+
+    fn send_control(&self, command: EngineCommand) -> SpotifyResult<()> {
+        self.commands
+            .send(command)
+            .map_err(|_| SpotifyError::Playback("Spotify engine is not running".into()))
+    }
+
+    /// Pause local playback through the integrated Connect device.
+    pub fn pause(&self) -> SpotifyResult<()> {
+        self.send_control(EngineCommand::Pause)
+    }
+
+    /// Resume local playback through the integrated Connect device.
+    pub fn resume(&self) -> SpotifyResult<()> {
+        self.send_control(EngineCommand::Resume)
+    }
+
+    /// Skip to the next local track.
+    pub fn next(&self) -> SpotifyResult<()> {
+        self.send_control(EngineCommand::Next)
+    }
+
+    /// Go to the previous local track or restart the current one.
+    pub fn previous(&self) -> SpotifyResult<()> {
+        self.send_control(EngineCommand::Previous)
+    }
+
+    /// Seek local playback to `position_ms`.
+    pub fn seek(&self, position_ms: u64) -> SpotifyResult<()> {
+        let position = u32::try_from(position_ms).unwrap_or(u32::MAX);
+        self.send_control(EngineCommand::Seek(position))
+    }
+
+    /// Set the local device volume on the Connect 0..65535 scale.
+    pub fn set_volume(&self, volume: f64) -> SpotifyResult<()> {
+        let clamped = volume.clamp(0.0, 1.0);
+        let scaled = (clamped * f64::from(u16::MAX)).round() as u16;
+        self.send_control(EngineCommand::SetVolume(scaled))
+    }
+
+    /// Set local shuffle mode.
+    pub fn set_shuffle(&self, on: bool) -> SpotifyResult<()> {
+        self.send_control(EngineCommand::SetShuffle(on))
+    }
+
+    /// Set local repeat mode: `off`, `context`, or `track`.
+    pub fn set_repeat(&self, mode: &str) -> SpotifyResult<()> {
+        let (context, track) = match mode {
+            "off" => (false, false),
+            "context" => (true, false),
+            "track" => (false, true),
+            other => {
+                return Err(SpotifyError::Playback(format!(
+                    "Invalid repeat mode: {other}"
+                )))
+            }
+        };
+        self.send_control(EngineCommand::SetRepeat { context, track })
     }
 
     /// Ask Connect to update the queue with a best-effort `set_queue` command.
@@ -399,10 +601,34 @@ impl StreamingEngine {
 
 impl Drop for StreamingEngine {
     fn drop(&mut self) {
-        if let Some(cancel) = self.prefetch_cancel.take() {
-            cancel.store(true, Ordering::SeqCst);
-        }
+        self.cancel_prefetch();
         let _ = self.commands.send(EngineCommand::Shutdown);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "unknown panic".into()
+    }
+}
+
+fn record_command_error<E: std::fmt::Display>(
+    result: Result<(), E>,
+    label: &str,
+    shared: &Arc<EngineShared>,
+) {
+    if let Err(err) = result {
+        eprintln!("spline: playback: engine command {label} failed: {err}");
+        if let Ok(mut status) = shared.status.lock() {
+            status.last_command_error = Some(format!("engine {label}: {err}"));
+        }
     }
 }
 
@@ -425,6 +651,7 @@ async fn start_inner(
     ),
     String,
 > {
+    eprintln!("spline: playback: opening cache and session");
     let cache = match cache_dir.as_deref() {
         Some(dir) => Some(
             Cache::new(
@@ -447,6 +674,20 @@ async fn start_inner(
     let backend = audio_backend::find(None).ok_or_else(|| {
         "no librespot audio backend is compiled (enable the streaming feature)".to_string()
     })?;
+    // Prove the audio output can open before starting the player thread. The
+    // librespot rodio backend unwraps `create_sink`, which panics on a machine
+    // with no usable output device. Catch that and return a clear error.
+    eprintln!("spline: playback: checking audio output device");
+    let audio_probe = catch_unwind(AssertUnwindSafe(|| backend(None, AudioFormat::default())));
+    if let Ok(sink) = audio_probe {
+        drop(sink);
+    } else {
+        eprintln!("spline: playback: audio output device failed to open");
+        return Err(
+            "could not open the audio output device. Check that an output device is connected and allow microphone/audio access if asked, then try again."
+                .into(),
+        );
+    }
     let player_config = PlayerConfig {
         bitrate: Bitrate::default(),
         gapless: settings.gapless,
@@ -455,16 +696,29 @@ async fn start_inner(
         ..Default::default()
     };
     let dsp_sink = Arc::clone(&dsp);
+    let status_for_sink = Arc::clone(&shared);
     let player = Player::new(
         player_config,
         session.clone(),
         mixer.get_soft_volume(),
         move || -> Box<dyn Sink> {
-            let inner = backend(None, AudioFormat::default());
-            Box::new(DspSink {
-                inner,
-                chain: Arc::clone(&dsp_sink),
-            })
+            let shared_sink = Arc::clone(&status_for_sink);
+            let chain = Arc::clone(&dsp_sink);
+            let opened = catch_unwind(AssertUnwindSafe(|| backend(None, AudioFormat::default())));
+            if let Ok(inner) = opened {
+                Box::new(DspSink { inner, chain })
+            } else {
+                eprintln!("spline: playback: audio output failed in player thread");
+                let message =
+                    "Audio output failed to open. Connect an output device and try again.";
+                if let Ok(mut status) = shared_sink.status.lock() {
+                    status.error = Some(message.into());
+                    status.last_event = Some("unavailable".into());
+                }
+                Box::new(FailingSink {
+                    message: message.into(),
+                })
+            }
         },
     );
     spawn_event_task(player.clone(), Arc::clone(&shared), seq, Arc::clone(&dsp));
@@ -478,6 +732,7 @@ async fn start_inner(
         emit_set_queue_events: true,
     };
     let session_for_commands = session.clone();
+    eprintln!("spline: playback: initializing Connect device");
     let (spirc, spirc_task) =
         Spirc::new(connect_config, session, credentials, player.clone(), mixer)
             .await
@@ -613,6 +868,9 @@ fn spawn_event_task(
                     }
                     player::PlayerEvent::Unavailable { .. } => {
                         status.paused = true;
+                        status.error.get_or_insert_with(|| {
+                            "Spotify could not play this track. Check the connection and the audio output device.".into()
+                        });
                         status.last_event = Some("unavailable".into());
                         Some(FadeAction::Stopped)
                     }

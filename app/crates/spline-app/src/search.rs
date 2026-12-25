@@ -1,12 +1,75 @@
 //! Search overlay: morph/slide bar, filter pills, history, results list.
 
-use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense};
+use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense};
 use spline_core::models::SearchItem;
 
 use crate::app::{format_error_message, format_time, retry_button_label, Snapshot, SplineApp};
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
+
+/// Query typing debounce. Filter changes apply immediately.
+pub(crate) const SEARCH_DEBOUNCE_SECS: f64 = 0.16;
+/// Stable id of the search text input.
+pub(crate) const SEARCH_INPUT_ID: &str = "search-input";
+
+/// Compute the text input rect inside the search bar.
+pub(crate) fn search_input_rect(bar_rect: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(bar_rect.left() + 51.0, bar_rect.top() + 8.0),
+        pos2(bar_rect.right() - 52.0, bar_rect.bottom() - 8.0),
+    )
+}
+
+/// Request input focus until the input actually owns focus.
+pub(crate) fn ensure_search_focus(
+    ctx: &egui::Context,
+    input_id: egui::Id,
+    pending: &mut bool,
+) -> bool {
+    if !*pending {
+        return false;
+    }
+    if ctx.memory(|m| m.has_focus(input_id)) {
+        *pending = false;
+        return false;
+    }
+    ctx.memory_mut(|m| m.request_focus(input_id));
+    true
+}
+
+/// Build and show the search text input. Text, hint, and cursor share the
+/// vertical center of the input rect.
+pub(crate) fn show_search_input(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    query: &mut String,
+    id: egui::Id,
+    text_color: Color32,
+    hint_color: Color32,
+) -> egui::widgets::text_edit::TextEditOutput {
+    let edit = egui::TextEdit::singleline(query)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .align(egui::Align2::LEFT_CENTER)
+        .font(fonts::body(16.0))
+        .text_color(text_color)
+        .hint_text(
+            egui::RichText::new("What do you want to listen to?")
+                .color(hint_color)
+                .font(fonts::body(16.0)),
+        )
+        .desired_width(rect.width());
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::centered_and_justified(
+                egui::Direction::TopDown,
+            )),
+        |ui| edit.show(ui),
+    )
+    .inner
+}
 
 impl SplineApp {
     fn filter_layout(ui: &egui::Ui, island: Rect) -> Vec<(SearchFilter, Rect)> {
@@ -158,33 +221,27 @@ impl SplineApp {
         }
 
         // Text input.
-        let input_rect = Rect::from_min_max(
-            pos2(icon_box.right() + 14.0, bar_rect.top() + 8.0),
-            pos2(clear_rect.left() - 8.0, bar_rect.bottom() - 8.0),
-        );
-        let input_id = egui::Id::new("search-input");
-        if self.search_focus_once && self.search_open {
-            ui.memory_mut(|m| m.request_focus(input_id));
-            self.search_focus_once = false;
+        let input_rect = search_input_rect(bar_rect);
+        let input_id = egui::Id::new(SEARCH_INPUT_ID);
+        if self.search_open {
+            let _ = ensure_search_focus(&ctx, input_id, &mut self.search_focus_once);
         }
-        let response = ui.put(
+        let output = show_search_input(
+            ui,
             input_rect,
-            egui::TextEdit::singleline(&mut self.search_query)
-                .id(input_id)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::symmetric(0, 12))
-                .font(fonts::body(16.0))
-                .text_color(ui::scale_alpha(
-                    ui::c(self.theme.text),
-                    content_alpha.max(0.5),
-                ))
-                .hint_text(
-                    egui::RichText::new("What do you want to listen to?")
-                        .color(ui::c(self.theme.text_3))
-                        .font(fonts::body(16.0)),
-                )
-                .desired_width(input_rect.width()),
+            &mut self.search_query,
+            input_id,
+            ui::scale_alpha(ui::c(self.theme.text), content_alpha.max(0.5)),
+            ui::c(self.theme.text_3),
         );
+        let response = output.response;
+        if self.search_open && self.search_focus_once {
+            if response.has_focus() || ui.memory(|m| m.has_focus(input_id)) {
+                self.search_focus_once = false;
+            } else {
+                response.request_focus();
+            }
+        }
         if response.changed() {
             self.search_selected = usize::MAX;
             self.search_scroll.offset = 0.0;
@@ -207,7 +264,9 @@ impl SplineApp {
             .map_or_default(|r| r.items.clone());
         let show_history = q.is_empty();
         let show_error = self.search_error.is_some() && !q.is_empty();
-        let show_loading = pending && !show_error;
+        // Keep the previous results visible while the next query loads; only
+        // show skeleton rows when there is nothing to keep.
+        let show_loading = pending && !show_error && results_items.is_empty();
         let filter_pills = Self::filter_layout(ui, island_rect);
         let filter_h = filter_pills
             .last()
@@ -348,6 +407,7 @@ impl SplineApp {
                 );
                 if resp.clicked() && *f != self.search_filter {
                     self.search_filter = *f;
+                    self.search_focus_once = true;
                 }
             }
             let body = Rect::from_min_max(
@@ -626,6 +686,7 @@ impl SplineApp {
                 );
                 if resp.clicked() && !self.search_loading_more {
                     self.load_more_search();
+                    self.search_focus_once = true;
                 }
             }
         }
@@ -1135,6 +1196,130 @@ impl SplineApp {
                 4.0,
                 base,
                 now,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{self, pos2, vec2, Color32, Event, RawInput};
+
+    struct InputFrame {
+        focused: bool,
+        galley_center_y: f32,
+    }
+
+    fn screen_rect(width: f32, height: f32) -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height))
+    }
+
+    fn search_bar(width: f32) -> Rect {
+        let inset = 6.0;
+        let rail = 56.0;
+        let area_left = inset + rail - 4.0;
+        let area_right = width - inset;
+        let area_w = area_right - area_left;
+        let bar_w = 660.0_f32.min(area_w - 72.0);
+        let bar_x = area_left + (area_w - bar_w) / 2.0;
+        Rect::from_min_size(pos2(bar_x, inset + 54.0), vec2(bar_w, 54.0))
+    }
+
+    fn run_input_frame(
+        ctx: &egui::Context,
+        query: &mut String,
+        rect: Rect,
+        id: egui::Id,
+        pending: &mut bool,
+        events: Vec<Event>,
+        screen: Rect,
+    ) -> InputFrame {
+        let input = RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut frame = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            let _ = ensure_search_focus(ui.ctx(), id, pending);
+            let out = show_search_input(ui, rect, query, id, Color32::WHITE, Color32::GRAY);
+            if *pending && (out.response.has_focus() || ui.memory(|m| m.has_focus(id))) {
+                *pending = false;
+            } else if *pending {
+                out.response.request_focus();
+            }
+            frame = Some(InputFrame {
+                focused: ui.memory(|m| m.has_focus(id)),
+                galley_center_y: out.galley_pos.y + out.galley.size().y / 2.0,
+            });
+        });
+        output.textures_delta.clear();
+        frame.expect("input frame")
+    }
+
+    #[test]
+    fn search_input_focus_survives_skipped_frame_and_accepts_typing() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let id = egui::Id::new(SEARCH_INPUT_ID);
+        let screen = screen_rect(1440.0, 900.0);
+        let bar = search_bar(1440.0);
+        let rect = search_input_rect(bar);
+        let mut query = "neon".to_string();
+        let mut pending = true;
+
+        // Blur-waiting frame: the overlay is not painted. The pending focus
+        // request must stay alive for the next painted frame.
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |_ui| {},
+        );
+        output.textures_delta.clear();
+        assert!(pending, "pending focus request must persist");
+
+        let first = run_input_frame(&ctx, &mut query, rect, id, &mut pending, vec![], screen);
+        assert!(first.focused, "search input must be focused when opened");
+        assert!(!pending, "focus request clears once focus is acquired");
+
+        let second = run_input_frame(
+            &ctx,
+            &mut query,
+            rect,
+            id,
+            &mut pending,
+            vec![Event::Text("x".into())],
+            screen,
+        );
+        assert!(second.focused, "search input must keep focus");
+        assert_eq!(query.len(), 5, "typing must reach the query: {query:?}");
+        assert!(query.contains('x'), "typed text missing: {query:?}");
+    }
+
+    #[test]
+    fn search_input_text_is_vertically_centered_at_1440_and_1024() {
+        for (width, height) in [(1440.0, 900.0), (1024.0, 700.0)] {
+            let ctx = egui::Context::default();
+            fonts::install(&ctx);
+            let id = egui::Id::new(SEARCH_INPUT_ID);
+            let screen = screen_rect(width, height);
+            let bar = search_bar(width);
+            let rect = search_input_rect(bar);
+            assert_eq!(rect.height(), 38.0);
+            assert!((rect.center().y - bar.center().y).abs() <= 0.01);
+            let mut query = "neon".to_string();
+            let mut pending = true;
+            let frame = run_input_frame(&ctx, &mut query, rect, id, &mut pending, vec![], screen);
+            let delta = (frame.galley_center_y - rect.center().y).abs();
+            assert!(
+                delta <= 1.0,
+                "text center off by {delta}px at {width}x{height}: \
+                 text_y={} rect_center_y={}",
+                frame.galley_center_y,
+                rect.center().y
             );
         }
     }

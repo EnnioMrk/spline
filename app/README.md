@@ -60,7 +60,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 242 tests.
+The test suite has 253 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -79,16 +79,17 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 The current set has 158 PNGs in `docs/screenshots/` (156 recaptured from the
-v0.2.6 release binary plus 2 harness PNGs).
+v0.2.7 release binary plus 2 harness PNGs).
 
 **v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your
-playback sign-in is kept; sign in once to reconnect Web API.** v0.2.6 fixes
-the search backdrop (translucent blurred backdrop, no dead opaque background,
-sharp rail), loads remote cover and artwork URLs asynchronously with a bounded
-memory and disk cache, and fixes playlist parsing when Spotify returns both
-`tracks` and `items`. Live Spotify image CDN fetch is not tested in this
-sandbox (local HTTP tests prove the fetch path); a failed cover stays a
-placeholder until restart.
+playback sign-in is kept; sign in once to reconnect Web API.** v0.2.7 fixes
+playback (local librespot engine play, no “Device not found” device transfer;
+crash-hardened startup/shutdown; local controls), makes library parsing
+null-tolerant, centers and autofocuses a faster search (160 ms debounce,
+latest-wins queue), and loads left-rail playlists on every route. Live macOS
+audio/CoreAudio, real Connect registration, and real Spotify search
+latency/shapes are untested in this sandbox; an in-flight search request
+cannot be cancelled.
 
 ## Features
 
@@ -99,7 +100,16 @@ placeholder until restart.
   your playback sign-in is kept. v0.2.5 fixed the macOS callback race and
   cleared stale pending login state on bind errors.
 - Search overlay with a translucent blurred backdrop (shell stays full
-  opacity, rail stays sharp, only search bar/results island are opaque).
+  opacity, rail stays sharp, only search bar/results island are opaque),
+  centered autofocused input, 160 ms debounce, visible previous results, and
+  a latest-wins worker queue.
+- Left rail playlists load on every route from cached/partial library data
+  with wheel + inertia scrolling and placeholder covers.
+- Local librespot playback and controls (`play_uri`, play/pause/resume, next,
+  back, seek, volume, shuffle, repeat, queue) with ordered shutdown, panic
+  guards, and audio-output preflight; clear errors instead of crashes.
+- Null-tolerant wire parsing and resilient playlist/track/album lists (one
+  bad item is skipped instead of failing the whole list).
 - Home mixes and shelves, search overlay with 9 filters (All, Songs, Artists,
   Albums, Playlists, Users, Shows, Episodes, Audiobooks), history, paging
   "Load more", and result actions.
@@ -207,6 +217,8 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 - `SPLINE_COVER_CACHE=/path/to/covers` (cover disk cache folder; default
   `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers`, bounded to 128
   files and 32 MiB; failed covers stay placeholders until restart)
+- `SPLINE_INTERNAL_SEARCH=0` (force Web API track search; default uses
+  internal `searchDesktop` with a 60 s cache and Web API fallback)
 - `SPLINE_SPOTIFY_STORE=/path/to/store.json` (secret store path for tests;
   default `$XDG_CONFIG_HOME/spline/secure-store.json` or
   `~/.config/spline/secure-store.json`, mode 0600)

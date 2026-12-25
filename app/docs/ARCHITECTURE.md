@@ -456,3 +456,25 @@ new `items` keys without serde's duplicate-field error. `WirePlaylist` keeps
 both fields separate and chooses the populated page (legacy `tracks` first,
 new `items` fallback). Regression tests cover tracks-only, items-only, and
 both-present payloads plus all library tab results.
+
+
+## Strand s24 playback and search notes
+
+`RealBackend::play_uri` plays through the local librespot engine when streaming
+is enabled: it resolves context track URIs and a start index, sends
+`play_queue` to the engine command channel, and seeds the local player/queue
+state. Local controls dispatch engine commands while the engine runs; Web API
+device commands stay on the remote-only path. The engine checks audio output
+and catches panics so startup failures return an error instead of crashing.
+Library wire parsing treats JSON null arrays as empty. Track search uses the
+internal `searchDesktop` query with a 60 second cache; other filters use the
+Web API.
+
+Strand s25 follow-up: the search input is vertically centered and keeps a
+persistent focus request (shortcut refocus; blur frame handled), debounce is
+160 ms, previous results stay visible, and `WorkerBackend` runs one coalesced
+latest-wins search with priority and skips stale jobs. Track search uses
+internal `searchDesktop` with a 60 s cache and token reuse;
+`SPLINE_INTERNAL_SEARCH=0` forces Web API search. Left-rail playlists load on
+every route from cached/partial library data with wheel+inertia scrolling and
+placeholder covers. An in-flight search request cannot be cancelled.

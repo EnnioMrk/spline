@@ -142,6 +142,7 @@ Environment overrides (`SpotifyConfig::from_env`):
 | `SPLINE_SPOTIFY_MARKET` | `market` (default `US`) |
 | `SPLINE_SPOTIFY_DEVICE_NAME` | `device_name` (default `Spline`) |
 | `SPLINE_SPOTIFY_STREAMING` | `enable_streaming` (`0`/`false`/`off` disables) |
+| `SPLINE_INTERNAL_SEARCH` | `prefer_internal_search` (`0`/`false`/`off` disables internal track search) |
 | `SPLINE_SPOTIFY_LRCLIB_BASE` | `lrclib_base` |
 | `SPLINE_SPOTIFY_LYRICS_OVH_BASE` | `lyrics_ovh_base` |
 | `SPLINE_SPOTIFY_NETEASE_BASE` | `netease_base` |
@@ -248,10 +249,29 @@ events update a shared snapshot: `Playing`, `Paused`, `Loading`, `Seeked`,
 `Unavailable`. `RealBackend::tick` applies new events as `player_changed` and
 resolves a new track URI through `GET /tracks/{id}`.
 
-On the first `play_uri`, the backend starts the engine, gets the librespot
-`device_id`, calls `PUT /me/player` to transfer playback to it, then sends the
-play request with `device_id`. Controls use the Web API with that device id,
-so Spotify clients can also remote-control the Spline Connect device.
+On the first `play_uri` with streaming enabled, the backend starts the engine
+and plays through the local librespot Connect device. It resolves the target
+URIs and start index for track, episode, and chapter items and for playlist,
+album, artist, show, audiobook, liked-songs, and context+offset requests.
+`RealBackend` calls `EngineCommand::PlayQueue` (`Spirc::load` with
+`LoadRequest::from_tracks`) and seeds the local player and queue overlay.
+Pause, resume, next, previous, seek, volume, shuffle, repeat, and queue
+mutations also use local engine commands while the engine runs. The Web API
+device commands and transfer are used only when streaming is disabled or no
+local engine is available.
+
+Playback diagnostics go to stderr with the prefix `spline: playback:`. The
+engine worker catches panics and sends them as a start error. Before starting
+the player thread it checks the audio output; the librespot rodio backend
+panics when no output device exists, so the check catches that and returns a
+clear error. The sink factory also catches a late output failure and returns a
+failing sink instead of panicking. Shutdown awaits the `Spirc` task, drops the
+player thread, and joins the engine thread.
+
+Local engine playback, clean audio-output failure, and queue selection are
+tested with a fake engine command layer on a local HTTP server. Actual audio
+output on macOS and librespot Connect behavior with a real Spotify account
+remain LIVE-UNTESTED (see the list below).
 
 Episode, chapter, show, and audiobook URIs are sent to the Web API the same
 way tracks are: a single episode/chapter sends `uris` (or `context_uri` with
@@ -1178,3 +1198,28 @@ field, which made serde reject both-present payloads with duplicate field
 `tracks_page()` picks the populated page (`tracks` when it has items, total > 0,
 or a next link; otherwise `items`, with a fallback to `tracks`). Tests cover
 tracks-only, items-only, both-present, and all library tab result endpoints.
+
+
+## Strand s24 hardening notes
+
+- Wire structs in `spotify/api.rs` use `deserialize_null_default` for every
+  sequence field, so JSON `null` becomes an empty list. Unreadable playlist,
+  saved-track, and saved-album items are skipped with a stderr warning instead
+  of failing the whole library response.
+- Track-only search (`songs`/`tracks`) uses the internal `searchDesktop`
+  persisted query by default (up to 50 tracks in one request) and falls back
+  to the Web API if the internal call fails. `all` and other filters stay on
+  the Web API. Search results are cached for 60 seconds in memory; repeated
+  queries make no request. Search tests assert one network request per new
+  query and one token mint across calls. Set `SPLINE_INTERNAL_SEARCH=0` to
+  force Web API track search.
+- Live macOS/CoreAudio playback, real audio output, real Connect registration,
+  and clean Connect shutdown on a real Spotify account are LIVE-UNTESTED in
+  this sandbox. Real Spotify search latency and runtime parse shapes are also
+  LIVE-UNTESTED.
+- Strand s25 search: 160 ms debounce, 160 ms input centering, persistent focus
+  requests, latest-wins worker queue with stale-job skipping, and 60 s
+  `searchDesktop` cache. An in-flight search request cannot be cancelled.
+- Strand s25 left rail: playlist rows come from cached/partial library data
+  on every route, with wheel + inertia scrolling and placeholder covers; the
+  library-error screenshot verifies this.

@@ -361,6 +361,8 @@ pub fn test_config(base: &str) -> SpotifyConfig {
     cfg.itunes_base = format!("{base}/itunes");
     cfg.lyrical_base = format!("{base}/lyrical");
     cfg.enable_streaming = false;
+    // Keep existing Web API search tests on /v1/search; new tests enable this.
+    cfg.prefer_internal_search = false;
     cfg
 }
 

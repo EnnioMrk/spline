@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use crate::models::*;
@@ -11,6 +11,17 @@ use crate::spotify::config::{SpotifyConfig, WEB_API_SCOPES};
 use crate::spotify::error::{SpotifyError, SpotifyResult};
 use crate::spotify::http::ApiClient;
 use crate::spotify::lyrics;
+
+/// Deserialize a field as `Option<T>` and use `T::default()` for JSON null.
+/// Spotify sometimes sends `null` for array fields such as `images`, `tracks`,
+/// `items`, `artists`, and `genres`.
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 const PAGE_LIMIT: u32 = 50;
 const MAX_PAGES: usize = 40;
@@ -39,11 +50,11 @@ struct WireArtist {
     uri: Option<String>,
     #[serde(default)]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
     #[serde(default)]
     followers: Option<WireFollowers>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     genres: Vec<String>,
 }
 
@@ -61,7 +72,7 @@ struct WireUser {
     uri: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
     #[serde(default)]
     followers: Option<WireFollowers>,
@@ -95,9 +106,9 @@ struct WireAlbum {
     uri: Option<String>,
     #[serde(default)]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     artists: Vec<WireArtist>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
     #[serde(default)]
     release_date: Option<String>,
@@ -154,7 +165,7 @@ struct WireTrack {
     uri: Option<String>,
     #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     artists: Vec<WireArtist>,
     #[serde(default)]
     album: Option<Box<WireAlbum>>,
@@ -249,8 +260,9 @@ fn to_track(
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
 struct WirePaging<T> {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     items: Vec<Option<T>>,
     #[serde(default)]
     next: Option<String>,
@@ -294,7 +306,7 @@ struct WirePlaylist {
     description: Option<String>,
     #[serde(default)]
     owner: Option<WireUser>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
     #[serde(default)]
     tracks: Option<WirePaging<WirePlaylistTrack>>,
@@ -893,7 +905,7 @@ struct WireShowRef {
     name: String,
     #[serde(default)]
     publisher: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
 }
 
@@ -909,13 +921,13 @@ struct WireShow {
     description: String,
     #[serde(default)]
     publisher: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
     #[serde(default)]
     explicit: bool,
     #[serde(default)]
     total_episodes: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     languages: Vec<String>,
     #[serde(default)]
     episodes: Option<WirePaging<WireEpisode>>,
@@ -941,7 +953,7 @@ struct WireEpisode {
     is_playable: Option<bool>,
     #[serde(default)]
     release_date: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
     #[serde(default)]
     resume_point: Option<WireResumePoint>,
@@ -963,7 +975,7 @@ struct WireAudiobookRef {
     name: String,
     #[serde(default)]
     publisher: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
 }
 
@@ -983,7 +995,7 @@ struct WireChapter {
     chapter_number: Option<u32>,
     #[serde(default)]
     is_playable: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
     #[serde(default)]
     resume_point: Option<WireResumePoint>,
@@ -999,9 +1011,9 @@ struct WireAudiobook {
     uri: Option<String>,
     #[serde(default)]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     authors: Vec<WireNamed>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     narrators: Vec<WireNamed>,
     #[serde(default)]
     publisher: String,
@@ -1011,9 +1023,9 @@ struct WireAudiobook {
     explicit: bool,
     #[serde(default)]
     edition: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     languages: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     images: Vec<WireImage>,
     #[serde(default)]
     total_chapters: Option<u32>,
@@ -1035,7 +1047,7 @@ struct WireSavedAudiobook {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct WireRecentlyPlayed {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     items: Vec<WirePlayHistory>,
 }
 
@@ -1051,19 +1063,19 @@ struct WirePlayHistory {
 struct WireQueue {
     #[serde(default)]
     currently_playing: Option<WireTrack>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     queue: Vec<WireTrack>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct WireArtistAlbums {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     items: Vec<WireAlbum>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct WireTopTracks {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     tracks: Vec<WireTrack>,
 }
 
@@ -1269,8 +1281,13 @@ impl ApiClient {
         let items = self.get_paged("/me/tracks", &[("market", self.config().market.clone())])?;
         let mut tracks = Vec::with_capacity(items.len());
         for item in items {
-            let saved: WireSavedTrack = serde_json::from_value(item)
-                .map_err(|e| SpotifyError::Parse(format!("saved track: {e}")))?;
+            let saved: WireSavedTrack = match serde_json::from_value(item) {
+                Ok(saved) => saved,
+                Err(err) => {
+                    eprintln!("spline: skipping unreadable saved track: {err}");
+                    continue;
+                }
+            };
             if let Some(track) = saved.track.as_ref() {
                 let added = saved.added_at.as_deref().and_then(parse_rfc3339_ms);
                 tracks.push(to_track(track, None, added, Some(true)));
@@ -1311,12 +1328,18 @@ impl ApiClient {
     }
 
     /// User's playlists (owned, followed, and collaborative).
+    /// One unreadable playlist is skipped so the rest of the library still loads.
     pub fn playlists(&self, me_id: &str) -> SpotifyResult<Vec<Playlist>> {
         let items = self.get_paged("/me/playlists", &[])?;
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            let wire: WirePlaylist = serde_json::from_value(item)
-                .map_err(|e| SpotifyError::Parse(format!("playlist: {e}")))?;
+            let wire: WirePlaylist = match serde_json::from_value(item) {
+                Ok(wire) => wire,
+                Err(err) => {
+                    eprintln!("spline: skipping unreadable playlist: {err}");
+                    continue;
+                }
+            };
             out.push(wire.to_playlist(Some(me_id), None));
         }
         Ok(out)
@@ -1327,8 +1350,13 @@ impl ApiClient {
         let items = self.get_paged("/me/albums", &[])?;
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            let saved: WireSavedAlbum = serde_json::from_value(item)
-                .map_err(|e| SpotifyError::Parse(format!("saved album: {e}")))?;
+            let saved: WireSavedAlbum = match serde_json::from_value(item) {
+                Ok(saved) => saved,
+                Err(err) => {
+                    eprintln!("spline: skipping unreadable saved album: {err}");
+                    continue;
+                }
+            };
             if let Some(album) = saved.album.as_ref() {
                 out.push(album.to_album(Some(true)));
             }

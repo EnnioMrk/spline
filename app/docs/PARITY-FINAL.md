@@ -389,9 +389,9 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.2.6 suite: 242 passed; see the v0.2.6 hotfix addendum); release
+(current v0.2.7 suite: 253 passed; see the v0.2.7 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.2.6 set: 156 script
+`docs/screenshots/` (2 harness shots kept; current v0.2.7 set: 156 script
 shots, 158 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
@@ -672,3 +672,40 @@ prove the fetch path); a failed cover stays a placeholder until restart.
 existing `site/download/` binaries and `SHA256SUMS` were not modified. The
 v0.2.5 size/SHA-256 labels are marked stale placeholders to refresh after the
 v0.2.6 CI artifacts are attached. No Worker deploy, no commit or push.
+
+# Strand s24+s25 hotfix addendum — v0.2.7
+
+Date: 2026-12-25. Version bumped 0.2.6 -> 0.2.7 in `Cargo.toml`/`Cargo.lock`
+for s24+s25 user bug fixes: `play_uri` plays directly through the local
+librespot engine (no Web API device transfer, so no “Device not found”), local
+controls dispatch engine commands, and engine startup/shutdown is ordered,
+panic-safe, and has an audio-output preflight with `FailingSink`; library wire
+fields tolerate JSON null and skip bad playlist/track/album items; search is
+centered/autofocused with 160 ms debounce, visible previous results, and a
+latest-wins worker queue (track search via internal `searchDesktop`, 60 s
+cache, `SPLINE_INTERNAL_SEARCH` override); the left rail loads playlists on
+every route from cached/partial library data with wheel+inertia scroll and
+placeholder covers. Release binary rebuilt.
+
+Honest limits: real macOS/CoreAudio playback, real Connect registration, real
+Spotify search latency/runtime parse shapes are live-untested; an in-flight
+search request cannot be cancelled.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(253 tests passed, 0 failed), `cargo build --release -p spline-app`,
+`cargo fmt --all -- --check`, `scripts/slow-server-check.sh` PASS (home
+warmup max 169.86 ms, library warmup max 91.00 ms, settled max 51.54 ms,
+0 settled frames over 100 ms), `scripts/rate-limit-check.sh` PASS (persistent
+429 `Retry-After: 59` for 71 s: 1 request, hold sticky at 0 s, settled max
+53.68 ms, 0 over 100 ms), and `bash scripts/screenshots.sh docs/screenshots
+./target/release/spline` (156 ok, 0 ERR, 158 PNGs; About shows
+Version 0.2.7; search and library-error rail visually checked).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`
+updated to 0.2.7 / 253 tests, with the v0.2.4 re-login note kept prominent
+and the v0.2.7 playback/parse/search/rail note plus honest limits added.
+19 of 20 site shots whose bytes changed were refreshed (1 unchanged);
+`provenance.json` updated to v0.2.7. Download file names are unchanged; the
+existing `site/download/` binaries and `SHA256SUMS` were not modified. The
+v0.2.6 size/SHA-256 labels are marked stale placeholders to refresh after the
+v0.2.7 CI artifacts are attached. No Worker deploy, no commit or push.

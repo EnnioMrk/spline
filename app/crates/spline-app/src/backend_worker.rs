@@ -27,10 +27,17 @@ pub fn is_loading_error(err: &str) -> bool {
 
 type Job = Box<dyn FnOnce(&mut Box<dyn Backend>, &Arc<Mutex<Shared>>) + Send>;
 
+struct SearchJob {
+    key: String,
+    root: bool,
+    job: Job,
+}
+
 enum Message {
     Command(Job),
     Tick(u64),
     Prefetch(Job),
+    Search(SearchJob),
 }
 
 struct CacheEntry {
@@ -321,7 +328,12 @@ impl WorkerBackend {
                 let res = fetch(&**backend);
                 store_result(&shared, &key_worker, epoch, res, after);
             });
-            let _ = self.tx.send(Message::Prefetch(job));
+            if key.starts_with("search:") {
+                let root = is_root_search_key(&key);
+                let _ = self.tx.send(Message::Search(SearchJob { key, root, job }));
+            } else {
+                let _ = self.tx.send(Message::Prefetch(job));
+            }
         }
         match cached {
             Some(Ok(value)) => Ok(value),
@@ -396,6 +408,46 @@ const TICK_MIN_WALL: Duration = Duration::from_millis(250);
 const MAX_PENDING_TICK_MS: u64 = 5_000;
 const PREFETCHES_PER_TICK: u32 = 4;
 
+/// True for a root search page key (offset 0). Key shape is
+/// `search:{query}|{filter}|{offset}|{limit}`.
+fn is_root_search_key(key: &str) -> bool {
+    key.rsplit('|').nth(1) == Some("0")
+}
+
+/// Clear the loading marker of a dropped search job so a later request for
+/// that query can enqueue a fresh fetch instead of waiting forever.
+fn cancel_search_cache_entry(shared: &Arc<Mutex<Shared>>, key: &str) {
+    let mut state = lock(shared);
+    let remove = match state.entries.get_mut(key) {
+        Some(entry) if entry.loading => {
+            entry.loading = false;
+            entry.value.is_none()
+        }
+        _ => false,
+    };
+    if remove {
+        state.entries.remove(key);
+    }
+}
+
+/// Queue a search job with latest-wins coalescing for root queries.
+fn enqueue_search_job(
+    pending: &mut VecDeque<SearchJob>,
+    shared: &Arc<Mutex<Shared>>,
+    job: SearchJob,
+) {
+    if job.root {
+        while let Some(old) = pending.pop_front() {
+            cancel_search_cache_entry(shared, &old.key);
+        }
+        pending.push_back(job);
+    } else if pending.iter().any(|queued| queued.root) {
+        cancel_search_cache_entry(shared, &job.key);
+    } else {
+        pending.push_back(job);
+    }
+}
+
 fn add_tick_time(pending_tick_ms: &mut u64, elapsed_ms: u64) {
     *pending_tick_ms = pending_tick_ms
         .saturating_add(elapsed_ms)
@@ -417,6 +469,7 @@ fn run_due_tick(
 fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiver<Message>) {
     let mut backend = backend;
     let mut pending_prefetch: VecDeque<Job> = VecDeque::new();
+    let mut pending_search: VecDeque<SearchJob> = VecDeque::new();
     let mut pending_tick_ms = 0u64;
     let mut last_queue_sync = Instant::now();
     let mut last_tick_run = Instant::now()
@@ -424,8 +477,8 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
         .unwrap_or_else(Instant::now);
     let mut prefetches_since_tick = 0u32;
     loop {
-        // Drain pending messages. Commands run first. Ticks coalesce and
-        // prefetches wait in FIFO order.
+        // Drain pending messages. Commands run first. Ticks coalesce, search
+        // jobs coalesce latest-wins, and other prefetches wait in FIFO order.
         loop {
             match rx.try_recv() {
                 Ok(Message::Command(job)) => {
@@ -439,9 +492,12 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
                     add_tick_time(&mut pending_tick_ms, elapsed_ms);
                 }
                 Ok(Message::Prefetch(job)) => pending_prefetch.push_back(job),
+                Ok(Message::Search(job)) => {
+                    enqueue_search_job(&mut pending_search, &shared, job);
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    if pending_prefetch.is_empty() {
+                    if pending_prefetch.is_empty() && pending_search.is_empty() {
                         return;
                     }
                     break;
@@ -449,9 +505,30 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
             }
         }
 
-        // Prefetch jobs (home, library, profile, search, route data) always
-        // have priority over coalesced ticks. Ticks from the UI can arrive
-        // every frame, so a tick-first schedule can starve them forever.
+        // Search runs before background prefetches so a typed query is not
+        // stuck behind home/library/cover-adjacent route work.
+        if let Some(job) = pending_search.pop_front() {
+            (job.job)(&mut backend, &shared);
+            sync_player(&backend, &shared);
+            prefetches_since_tick = prefetches_since_tick.saturating_add(1);
+            let tick_due =
+                pending_tick_ms >= TICK_MIN_MS && last_tick_run.elapsed() >= TICK_MIN_WALL;
+            if tick_due && prefetches_since_tick >= PREFETCHES_PER_TICK {
+                prefetches_since_tick = 0;
+                run_due_tick(
+                    &mut backend,
+                    &shared,
+                    &mut pending_tick_ms,
+                    &mut last_tick_run,
+                    &mut last_queue_sync,
+                );
+            }
+            continue;
+        }
+
+        // Prefetch jobs (home, library, profile, route data) have priority
+        // over coalesced ticks. Ticks from the UI can arrive every frame, so a
+        // tick-first schedule can starve them forever.
         if let Some(job) = pending_prefetch.pop_front() {
             job(&mut backend, &shared);
             sync_player(&backend, &shared);
@@ -509,9 +586,12 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
                 add_tick_time(&mut pending_tick_ms, elapsed_ms);
             }
             Ok(Message::Prefetch(job)) => pending_prefetch.push_back(job),
+            Ok(Message::Search(job)) => {
+                enqueue_search_job(&mut pending_search, &shared, job);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                if pending_prefetch.is_empty() {
+                if pending_prefetch.is_empty() && pending_search.is_empty() {
                     return;
                 }
             }
@@ -2439,6 +2519,7 @@ mod tests {
         rate_gate: Option<RateLimitGate>,
         home_calls: Option<Arc<AtomicUsize>>,
         recover_home: Option<Arc<AtomicBool>>,
+        search_log: Option<Arc<Mutex<Vec<String>>>>,
     }
 
     impl SlowBackend {
@@ -2452,7 +2533,13 @@ mod tests {
                 rate_gate: None,
                 home_calls: None,
                 recover_home: None,
+                search_log: None,
             }
+        }
+
+        fn with_search_log(mut self, log: Arc<Mutex<Vec<String>>>) -> Self {
+            self.search_log = Some(log);
+            self
         }
 
         fn with_slow_tick(mut self, tick_delay: Duration, ticks: Arc<AtomicUsize>) -> Self {
@@ -2701,16 +2788,19 @@ mod tests {
 
         fn search_page(
             &self,
-            _query: &str,
+            query: &str,
             _filter: &str,
             _offset: u32,
             _limit: u32,
         ) -> BackendResult<SearchResultSet> {
             thread::sleep(self.delay);
+            if let Some(log) = &self.search_log {
+                log.lock().expect("search log").push(query.to_string());
+            }
             Ok(SearchResultSet {
                 items: vec![],
                 partial_warning: None,
-                source: Some("slow-test".into()),
+                source: Some(format!("slow:{query}")),
             })
         }
 
@@ -3052,6 +3142,102 @@ mod tests {
             Ok(_) => true,
             Err(err) if is_loading_error(&err) => false,
             Err(err) => panic!("{name} prefetch failed: {err}"),
+        }
+    }
+
+    #[test]
+    fn worker_coalesces_rapid_search_queries_to_latest() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let worker = WorkerBackend::spawn(Box::new(
+            SlowBackend::new(Duration::from_millis(80), true).with_search_log(Arc::clone(&log)),
+        ));
+
+        // Start one search so the worker is busy, then queue many stale root
+        // queries and the latest query while old work is still in flight.
+        assert!(is_loading_error(
+            &worker.search_page("first", "all", 0, 10).unwrap_err()
+        ));
+        thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        for i in 0..12 {
+            let query = format!("stale-{i}");
+            assert!(is_loading_error(
+                &worker.search_page(&query, "all", 0, 10).unwrap_err()
+            ));
+        }
+        assert!(is_loading_error(
+            &worker.search_page("latest", "all", 0, 10).unwrap_err()
+        ));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match worker.search_page("latest", "all", 0, 10) {
+                Ok(result) => {
+                    assert_eq!(result.source.as_deref(), Some("slow:latest"));
+                    break;
+                }
+                Err(err) if is_loading_error(&err) => {}
+                Err(err) => panic!("latest search failed: {err}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "latest search did not resolve in time"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "latest search was blocked by stale queue for {elapsed:?}"
+        );
+
+        let entries = log.lock().expect("search log").clone();
+        assert!(
+            !entries.iter().any(|query| query.starts_with("stale-")),
+            "stale search jobs ran before the latest query: {entries:?}"
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|query| query.as_str() == "latest")
+                .count(),
+            1,
+            "latest query must run exactly once despite repeated polls: {entries:?}"
+        );
+
+        // A fresh query is served from the cache without another backend call.
+        let cached = worker
+            .search_page("latest", "all", 0, 10)
+            .expect("cached search result");
+        assert_eq!(cached.source.as_deref(), Some("slow:latest"));
+        assert_eq!(
+            log.lock()
+                .expect("search log")
+                .iter()
+                .filter(|query| query.as_str() == "latest")
+                .count(),
+            1
+        );
+
+        // A dropped stale query is not left stuck in the loading state.
+        assert!(is_loading_error(
+            &worker.search_page("stale-11", "all", 0, 10).unwrap_err()
+        ));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match worker.search_page("stale-11", "all", 0, 10) {
+                Ok(result) => {
+                    assert_eq!(result.source.as_deref(), Some("slow:stale-11"));
+                    break;
+                }
+                Err(err) if is_loading_error(&err) => {}
+                Err(err) => panic!("dropped search query stayed failed: {err}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "dropped search query stayed loading forever"
+            );
+            thread::sleep(Duration::from_millis(5));
         }
     }
 

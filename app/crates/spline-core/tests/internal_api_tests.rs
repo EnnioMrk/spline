@@ -1362,3 +1362,98 @@ fn token_refreshes_before_expiry_and_user_token_has_get_access_token_fallback() 
     );
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
+
+#[test]
+fn search_desktop_null_fields_map_to_empty_track_fields() {
+    let value = json!({
+        "data": {
+            "searchV2": {
+                "tracksV2": {
+                    "items": [
+                        {
+                            "item": {
+                                "data": {
+                                    "__typename": "Track",
+                                    "uri": "spotify:track:t1",
+                                    "name": "No Artists",
+                                    "artists": null,
+                                    "albumOfTrack": null,
+                                    "duration": null,
+                                    "contentRating": null,
+                                    "playability": null
+                                }
+                            }
+                        },
+                        null
+                    ]
+                }
+            }
+        }
+    });
+    let tracks = map_search_desktop_tracks(&value);
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].name, "No Artists");
+    assert_eq!(tracks[0].artists, Vec::new());
+    assert_eq!(tracks[0].album.uri, "");
+    assert_eq!(tracks[0].duration_ms, 0);
+    assert_eq!(
+        map_search_desktop_tracks(&json!({
+            "data": { "searchV2": { "tracksV2": { "items": null } } }
+        })),
+        Vec::new()
+    );
+}
+
+#[test]
+fn internal_track_search_caches_results_and_does_not_remint_tokens() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("search-cache");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    );
+    let mut cfg = test_config(&base);
+    cfg.prefer_internal_search = true;
+    let backend = RealBackend::with_config(cfg, Some(store.clone())).with_internal(internal);
+
+    let first = backend.search_page("creep", "songs", 0, 10).unwrap();
+    assert_eq!(first.source.as_deref(), Some("spotify-internal"));
+    assert_eq!(first.items.len(), 4);
+    let pathfinder_calls = || {
+        server
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == "/pathfinder/v2/query")
+            .count()
+    };
+    assert_eq!(pathfinder_calls(), 1, "one request per search");
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 1);
+    assert_eq!(state.clienttokens.load(Ordering::SeqCst), 1);
+    assert!(server.requests().iter().all(|r| r.path != "/v1/search"));
+
+    let cached = backend.search_page("creep", "songs", 0, 10).unwrap();
+    assert_eq!(cached, first);
+    assert_eq!(pathfinder_calls(), 1, "cached search makes no request");
+
+    let second = backend.search_page("radiohead", "songs", 0, 10).unwrap();
+    assert_eq!(second.items.len(), 4);
+    assert_eq!(pathfinder_calls(), 2);
+    assert_eq!(
+        state.tokens.load(Ordering::SeqCst),
+        1,
+        "the anonymous token is reused across searches"
+    );
+    assert_eq!(
+        state.clienttokens.load(Ordering::SeqCst),
+        1,
+        "the client token is reused across searches"
+    );
+
+    let users = backend.search_page("spotify", "users", 0, 10).unwrap();
+    assert_eq!(users.items[0].kind, "user");
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 1);
+    assert_eq!(state.html.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}

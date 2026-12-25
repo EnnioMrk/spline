@@ -30,7 +30,9 @@ use crate::spotify::internal::InternalClient;
 use crate::spotify::internal_api;
 use crate::spotify::lyrics::{self, LyricsService};
 #[cfg(feature = "streaming")]
-use crate::spotify::streaming::{EngineQueuePushEntry, EngineQueueSnapshot, StreamingEngine};
+use crate::spotify::streaming::{
+    EngineQueuePushEntry, EngineQueueSnapshot, EngineStatus, StreamingEngine,
+};
 use crate::storage::{FileSecretStore, MemorySecretStore, SecretStore};
 
 const REMOTE_POLL: Duration = Duration::from_millis(1000);
@@ -44,6 +46,118 @@ const BROWSE_CACHE_TTL: Duration = Duration::from_mins(15);
 const PROFILE_CACHE_TTL: Duration = Duration::from_mins(5);
 const LONG_CACHE_TTL: Duration = Duration::from_hours(24);
 const FRIEND_CACHE_TTL: Duration = Duration::from_secs(30);
+const SEARCH_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[cfg(feature = "streaming")]
+trait EngineBackend: Send {
+    fn device_id(&self) -> String;
+    fn status(&self) -> EngineStatus;
+    fn play_queue(
+        &self,
+        uris: Vec<String>,
+        start_index: usize,
+        start_playing: bool,
+    ) -> SpotifyResult<()>;
+    fn push_set_queue(
+        &self,
+        next: Vec<EngineQueuePushEntry>,
+        prev: Vec<EngineQueuePushEntry>,
+        queue_revision: String,
+    ) -> SpotifyResult<()>;
+    fn pause(&self) -> SpotifyResult<()>;
+    fn resume(&self) -> SpotifyResult<()>;
+    fn next(&self) -> SpotifyResult<()>;
+    fn previous(&self) -> SpotifyResult<()>;
+    fn seek(&self, position_ms: u64) -> SpotifyResult<()>;
+    fn set_volume(&self, volume: f64) -> SpotifyResult<()>;
+    fn set_shuffle(&self, on: bool) -> SpotifyResult<()>;
+    fn set_repeat(&self, mode: &str) -> SpotifyResult<()>;
+    fn set_audio_settings(&mut self, settings: AudioSettings);
+    fn prefetch_tracks(&mut self, uris: Vec<String>) -> SpotifyResult<u32>;
+    fn shutdown(&mut self);
+}
+
+#[cfg(feature = "streaming")]
+impl EngineBackend for StreamingEngine {
+    fn device_id(&self) -> String {
+        StreamingEngine::device_id(self).to_string()
+    }
+
+    fn status(&self) -> EngineStatus {
+        StreamingEngine::status(self)
+    }
+
+    fn play_queue(
+        &self,
+        uris: Vec<String>,
+        start_index: usize,
+        start_playing: bool,
+    ) -> SpotifyResult<()> {
+        StreamingEngine::play_queue(self, uris, start_index, start_playing)
+    }
+
+    fn push_set_queue(
+        &self,
+        next: Vec<EngineQueuePushEntry>,
+        prev: Vec<EngineQueuePushEntry>,
+        queue_revision: String,
+    ) -> SpotifyResult<()> {
+        StreamingEngine::push_set_queue(self, next, prev, queue_revision)
+    }
+
+    fn pause(&self) -> SpotifyResult<()> {
+        StreamingEngine::pause(self)
+    }
+
+    fn resume(&self) -> SpotifyResult<()> {
+        StreamingEngine::resume(self)
+    }
+
+    fn next(&self) -> SpotifyResult<()> {
+        StreamingEngine::next(self)
+    }
+
+    fn previous(&self) -> SpotifyResult<()> {
+        StreamingEngine::previous(self)
+    }
+
+    fn seek(&self, position_ms: u64) -> SpotifyResult<()> {
+        StreamingEngine::seek(self, position_ms)
+    }
+
+    fn set_volume(&self, volume: f64) -> SpotifyResult<()> {
+        StreamingEngine::set_volume(self, volume)
+    }
+
+    fn set_shuffle(&self, on: bool) -> SpotifyResult<()> {
+        StreamingEngine::set_shuffle(self, on)
+    }
+
+    fn set_repeat(&self, mode: &str) -> SpotifyResult<()> {
+        StreamingEngine::set_repeat(self, mode)
+    }
+
+    fn set_audio_settings(&mut self, settings: AudioSettings) {
+        StreamingEngine::set_audio_settings(self, settings);
+    }
+
+    fn prefetch_tracks(&mut self, uris: Vec<String>) -> SpotifyResult<u32> {
+        StreamingEngine::prefetch_tracks(self, uris)
+    }
+
+    fn shutdown(&mut self) {
+        StreamingEngine::shutdown(self);
+    }
+}
+
+#[cfg(feature = "streaming")]
+#[derive(Clone, Debug)]
+struct LocalPlayPlan {
+    context_uri: String,
+    context_name: String,
+    tracks: Vec<Track>,
+    start_index: usize,
+}
 
 struct BackendState {
     player: PlaybackState,
@@ -63,6 +177,7 @@ struct BackendState {
     saved_episode_uris: HashSet<String>,
     saved_audiobook_uris: HashSet<String>,
     local_tracks: Vec<Track>,
+    track_cache: HashMap<String, Track>,
     devices: Vec<Device>,
     context_names: HashMap<String, String>,
     last_volume: f64,
@@ -114,6 +229,7 @@ impl BackendState {
             saved_episode_uris: HashSet::new(),
             saved_audiobook_uris: HashSet::new(),
             local_tracks: Vec::new(),
+            track_cache: HashMap::new(),
             devices: Vec::new(),
             context_names: HashMap::new(),
             last_volume: 0.72,
@@ -146,6 +262,7 @@ impl BackendState {
         self.saved_episode_uris.clear();
         self.saved_audiobook_uris.clear();
         self.local_tracks.clear();
+        self.track_cache.clear();
         self.devices.clear();
         self.context_names.clear();
         self.engine_seq = 0;
@@ -162,6 +279,7 @@ struct InternalCache {
     profiles: HashMap<String, (Instant, UserProfile)>,
     panels: HashMap<String, (Instant, NpvPanel)>,
     friends: Option<(Instant, Vec<FriendActivity>)>,
+    search: HashMap<(String, String, u32, u32), (Instant, SearchResultSet)>,
 }
 
 impl InternalCache {
@@ -174,6 +292,7 @@ impl InternalCache {
         self.profiles.clear();
         self.panels.clear();
         self.friends = None;
+        self.search.clear();
     }
 }
 
@@ -196,7 +315,7 @@ pub struct RealBackend {
     login_task: Option<LoginTask>,
     queue_visible: AtomicBool,
     #[cfg(feature = "streaming")]
-    engine: Option<StreamingEngine>,
+    engine: Option<Box<dyn EngineBackend>>,
     local_audio: LocalPlayer,
 }
 
@@ -401,7 +520,7 @@ impl RealBackend {
     fn target_device(&self) -> Option<String> {
         #[cfg(feature = "streaming")]
         {
-            self.engine.as_ref().map(|e| e.device_id().to_string())
+            self.engine.as_ref().map(|e| e.device_id())
         }
         #[cfg(not(feature = "streaming"))]
         {
@@ -425,12 +544,19 @@ impl RealBackend {
                     (st.audio_settings.clone(), st.cache_path.clone())
                 };
                 let cache = cache_path.as_deref().map(PathBuf::from);
+                eprintln!(
+                    "spline: playback: starting local streaming engine (cache={})",
+                    cache.is_some()
+                );
                 match StreamingEngine::start(&self.config, &self.auth, &settings, cache) {
-                    Ok(engine) => self.engine = Some(engine),
-                    Err(err) => return Err(err.to_string()),
+                    Ok(engine) => self.engine = Some(Box::new(engine)),
+                    Err(err) => {
+                        eprintln!("spline: playback: engine start error: {err}");
+                        return Err(err.to_string());
+                    }
                 }
             }
-            Ok(self.engine.as_ref().map(|e| e.device_id().to_string()))
+            Ok(self.engine.as_ref().map(|e| e.device_id()))
         }
         #[cfg(not(feature = "streaming"))]
         {
@@ -446,6 +572,7 @@ impl RealBackend {
         #[cfg(feature = "streaming")]
         {
             if let Some(mut engine) = self.engine.take() {
+                eprintln!("spline: playback: shutting down local engine");
                 engine.shutdown();
             }
         }
@@ -530,10 +657,12 @@ impl RealBackend {
         let mut resolved = None;
         if status.track_uri != current_uri {
             if let Some(uri) = status.track_uri.as_deref() {
-                if let Some(id) = track_id_from_uri(uri) {
-                    if let Ok(track) = self.api.track(id) {
-                        resolved = track;
-                    }
+                let cached = self.lock().track_cache.get(uri).cloned();
+                resolved = cached.or_else(|| self.resolve_engine_track(uri));
+                if let Some(track) = resolved.as_ref() {
+                    self.lock()
+                        .track_cache
+                        .insert(uri.to_string(), track.clone());
                 }
             }
         }
@@ -554,6 +683,21 @@ impl RealBackend {
         }
         st.player_valid = true;
         true
+    }
+
+    #[cfg(feature = "streaming")]
+    fn resolve_engine_track(&self, uri: &str) -> Option<Track> {
+        if let Some(id) = track_id_from_uri(uri) {
+            return self.api.track(id).ok().flatten();
+        }
+        if let Some(id) = uri.strip_prefix("spotify:episode:") {
+            return self
+                .api
+                .episode(id)
+                .ok()
+                .map(|details| episode_to_track(&details.episode));
+        }
+        None
     }
 
     #[cfg(not(feature = "streaming"))]
@@ -922,6 +1066,83 @@ impl RealBackend {
         false
     }
 
+    fn search_cache_get(
+        &self,
+        query: &str,
+        filter: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Option<SearchResultSet> {
+        let key = (
+            query.trim().to_ascii_lowercase(),
+            filter.to_ascii_lowercase(),
+            offset,
+            limit,
+        );
+        let cache = self
+            .internal_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (at, value) = cache.search.get(&key)?;
+        if at.elapsed() < SEARCH_CACHE_TTL {
+            Some(value.clone())
+        } else {
+            None
+        }
+    }
+
+    fn search_cache_put(
+        &self,
+        query: &str,
+        filter: &str,
+        offset: u32,
+        limit: u32,
+        value: &SearchResultSet,
+    ) {
+        let key = (
+            query.trim().to_ascii_lowercase(),
+            filter.to_ascii_lowercase(),
+            offset,
+            limit,
+        );
+        self.internal_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .search
+            .insert(key, (Instant::now(), value.clone()));
+    }
+
+    fn search_internal_tracks(
+        &self,
+        query: &str,
+        offset: u32,
+        limit: u32,
+    ) -> BackendResult<SearchResultSet> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(SearchResultSet {
+                items: vec![],
+                partial_warning: None,
+                source: Some("spotify-internal".into()),
+            });
+        }
+        let variables = internal_api::search_desktop_variables(q, offset, limit);
+        let value = map_err(
+            self.internal
+                .persisted_query("searchDesktop", variables, false),
+        )?;
+        let tracks = internal_api::map_search_desktop_tracks(&value);
+        let items = tracks
+            .iter()
+            .map(crate::spotify::api::search_track_item)
+            .collect();
+        Ok(SearchResultSet {
+            items,
+            partial_warning: None,
+            source: Some("spotify-internal".into()),
+        })
+    }
+
     fn fetch_library_state(&self) -> SpotifyResult<LibraryData> {
         let me = self.me_id()?;
         let (data, tracks) = self.api.library_snapshot(&me)?;
@@ -1051,6 +1272,172 @@ impl RealBackend {
             bare_id(id, "track")
         }
     }
+
+    #[cfg(feature = "streaming")]
+    fn resolve_context_tracks(&self, uri: &str) -> BackendResult<(Vec<Track>, String)> {
+        if uri == "spotify:collection:tracks"
+            || uri == "spotify:liked"
+            || uri == "spotify:collection:liked"
+        {
+            let tracks = map_err(self.api.saved_tracks())?;
+            if tracks.is_empty() {
+                return Err("No liked songs to play".into());
+            }
+            return Ok((tracks, "Liked Songs".into()));
+        }
+        if let Some(id) = uri.strip_prefix("spotify:playlist:") {
+            let details = map_err(self.api.playlist_get(bare_id(id, "playlist"), None))?;
+            if details.track_list.is_empty() {
+                return Err("This playlist has no tracks to play".into());
+            }
+            return Ok((details.track_list, details.playlist.name));
+        }
+        if let Some(id) = uri.strip_prefix("spotify:album:") {
+            let details = map_err(self.api.album_details(bare_id(id, "album")))?;
+            if details.track_list.is_empty() {
+                return Err("This album has no tracks to play".into());
+            }
+            return Ok((details.track_list, details.album.name));
+        }
+        if let Some(id) = uri.strip_prefix("spotify:artist:") {
+            let details = map_err(self.api.artist_details(bare_id(id, "artist")))?;
+            if details.popular_tracks.is_empty() {
+                return Err("This artist has no playable tracks".into());
+            }
+            return Ok((details.popular_tracks, details.artist.name));
+        }
+        if let Some(id) = uri.strip_prefix("spotify:show:") {
+            let details = map_err(self.api.show_details(bare_id(id, "show")))?;
+            let tracks: Vec<Track> = details.episodes.iter().map(episode_to_track).collect();
+            if tracks.is_empty() {
+                return Err("This show has no episodes to play".into());
+            }
+            return Ok((tracks, details.show.name));
+        }
+        if let Some(id) = uri.strip_prefix("spotify:audiobook:") {
+            let details = map_err(self.api.audiobook_details(bare_id(id, "audiobook")))?;
+            let tracks: Vec<Track> = details.chapters.iter().map(chapter_to_track).collect();
+            if tracks.is_empty() {
+                return Err("This audiobook has no chapters to play".into());
+            }
+            return Ok((tracks, details.audiobook.name));
+        }
+        Err(format!("Unsupported playback context: {uri}"))
+    }
+
+    #[cfg(feature = "streaming")]
+    fn single_track_placeholder(&self, uri: &str) -> Track {
+        self.lock()
+            .track_cache
+            .get(uri)
+            .cloned()
+            .unwrap_or_else(|| placeholder_track_for_uri(uri))
+    }
+
+    #[cfg(feature = "streaming")]
+    fn resolve_local_play_plan(
+        &self,
+        uri: &str,
+        context: Option<&str>,
+    ) -> BackendResult<LocalPlayPlan> {
+        let normalized = if uri.starts_with("spotify:") {
+            uri.to_string()
+        } else {
+            normalize_track_uri(uri)
+        };
+        let is_collection = normalized == "spotify:collection:tracks"
+            || normalized == "spotify:liked"
+            || normalized == "spotify:collection:liked";
+        let is_context = normalized.starts_with("spotify:playlist:")
+            || normalized.starts_with("spotify:album:")
+            || normalized.starts_with("spotify:artist:")
+            || normalized.starts_with("spotify:show:")
+            || normalized.starts_with("spotify:audiobook:");
+        if is_collection || is_context {
+            let (tracks, name) = self.resolve_context_tracks(&normalized)?;
+            return Ok(LocalPlayPlan {
+                context_uri: normalized,
+                context_name: name,
+                tracks,
+                start_index: 0,
+            });
+        }
+        let is_item = normalized.starts_with("spotify:track:")
+            || normalized.starts_with("spotify:episode:")
+            || normalized.starts_with("spotify:chapter:");
+        if !is_item {
+            return Err(format!("Unsupported playback URI: {uri}"));
+        }
+        let context = context.map(str::trim).filter(|c| !c.is_empty());
+        if let Some(ctx) = context {
+            if let Ok((tracks, name)) = self.resolve_context_tracks(ctx) {
+                if let Some(start_index) = tracks.iter().position(|track| track.uri == normalized) {
+                    return Ok(LocalPlayPlan {
+                        context_uri: ctx.to_string(),
+                        context_name: name,
+                        tracks,
+                        start_index,
+                    });
+                }
+            }
+        }
+        let track = self.single_track_placeholder(&normalized);
+        Ok(LocalPlayPlan {
+            context_uri: context.unwrap_or(&normalized).to_string(),
+            context_name: String::new(),
+            tracks: vec![track],
+            start_index: 0,
+        })
+    }
+
+    #[cfg(feature = "streaming")]
+    fn apply_local_play_plan(&mut self, plan: LocalPlayPlan) {
+        let mut st = self.lock();
+        for track in &plan.tracks {
+            st.track_cache.insert(track.uri.clone(), track.clone());
+        }
+        let current_track = plan.tracks.get(plan.start_index).cloned();
+        st.player.paused = false;
+        st.player.loading = false;
+        st.player.buffering = false;
+        st.player.progress_ms = 0;
+        if let Some(track) = current_track.as_ref() {
+            st.player.track = Some(track.clone());
+            st.player.duration_ms = track.duration_ms;
+        }
+        st.player.context = Some(PlaybackContext {
+            uri: plan.context_uri.clone(),
+            name: plan.context_name.clone(),
+            kind: context_kind(&plan.context_uri),
+        });
+        let entry = |index: usize, track: &Track| {
+            QueueEntry::new(
+                format!("queue-{index}-{}", track.id),
+                track.clone(),
+                PROVIDER_CONTEXT,
+            )
+        };
+        let current = current_track
+            .as_ref()
+            .map(|track| entry(plan.start_index, track));
+        let previous: Vec<QueueEntry> = plan.tracks[..plan.start_index]
+            .iter()
+            .enumerate()
+            .rev()
+            .take(20)
+            .map(|(index, track)| entry(index, track))
+            .collect();
+        let next: Vec<QueueEntry> = plan.tracks[plan.start_index.saturating_add(1)..]
+            .iter()
+            .enumerate()
+            .map(|(offset, track)| entry(plan.start_index + 1 + offset, track))
+            .collect();
+        st.queue_overlay
+            .seed(current, previous, next, plan.context_uri, plan.context_name);
+        st.queue = st.queue_overlay.to_queue_state(true);
+        st.queue_valid = true;
+        st.last_queue_poll = Some(Instant::now());
+    }
 }
 
 #[cfg(feature = "streaming")]
@@ -1064,6 +1451,109 @@ fn is_placeholder_context(uri: &str) -> bool {
 fn normalize_track_uri(input: &str) -> String {
     let trimmed = input.trim();
     format!("spotify:track:{}", bare_id(trimmed, "track"))
+}
+
+#[cfg(feature = "streaming")]
+fn context_kind(uri: &str) -> String {
+    if uri == "spotify:collection:tracks" {
+        return "playlist".into();
+    }
+    uri.split(':')
+        .nth(1)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or("context")
+        .to_string()
+}
+
+#[cfg(feature = "streaming")]
+fn placeholder_track_for_uri(uri: &str) -> Track {
+    let id = uri.rsplit(':').next().unwrap_or(uri).to_string();
+    Track {
+        id,
+        uri: uri.to_string(),
+        name: String::new(),
+        artists: Vec::new(),
+        album: TrackAlbum {
+            id: String::new(),
+            uri: String::new(),
+            name: String::new(),
+            cover: String::new(),
+        },
+        cover: String::new(),
+        duration_ms: 0,
+        explicit: false,
+        is_local: false,
+        is_playable: true,
+        added_at: None,
+        popularity: None,
+        is_liked: None,
+    }
+}
+
+#[cfg(feature = "streaming")]
+fn episode_to_track(episode: &Episode) -> Track {
+    Track {
+        id: episode.id.clone(),
+        uri: episode.uri.clone(),
+        name: episode.name.clone(),
+        artists: vec![ArtistRef {
+            id: episode.show_id.clone(),
+            uri: format!("spotify:show:{}", episode.show_id),
+            name: if episode.publisher.is_empty() {
+                episode.show_name.clone()
+            } else {
+                episode.publisher.clone()
+            },
+            avatar: None,
+        }],
+        album: TrackAlbum {
+            id: episode.show_id.clone(),
+            uri: format!("spotify:show:{}", episode.show_id),
+            name: episode.show_name.clone(),
+            cover: episode.cover.clone(),
+        },
+        cover: episode.cover.clone(),
+        duration_ms: episode.duration_ms,
+        explicit: episode.explicit,
+        is_local: false,
+        is_playable: episode.is_playable,
+        added_at: episode.release_date_ms,
+        popularity: None,
+        is_liked: episode.is_saved,
+    }
+}
+
+#[cfg(feature = "streaming")]
+fn chapter_to_track(chapter: &Chapter) -> Track {
+    Track {
+        id: chapter.id.clone(),
+        uri: chapter.uri.clone(),
+        name: chapter.name.clone(),
+        artists: vec![ArtistRef {
+            id: chapter.audiobook_id.clone(),
+            uri: format!("spotify:audiobook:{}", chapter.audiobook_id),
+            name: if chapter.publisher.is_empty() {
+                chapter.audiobook_name.clone()
+            } else {
+                chapter.publisher.clone()
+            },
+            avatar: None,
+        }],
+        album: TrackAlbum {
+            id: chapter.audiobook_id.clone(),
+            uri: format!("spotify:audiobook:{}", chapter.audiobook_id),
+            name: chapter.audiobook_name.clone(),
+            cover: chapter.cover.clone(),
+        },
+        cover: chapter.cover.clone(),
+        duration_ms: chapter.duration_ms,
+        explicit: false,
+        is_local: false,
+        is_playable: chapter.is_playable,
+        added_at: None,
+        popularity: None,
+        is_liked: None,
+    }
 }
 
 fn normalize_artist_uri(input: &str) -> String {
@@ -1168,6 +1658,14 @@ impl Backend for RealBackend {
             self.lock().player.paused = false;
             return Ok(());
         }
+        #[cfg(feature = "streaming")]
+        if self.engine_running() {
+            if let Some(engine) = self.engine.as_ref() {
+                map_err(engine.resume())?;
+            }
+            self.lock().player.paused = false;
+            return Ok(());
+        }
         let device = self.target_device();
         map_err(self.api.player_play(device.as_deref(), None))?;
         self.lock().player.paused = false;
@@ -1177,6 +1675,14 @@ impl Backend for RealBackend {
     fn pause(&mut self) -> BackendResult<()> {
         if self.current_is_local() {
             self.local_audio.pause();
+            self.lock().player.paused = true;
+            return Ok(());
+        }
+        #[cfg(feature = "streaming")]
+        if self.engine_running() {
+            if let Some(engine) = self.engine.as_ref() {
+                map_err(engine.pause())?;
+            }
             self.lock().player.paused = true;
             return Ok(());
         }
@@ -1211,6 +1717,14 @@ impl Backend for RealBackend {
                 self.lock().player.progress_ms = 0;
                 return Ok(());
             }
+            #[cfg(feature = "streaming")]
+            if self.engine_running() {
+                if let Some(engine) = self.engine.as_ref() {
+                    map_err(engine.next())?;
+                }
+                self.lock().player.progress_ms = 0;
+                return Ok(());
+            }
         }
         let device = self.target_device();
         map_err(self.api.player_next(device.as_deref()))?;
@@ -1238,6 +1752,14 @@ impl Backend for RealBackend {
                 return Ok(());
             }
         }
+        #[cfg(feature = "streaming")]
+        if self.engine_running() {
+            if let Some(engine) = self.engine.as_ref() {
+                map_err(engine.previous())?;
+            }
+            self.lock().player.progress_ms = 0;
+            return Ok(());
+        }
         let device = self.target_device();
         map_err(self.api.player_previous(device.as_deref()))?;
         self.lock().player.progress_ms = 0;
@@ -1249,6 +1771,16 @@ impl Backend for RealBackend {
             let duration = self.lock().player.duration_ms;
             let clamped = if duration > 0 { ms.min(duration) } else { ms };
             self.local_audio.seek(clamped)?;
+            self.lock().player.progress_ms = clamped;
+            return Ok(());
+        }
+        #[cfg(feature = "streaming")]
+        if self.engine_running() {
+            let duration = self.lock().player.duration_ms;
+            let clamped = if duration > 0 { ms.min(duration) } else { ms };
+            if let Some(engine) = self.engine.as_ref() {
+                map_err(engine.seek(clamped))?;
+            }
             self.lock().player.progress_ms = clamped;
             return Ok(());
         }
@@ -1269,6 +1801,21 @@ impl Backend for RealBackend {
             return Ok(());
         }
         let clamped = volume.clamp(0.0, 1.0);
+        #[cfg(feature = "streaming")]
+        if self.engine_running() {
+            if let Some(engine) = self.engine.as_ref() {
+                map_err(engine.set_volume(clamped))?;
+            }
+            let mut st = self.lock();
+            st.player.volume = clamped;
+            if clamped > 0.0 {
+                st.player.muted = false;
+                st.last_volume = clamped;
+            } else {
+                st.player.muted = true;
+            }
+            return Ok(());
+        }
         let device = self.target_device();
         let percent = (clamped * 100.0).round() as u8;
         map_err(self.api.player_volume(percent, device.as_deref()))?;
@@ -1305,6 +1852,14 @@ impl Backend for RealBackend {
     }
 
     fn set_shuffle(&mut self, on: bool) -> BackendResult<()> {
+        #[cfg(feature = "streaming")]
+        if self.engine_running() {
+            if let Some(engine) = self.engine.as_ref() {
+                map_err(engine.set_shuffle(on))?;
+            }
+            self.lock().player.shuffle = on;
+            return Ok(());
+        }
         let device = self.target_device();
         map_err(self.api.player_shuffle(on, device.as_deref()))?;
         self.lock().player.shuffle = on;
@@ -1314,6 +1869,14 @@ impl Backend for RealBackend {
     fn set_repeat(&mut self, mode: &str) -> BackendResult<()> {
         if !matches!(mode, "off" | "context" | "track") {
             return Err(format!("Invalid repeat mode: {mode}"));
+        }
+        #[cfg(feature = "streaming")]
+        if self.engine_running() {
+            if let Some(engine) = self.engine.as_ref() {
+                map_err(engine.set_repeat(mode))?;
+            }
+            self.lock().player.repeat = mode.to_string();
+            return Ok(());
         }
         let device = self.target_device();
         map_err(self.api.player_repeat(mode, device.as_deref()))?;
@@ -1346,6 +1909,33 @@ impl Backend for RealBackend {
             return self.start_local_file(uri);
         }
         self.local_audio.stop();
+        #[cfg(feature = "streaming")]
+        if self.config.enable_streaming {
+            let plan = self.resolve_local_play_plan(uri, context)?;
+            let device = self.ensure_streaming_engine()?;
+            if device.is_some() && self.engine.is_some() {
+                let uris: Vec<String> = plan.tracks.iter().map(|t| t.uri.clone()).collect();
+                let start_index = plan.start_index.min(uris.len().saturating_sub(1));
+                let result = self
+                    .engine
+                    .as_ref()
+                    .map(|engine| engine.play_queue(uris, start_index, true));
+                if let Some(Err(err)) = result {
+                    self.shutdown_engine();
+                    return Err(err.to_string());
+                }
+                eprintln!(
+                    "spline: playback: local play_queue start_index={start_index} tracks={} context={}",
+                    plan.tracks.len(),
+                    plan.context_uri
+                );
+                self.apply_local_play_plan(LocalPlayPlan {
+                    start_index,
+                    ..plan
+                });
+                return Ok(());
+            }
+        }
         let body = if uri == "spotify:collection:tracks" || uri == "spotify:liked" {
             let tracks = map_err(self.api.saved_tracks())?;
             if tracks.is_empty() {
@@ -1383,6 +1973,7 @@ impl Backend for RealBackend {
         };
         let device = self.ensure_streaming_engine()?;
         if let Some(id) = device.as_deref() {
+            eprintln!("spline: playback: remote transfer to device {id}");
             map_err(self.api.transfer_playback(id, false))?;
         }
         map_err(self.api.player_play(device.as_deref(), Some(&body)))?;
@@ -1445,7 +2036,6 @@ impl Backend for RealBackend {
         if !matches!(position, "next" | "end") {
             return Err(format!("Invalid queue position: {position}"));
         }
-        map_err(self.api.player_queue_add(&track.uri))?;
         if self.engine_running() {
             self.ensure_overlay_seeded();
             let effect = {
@@ -1463,6 +2053,7 @@ impl Backend for RealBackend {
             }
             return Ok(());
         }
+        map_err(self.api.player_queue_add(&track.uri))?;
         let mut st = self.lock();
         if st.queue_valid {
             let item = QueueItem {
@@ -1891,7 +2482,7 @@ impl Backend for RealBackend {
     }
 
     fn search(&self, query: &str, filter: &str) -> BackendResult<SearchResultSet> {
-        map_err(self.api.search(query, filter))
+        self.search_page(query, filter, 0, 10)
     }
 
     fn search_page(
@@ -1901,16 +2492,45 @@ impl Backend for RealBackend {
         offset: u32,
         limit: u32,
     ) -> BackendResult<SearchResultSet> {
-        if filter.eq_ignore_ascii_case("users") || filter.eq_ignore_ascii_case("user") {
-            let users = self.search_users(query)?;
-            let items = users.iter().map(internal_api::search_user_item).collect();
+        let q = query.trim();
+        if q.is_empty() {
             return Ok(SearchResultSet {
+                items: vec![],
+                partial_warning: None,
+                source: Some("spotify".into()),
+            });
+        }
+        if let Some(cached) = self.search_cache_get(q, filter, offset, limit) {
+            return Ok(cached);
+        }
+        let filter_lower = filter.to_ascii_lowercase();
+        let result = if filter_lower == "users" || filter_lower == "user" {
+            let users = self.search_users(q)?;
+            let items = users.iter().map(internal_api::search_user_item).collect();
+            Ok(SearchResultSet {
                 items,
                 partial_warning: None,
                 source: Some("spotify-internal".into()),
-            });
+            })
+        } else if self.config.prefer_internal_search
+            && matches!(filter_lower.as_str(), "songs" | "tracks")
+        {
+            match self.search_internal_tracks(q, offset, limit) {
+                Ok(result) => Ok(result),
+                Err(internal_err) => {
+                    eprintln!(
+                        "spline: search: internal track search failed ({internal_err}); using Web API"
+                    );
+                    map_err(self.api.search_page(q, filter, offset, limit))
+                }
+            }
+        } else {
+            map_err(self.api.search_page(q, filter, offset, limit))
+        };
+        if let Ok(value) = &result {
+            self.search_cache_put(q, filter, offset, limit, value);
         }
-        map_err(self.api.search_page(query, filter, offset, limit))
+        result
     }
 
     fn search_web_tracks(
@@ -1920,6 +2540,7 @@ impl Backend for RealBackend {
         limit: u32,
     ) -> BackendResult<SearchResultSet> {
         let q = query.trim();
+        let limit = limit.min(50);
         if q.is_empty() {
             return Ok(SearchResultSet {
                 items: vec![],
@@ -1927,21 +2548,12 @@ impl Backend for RealBackend {
                 source: Some("spotify-internal".into()),
             });
         }
-        let variables = internal_api::search_desktop_variables(q, offset, limit);
-        let value = map_err(
-            self.internal
-                .persisted_query("searchDesktop", variables, false),
-        )?;
-        let tracks = internal_api::map_search_desktop_tracks(&value);
-        let items = tracks
-            .iter()
-            .map(crate::spotify::api::search_track_item)
-            .collect();
-        Ok(SearchResultSet {
-            items,
-            partial_warning: None,
-            source: Some("spotify-internal".into()),
-        })
+        if let Some(cached) = self.search_cache_get(q, "web-tracks", offset, limit) {
+            return Ok(cached);
+        }
+        let result = self.search_internal_tracks(q, offset, limit)?;
+        self.search_cache_put(q, "web-tracks", offset, limit, &result);
+        Ok(result)
     }
 
     fn search_history(&self) -> SearchHistory {
@@ -3138,5 +3750,439 @@ impl Backend for RealBackend {
             player_changed,
             queue_changed,
         }
+    }
+}
+
+#[cfg(all(test, feature = "streaming"))]
+mod playback_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool as TestAtomicBool, Ordering as TestOrdering};
+    use std::sync::Mutex as TestMutex;
+
+    use crate::spotify::auth::{unix_now, Token, TOKEN_STORE_KEY, WEB_TOKEN_STORE_KEY};
+    use crate::spotify::config::{
+        SpotifyConfig, STREAMING_CLIENT_ID, STREAMING_REDIRECT_URI, WEB_API_CLIENT_ID,
+        WEB_API_REDIRECT_URI,
+    };
+    use crate::storage::{MemorySecretStore, SecretStore};
+
+    struct MiniServer {
+        base: String,
+        requests: Arc<TestMutex<Vec<String>>>,
+        stop: Arc<TestAtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MiniServer {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
+        {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind test server");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let addr = listener.local_addr().expect("addr");
+            let requests = Arc::new(TestMutex::new(Vec::new()));
+            let stop = Arc::new(TestAtomicBool::new(false));
+            let handler = Arc::new(handler);
+            let reqs = Arc::clone(&requests);
+            let stop_worker = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                while !stop_worker.load(TestOrdering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                            let mut buf = Vec::new();
+                            let mut tmp = [0u8; 4096];
+                            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                match stream.read(&mut tmp) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                                }
+                                if buf.len() > 65_536 {
+                                    break;
+                                }
+                            }
+                            let head = String::from_utf8_lossy(&buf);
+                            let target = head
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("/");
+                            let path = target.split('?').next().unwrap_or("/").to_string();
+                            if let Ok(mut list) = reqs.lock() {
+                                list.push(path.clone());
+                            }
+                            let (status, body) = handler(&path);
+                            let reason = match status {
+                                200 => "OK",
+                                404 => "Not Found",
+                                _ => "Status",
+                            };
+                            let response = format!(
+                                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base: format!("http://{addr}"),
+                requests,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .map_or_else(|err| err.into_inner().clone(), |list| list.clone())
+        }
+    }
+
+    impl Drop for MiniServer {
+        fn drop(&mut self) {
+            self.stop.store(true, TestOrdering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeEngineState {
+        play_queues: Mutex<Vec<(Vec<String>, usize, bool)>>,
+        commands: Mutex<Vec<String>>,
+    }
+
+    impl FakeEngineState {
+        fn last_play(&self) -> (Vec<String>, usize, bool) {
+            self.play_queues
+                .lock()
+                .map_or_else(|err| err.into_inner().clone(), |list| list.clone())
+                .last()
+                .cloned()
+                .expect("a play_queue command")
+        }
+
+        fn play_count(&self) -> usize {
+            self.play_queues
+                .lock()
+                .map_or_else(|err| err.into_inner().len(), |list| list.len())
+        }
+
+        fn commands(&self) -> Vec<String> {
+            self.commands
+                .lock()
+                .map_or_else(|err| err.into_inner().clone(), |list| list.clone())
+        }
+    }
+
+    struct FakeEngine {
+        state: Arc<FakeEngineState>,
+    }
+
+    impl FakeEngine {
+        fn record(&self, label: &str) {
+            if let Ok(mut list) = self.state.commands.lock() {
+                list.push(label.to_string());
+            }
+        }
+    }
+
+    impl EngineBackend for FakeEngine {
+        fn device_id(&self) -> String {
+            "fake-device".into()
+        }
+
+        fn status(&self) -> EngineStatus {
+            EngineStatus::default()
+        }
+
+        fn play_queue(
+            &self,
+            uris: Vec<String>,
+            start_index: usize,
+            start_playing: bool,
+        ) -> SpotifyResult<()> {
+            if let Ok(mut list) = self.state.play_queues.lock() {
+                list.push((uris, start_index, start_playing));
+            }
+            Ok(())
+        }
+
+        fn push_set_queue(
+            &self,
+            _next: Vec<EngineQueuePushEntry>,
+            _prev: Vec<EngineQueuePushEntry>,
+            _queue_revision: String,
+        ) -> SpotifyResult<()> {
+            self.record("set_queue");
+            Ok(())
+        }
+
+        fn pause(&self) -> SpotifyResult<()> {
+            self.record("pause");
+            Ok(())
+        }
+
+        fn resume(&self) -> SpotifyResult<()> {
+            self.record("resume");
+            Ok(())
+        }
+
+        fn next(&self) -> SpotifyResult<()> {
+            self.record("next");
+            Ok(())
+        }
+
+        fn previous(&self) -> SpotifyResult<()> {
+            self.record("previous");
+            Ok(())
+        }
+
+        fn seek(&self, _position_ms: u64) -> SpotifyResult<()> {
+            self.record("seek");
+            Ok(())
+        }
+
+        fn set_volume(&self, _volume: f64) -> SpotifyResult<()> {
+            self.record("set_volume");
+            Ok(())
+        }
+
+        fn set_shuffle(&self, _on: bool) -> SpotifyResult<()> {
+            self.record("shuffle");
+            Ok(())
+        }
+
+        fn set_repeat(&self, _mode: &str) -> SpotifyResult<()> {
+            self.record("repeat");
+            Ok(())
+        }
+
+        fn set_audio_settings(&mut self, _settings: AudioSettings) {}
+
+        fn prefetch_tracks(&mut self, _uris: Vec<String>) -> SpotifyResult<u32> {
+            Ok(0)
+        }
+
+        fn shutdown(&mut self) {
+            self.record("shutdown");
+        }
+    }
+
+    fn wire_track(id: &str, name: &str) -> Value {
+        json!({
+            "id": id,
+            "uri": format!("spotify:track:{id}"),
+            "name": name,
+            "artists": [],
+            "duration_ms": 1000
+        })
+    }
+
+    fn token_for(client_id: &str, redirect_uri: &str) -> Token {
+        Token {
+            access_token: "test-token".into(),
+            token_type: "Bearer".into(),
+            refresh_token: None,
+            scope: Some("streaming".into()),
+            expires_at: unix_now() + 3600,
+            client_id: Some(client_id.into()),
+            redirect_uri: Some(redirect_uri.into()),
+        }
+    }
+
+    fn backend_with_fake_engine(base: &str, state: Arc<FakeEngineState>) -> RealBackend {
+        let mut config = SpotifyConfig::default().normalized();
+        config.api_base = format!("{base}/v1");
+        config.enable_streaming = true;
+        config.prefer_internal_search = false;
+        let store = Arc::new(MemorySecretStore::default());
+        let web = token_for(WEB_API_CLIENT_ID, WEB_API_REDIRECT_URI);
+        let streaming = token_for(STREAMING_CLIENT_ID, STREAMING_REDIRECT_URI);
+        store
+            .set(WEB_TOKEN_STORE_KEY, &serde_json::to_string(&web).unwrap())
+            .unwrap();
+        store
+            .set(TOKEN_STORE_KEY, &serde_json::to_string(&streaming).unwrap())
+            .unwrap();
+        let typed: Arc<dyn SecretStore> = store;
+        let mut backend = RealBackend::with_config(config, Some(typed));
+        backend.engine = Some(Box::new(FakeEngine { state }));
+        backend
+    }
+
+    #[test]
+    fn local_play_queue_selection_for_track_context_liked_and_offset() {
+        let server = MiniServer::start(|path| match path {
+            "/v1/playlists/p1" => (
+                200,
+                json!({
+                    "id": "p1",
+                    "uri": "spotify:playlist:p1",
+                    "name": "Mix",
+                    "tracks": {
+                        "items": [
+                            { "track": wire_track("t1", "One") },
+                            { "track": wire_track("t2", "Two") }
+                        ],
+                        "total": 2
+                    }
+                })
+                .to_string(),
+            ),
+            "/v1/albums/a1" => (
+                200,
+                json!({
+                    "id": "a1",
+                    "uri": "spotify:album:a1",
+                    "name": "Album",
+                    "tracks": {
+                        "items": [wire_track("t1", "One"), wire_track("t2", "Two")],
+                        "total": 2
+                    }
+                })
+                .to_string(),
+            ),
+            "/v1/me/tracks" => (
+                200,
+                json!({
+                    "items": [
+                        { "track": wire_track("t1", "One") },
+                        { "track": wire_track("t2", "Two") }
+                    ],
+                    "total": 2,
+                    "next": null
+                })
+                .to_string(),
+            ),
+            _ => (
+                404,
+                json!({ "error": { "status": 404, "message": "Device not found" } }).to_string(),
+            ),
+        });
+        let state = Arc::new(FakeEngineState::default());
+        let mut backend = backend_with_fake_engine(&server.base, Arc::clone(&state));
+
+        backend.play_uri("spotify:track:t9", None).unwrap();
+        let (uris, index, playing) = state.last_play();
+        assert_eq!(uris, vec!["spotify:track:t9".to_string()]);
+        assert_eq!(index, 0);
+        assert!(playing);
+
+        backend.next().unwrap();
+        backend.back().unwrap();
+
+        backend.play_uri("spotify:playlist:p1", None).unwrap();
+        let (uris, index, _) = state.last_play();
+        assert_eq!(
+            uris,
+            vec![
+                "spotify:track:t1".to_string(),
+                "spotify:track:t2".to_string()
+            ]
+        );
+        assert_eq!(index, 0);
+
+        backend.play_uri("spotify:collection:tracks", None).unwrap();
+        let (uris, index, _) = state.last_play();
+        assert_eq!(
+            uris,
+            vec![
+                "spotify:track:t1".to_string(),
+                "spotify:track:t2".to_string()
+            ]
+        );
+        assert_eq!(index, 0);
+
+        backend
+            .play_uri("spotify:track:t2", Some("spotify:album:a1"))
+            .unwrap();
+        let (uris, index, _) = state.last_play();
+        assert_eq!(
+            uris,
+            vec![
+                "spotify:track:t1".to_string(),
+                "spotify:track:t2".to_string()
+            ]
+        );
+        assert_eq!(index, 1, "context+offset selects the matching track");
+
+        backend.pause().unwrap();
+        backend.play().unwrap();
+        backend.seek(1234).unwrap();
+        backend.set_volume(0.5).unwrap();
+        backend.set_shuffle(true).unwrap();
+        backend.set_repeat("track").unwrap();
+        let commands = state.commands();
+        for expected in [
+            "next",
+            "previous",
+            "pause",
+            "resume",
+            "seek",
+            "set_volume",
+            "shuffle",
+            "repeat",
+        ] {
+            assert!(
+                commands.iter().any(|c| c == expected),
+                "missing command {expected}: {commands:?}"
+            );
+        }
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|path| !path.starts_with("/v1/me/player")),
+            "local controls must not use Web API device commands: {:?}",
+            server.requests()
+        );
+    }
+
+    #[test]
+    fn local_engine_start_failure_returns_clear_error() {
+        let mut config = SpotifyConfig::default().normalized();
+        config.api_base = "http://127.0.0.1:1/v1".into();
+        config.enable_streaming = true;
+        let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        let mut backend = RealBackend::with_config(config, Some(store));
+        let err = backend.play_uri("spotify:track:t1", None).unwrap_err();
+        assert!(
+            err.contains("missing") || err.contains("credentials"),
+            "unexpected error: {err}"
+        );
+        assert!(!err.contains("Device not found"), "{err}");
+        assert!(!backend.engine_running());
+    }
+
+    #[test]
+    fn local_engine_never_sends_remote_device_command() {
+        let server = MiniServer::start(|_| {
+            (
+                404,
+                json!({ "error": { "status": 404, "message": "Device not found" } }).to_string(),
+            )
+        });
+        let state = Arc::new(FakeEngineState::default());
+        let mut backend = backend_with_fake_engine(&server.base, Arc::clone(&state));
+        backend.play_uri("spotify:track:t1", None).unwrap();
+        assert_eq!(state.play_count(), 1);
+        assert!(
+            server.requests().is_empty(),
+            "no Web API request, especially no remote device play: {:?}",
+            server.requests()
+        );
     }
 }

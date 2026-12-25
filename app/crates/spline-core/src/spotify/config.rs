@@ -108,6 +108,9 @@ pub struct SpotifyConfig {
     pub lyrical_base: String,
     /// Start the integrated librespot player when streaming is compiled in.
     pub enable_streaming: bool,
+    /// Route track-only search to the internal `searchDesktop` query.
+    /// The internal query returns up to 50 tracks in one fast request.
+    pub prefer_internal_search: bool,
 }
 
 impl Default for SpotifyConfig {
@@ -130,6 +133,7 @@ impl Default for SpotifyConfig {
             itunes_base: DEFAULT_ITUNES_BASE.into(),
             lyrical_base: DEFAULT_LYRICAL_BASE.into(),
             enable_streaming: true,
+            prefer_internal_search: true,
         }
     }
 }
@@ -200,6 +204,13 @@ impl SpotifyConfig {
                 "0" | "false" | "off" | "no"
             );
             cfg.enable_streaming = !off;
+        }
+        if let Ok(value) = std::env::var("SPLINE_INTERNAL_SEARCH") {
+            let off = matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            );
+            cfg.prefer_internal_search = !off;
         }
         cfg
     }
