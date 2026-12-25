@@ -426,3 +426,33 @@ bind or config error never leaves stale pending state. Callback and login
 tests use ephemeral ports, synchronous request writes, and a wait helper; they
 no longer share fixed port 8989 or depend on timing. The v0.2.4 re-login
 requirement remains in force.
+
+## Strand s23: search backdrop, remote covers, playlist parse
+
+Search no longer washes out or hides the shell. The shell keeps full opacity
+while the search overlay is open; the overlay paints the cached blurred shell
+copy (the rail stays sharp) behind a translucent `black/20` dim, then paints
+only the opaque search bar and results island. `prepare_blur` now captures a
+search key from `search_opened_at`, theme mode, and viewport size, and the
+overlay waits one frame for that capture like dialogs and profile. The
+backdrop key and blur helper have unit tests.
+
+`crates/spline-app/src/covers.rs` now loads remote http/https art on a
+bounded pool of four worker threads with one in-flight load per URL. Workers
+follow redirects, send a Spline user agent and no auth headers, cap responses
+at 8 MiB, decode PNG/JPEG/WebP with `image`, resize to a 512 px maximum side,
+and write a bounded PNG disk cache (128 files, 32 MiB) under
+`$XDG_CACHE_HOME/spline/covers` (`SPLINE_COVER_CACHE` override). Results return
+to the UI thread through a channel; `CoverCache::pump` uploads textures on the
+UI thread and calls `ctx.request_repaint`. Failures store a placeholder once
+and never retry every frame. Raster `data:image/png|jpeg|webp;base64,...` URIs
+decode synchronously; SVG data URIs and local `file://` paths keep their
+existing paths. Tests use a local HTTP server for async fetch, redirect,
+user-agent, memory/disk hits, failure caching, raster data URI, and large
+image resize.
+
+The Web API now parses playlist pages that contain both legacy `tracks` and
+new `items` keys without serde's duplicate-field error. `WirePlaylist` keeps
+both fields separate and chooses the populated page (legacy `tracks` first,
+new `items` fallback). Regression tests cover tracks-only, items-only, and
+both-present payloads plus all library tab results.

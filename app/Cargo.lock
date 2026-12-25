@@ -5000,8 +5000,9 @@ dependencies = [
 
 [[package]]
 name = "spline-app"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
+ "base64 0.22.1",
  "bytemuck",
  "discord-rich-presence",
  "eframe",
@@ -5010,6 +5011,7 @@ dependencies = [
  "image",
  "notify-rust",
  "raw-window-handle",
+ "reqwest",
  "rfd",
  "souvlaki",
  "spline-core",
@@ -5018,7 +5020,7 @@ dependencies = [
 
 [[package]]
 name = "spline-core"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "base64 0.22.1",
  "hmac",

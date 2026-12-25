@@ -21,10 +21,13 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 > `d420a117a32841c2b3474932e49fb54b` with redirect
 > `http://127.0.0.1:8989/ncspot_login`; playback keeps the old client ID with
 > redirect `http://127.0.0.1:8989/login`. Tokens are stored separately under
-> `spotify.web.token` and `spotify.oauth.token`. v0.2.5 fixes a macOS OAuth
-> callback race (delayed or partial callback request) with a blocking stream
-> and looped header read, clears stale pending login state on bind errors, and
-> fixes flaky auth tests.
+> `spotify.web.token` and `spotify.oauth.token`. v0.2.5 fixed a macOS OAuth
+> callback race. v0.2.6 fixes the search backdrop (translucent blurred
+> backdrop, no dead opaque background, sharp rail), loads remote cover and
+> artwork URLs asynchronously with a bounded memory and disk cache, and fixes
+> library playlist parsing when Spotify returns both `tracks` and `items`.
+> Live Spotify image CDN fetch is not tested in this sandbox (local HTTP tests
+> prove the fetch path); a failed cover stays a placeholder until restart.
 
 ## Two deliverables
 
@@ -142,9 +145,16 @@ or the website <https://spline.ennio.vip/>.
   after the old token is kept for playback.
 - **v0.2.4 requires re-login because the old client ID is blocked by Spotify.
   Your playback sign-in is kept; sign in once to reconnect Web API.**
-- v0.2.5 fixes a macOS sign-in callback race (delayed or partial callback
-  request) with a blocking callback stream and looped header read, clears
-  stale pending login state after bind errors, and fixes flaky auth tests.
+- v0.2.6 fixes three user bugs: the search overlay uses a translucent blurred
+  backdrop with no dead opaque background (the rail stays sharp), remote cover
+  and artwork URLs load asynchronously through four workers with a bounded
+  disk cache, and library playlist pages parse when Spotify returns both
+  `tracks` and `items`. Live Spotify image CDN fetch is not tested in this
+  sandbox (a local HTTP server test proves the fetch path); a failed cover
+  stays a placeholder until restart.
+- v0.2.5 fixed a macOS sign-in callback race with a blocking callback stream
+  and looped header read, cleared stale pending login state after bind errors,
+  and fixed flaky auth tests.
 - v0.2.3 fixed the permanent 429 loop with a sticky rate-limit hold and manual
   Retry. v0.2.2 fixed the 429 retry stalls and blank loading screens, added
   loading skeletons, failed faster with a retry action, and loaded library
@@ -203,7 +213,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 233 tests.
+The test suite has 242 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -225,7 +235,7 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 
 The current set has 158 PNGs in
 [`app/docs/screenshots/`](app/docs/screenshots/) (156 recaptured from the
-v0.2.5 release binary plus 2 harness PNGs).
+v0.2.6 release binary plus 2 harness PNGs).
 
 ### CI workflows
 
@@ -254,6 +264,7 @@ The app reads these common variables. The full list is in
 | `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` | Override the playback (librespot) client ID. Default `65b708073fc0480ea92a077233ca87bd`. |
 | `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` | Override the playback redirect URI. Default `http://127.0.0.1:8989/login`. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. Default `$XDG_CONFIG_HOME/spline/secure-store.json` or `~/.config/spline/secure-store.json`. |
+| `SPLINE_COVER_CACHE` | Cover disk cache folder. Default `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers` (128 files, 32 MiB cap). |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. Use Web API remote control only. |
 | `SPLINE_SPOTIFY_MARKET` | Spotify market code. Default `US`. |
 | `SPLINE_SPOTIFY_DEVICE_NAME` | Connect device name. Default `Spline`. |
@@ -309,6 +320,12 @@ self-hosted proxies. See [`app/docs/BACKEND.md`](app/docs/BACKEND.md).
   by 10.
 - **Playlist delete:** the public Spotify Web API has no true delete for an
   owned playlist. Delete removes it from your library only.
+- **Covers:** remote HTTP/HTTPS cover and artwork URLs load asynchronously
+  (four workers, redirects, 8 MiB cap, PNG/JPEG/WebP decode, 512 px resize)
+  with a bounded memory and disk cache (128 files, 32 MiB under
+  `$XDG_CACHE_HOME/spline/covers`). Live Spotify image CDN fetch is not tested
+  in the build sandbox; local HTTP tests prove the fetch path. A failed cover
+  stays a placeholder until restart.
 - **Live Spotify paths:** live login, Web API writes, librespot audio, queue
   mutations, cache prefetch, audible fade/autoplay, and native integrations
   were not tested in the build sandbox (no Spotify credentials or audio

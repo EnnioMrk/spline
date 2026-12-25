@@ -961,6 +961,150 @@ fn library_state_maps_saved_items_and_local_files() {
 }
 
 #[test]
+fn playlist_payload_with_tracks_and_items_parses() {
+    let server = TestServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/me") => Response::json(200, json!({ "id": "me1", "display_name": "Alex" })),
+        ("GET", "/v1/me/playlists") => Response::json(
+            200,
+            paging(
+                vec![
+                    json!({
+                        "id": "both", "name": "Both", "owner": { "id": "me1", "display_name": "Alex" },
+                        "images": [{ "url": "https://img/both" }],
+                        "tracks": { "total": 1, "items": [{ "track": track_json("t1", "Old Shape") }] },
+                        "items": { "total": 1, "items": [{ "track": track_json("t2", "New Shape") }] }
+                    }),
+                    json!({
+                        "id": "both-fallback", "name": "Fallback", "owner": { "id": "me1", "display_name": "Alex" },
+                        "images": [{ "url": "https://img/fallback" }],
+                        "tracks": { "total": 0, "items": [] },
+                        "items": { "total": 1, "items": [{ "track": track_json("t3", "Fallback Item") }] }
+                    }),
+                    json!({
+                        "id": "items-only", "name": "Items", "owner": { "id": "me1", "display_name": "Alex" },
+                        "items": { "total": 1, "items": [{ "track": track_json("t4", "Items Only") }] }
+                    }),
+                    json!({
+                        "id": "tracks-only", "name": "Tracks", "owner": { "id": "me1", "display_name": "Alex" },
+                        "tracks": { "total": 1, "items": [{ "track": track_json("t5", "Tracks Only") }] }
+                    }),
+                ],
+                None,
+                4,
+            ),
+        ),
+        ("GET", "/v1/playlists/both-fallback") => Response::json(
+            200,
+            json!({
+                "id": "both-fallback", "uri": "spotify:playlist:both-fallback", "name": "Fallback",
+                "owner": { "id": "me1", "display_name": "Alex" },
+                "tracks": { "total": 0, "items": [] },
+                "items": { "total": 1, "items": [{ "track": track_json("t3", "Fallback Item") }] },
+                "public": false, "collaborative": false
+            }),
+        ),
+        _ => Response::json(404, json!({"error": "not_found"})),
+    });
+    let backend = backend_with_token(&server.base_url(), &valid_token("tok", None));
+    let playlists = backend
+        .library_playlists_result()
+        .expect("playlist with both tracks and items must parse");
+    assert_eq!(playlists.len(), 4);
+    let ids: Vec<&str> = playlists.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["both", "both-fallback", "items-only", "tracks-only"]
+    );
+    assert_eq!(playlists[0].cover, "https://img/both");
+    assert_eq!(playlists[0].track_count, 1);
+    assert_eq!(playlists[1].cover, "https://img/fallback");
+    assert_eq!(playlists[1].track_count, 1);
+    assert_eq!(playlists[2].track_count, 1);
+    assert_eq!(playlists[3].track_count, 1);
+    let details = backend.playlist_get("both-fallback").unwrap();
+    assert_eq!(details.track_list.len(), 1);
+    assert_eq!(details.track_list[0].id, "t3");
+}
+
+#[test]
+fn library_tab_results_parse_all_sections() {
+    let server = TestServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/me") => Response::json(200, json!({ "id": "me1", "display_name": "Alex" })),
+        ("GET", "/v1/me/playlists") => Response::json(
+            200,
+            paging(
+                vec![
+                    json!({ "id": "p1", "name": "Mix", "owner": { "id": "me1" }, "tracks": { "total": 0 } }),
+                ],
+                None,
+                1,
+            ),
+        ),
+        ("GET", "/v1/me/albums") => Response::json(
+            200,
+            paging(
+                vec![json!({
+                    "album": album_json("al1", "Glass Hours", "album", "2024-05-12")
+                })],
+                None,
+                1,
+            ),
+        ),
+        ("GET", "/v1/me/following") => Response::json(
+            200,
+            json!({
+                "artists": {
+                    "items": [{ "id": "ar1", "name": "Nova Hart", "images": [{ "url": "https://img/ar" }] }],
+                    "next": null
+                }
+            }),
+        ),
+        ("GET", "/v1/me/shows") => Response::json(
+            200,
+            paging(
+                vec![json!({
+                    "show": {
+                        "id": "sh1", "name": "Signal", "publisher": "Spline",
+                        "images": [{ "url": "https://img/show" }], "total_episodes": 2
+                    }
+                })],
+                None,
+                1,
+            ),
+        ),
+        ("GET", "/v1/me/audiobooks") => Response::json(
+            200,
+            paging(
+                vec![json!({
+                    "audiobook": {
+                        "id": "ab1", "name": "Glass Horizon", "authors": [{ "name": "Mira" }],
+                        "images": [{ "url": "https://img/book" }], "total_chapters": 3
+                    }
+                })],
+                None,
+                1,
+            ),
+        ),
+        _ => Response::json(404, json!({"error": "not_found"})),
+    });
+    let backend = backend_with_token(&server.base_url(), &valid_token("tok", None));
+    let playlists = backend.library_playlists_result().unwrap();
+    assert_eq!(playlists.len(), 1);
+    let albums = backend.library_albums_result().unwrap();
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].cover, "https://img.example/al1.jpg");
+    let artists = backend.library_artists_result().unwrap();
+    assert_eq!(artists.len(), 1);
+    assert_eq!(artists[0].avatar, "https://img/ar");
+    let shows = backend.saved_shows().unwrap();
+    assert_eq!(shows.len(), 1);
+    assert_eq!(shows[0].cover, "https://img/show");
+    let audiobooks = backend.saved_audiobooks().unwrap();
+    assert_eq!(audiobooks.len(), 1);
+    assert_eq!(audiobooks[0].cover, "https://img/book");
+}
+
+#[test]
 fn playlist_crud_and_mutations_call_expected_endpoints() {
     let server = TestServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/v1/me") => Response::json(200, json!({ "id": "me1", "display_name": "Alex" })),

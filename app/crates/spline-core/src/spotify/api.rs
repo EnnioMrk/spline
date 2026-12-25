@@ -296,8 +296,10 @@ struct WirePlaylist {
     owner: Option<WireUser>,
     #[serde(default)]
     images: Vec<WireImage>,
-    #[serde(default, alias = "items")]
+    #[serde(default)]
     tracks: Option<WirePaging<WirePlaylistTrack>>,
+    #[serde(default)]
+    items: Option<WirePaging<WirePlaylistTrack>>,
     #[serde(default)]
     public: Option<bool>,
     #[serde(default)]
@@ -311,6 +313,24 @@ struct WirePlaylistTrack {
 }
 
 impl WirePlaylist {
+    /// Pick the playlist track page. Old responses use `tracks`, new
+    /// responses use `items`, and some responses include both keys. Never
+    /// alias both keys to one serde field: serde rejects duplicate fields.
+    fn tracks_page(&self) -> Option<&WirePaging<WirePlaylistTrack>> {
+        let tracks_has_content = self.tracks.as_ref().is_some_and(|page| {
+            page.items.iter().flatten().next().is_some()
+                || page.next.is_some()
+                || page.total.is_some_and(|total| total > 0)
+        });
+        if tracks_has_content {
+            return self.tracks.as_ref();
+        }
+        if self.items.is_some() {
+            return self.items.as_ref();
+        }
+        self.tracks.as_ref()
+    }
+
     fn to_playlist(&self, me_id: Option<&str>, is_liked: Option<bool>) -> Playlist {
         let owner = self.owner.as_ref().map_or(
             UserRef {
@@ -323,12 +343,12 @@ impl WirePlaylist {
         );
         let owned = me_id.is_some_and(|me| owner.id == me);
         let track_count = self
-            .tracks
-            .as_ref()
+            .tracks_page()
             .and_then(|t| t.total)
+            .or_else(|| self.tracks.as_ref().and_then(|t| t.total))
+            .or_else(|| self.items.as_ref().and_then(|t| t.total))
             .or_else(|| {
-                self.tracks
-                    .as_ref()
+                self.tracks_page()
                     .map(|t| t.items.iter().flatten().count() as u32)
             })
             .unwrap_or(0);
@@ -1432,7 +1452,7 @@ impl ApiClient {
             .map_err(|e| SpotifyError::Parse(format!("playlist {id}: {e}")))?;
         let playlist = wire.to_playlist(me_id, None);
         let editable = playlist.is_owned || wire.collaborative;
-        let track_list: Vec<Track> = wire.tracks.as_ref().map_or_default(|page| {
+        let track_list: Vec<Track> = wire.tracks_page().map_or_default(|page| {
             page.items
                 .iter()
                 .flatten()

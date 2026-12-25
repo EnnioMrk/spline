@@ -5489,6 +5489,12 @@ impl SplineApp {
                 screen.width().round() as i32,
                 screen.height().round() as i32
             ))
+        } else if self.search_open && !self.settings_open {
+            Some(search_backdrop_key(
+                self.search_opened_at,
+                self.theme_mode == ThemeMode::Light,
+                screen,
+            ))
         } else {
             None
         };
@@ -5562,8 +5568,17 @@ impl SplineApp {
             return;
         }
         let screen = ui.max_rect();
-        // Dim layer over the whole window.
+        // Blurred shell copy behind a translucent dim. The shell keeps full
+        // opacity while search is open, so content stays visible behind it.
+        // The rail stays sharp, like the reference search overlay.
         let dim = ui.painter().clone();
+        let blur_alpha = ui::ease_out_calm(self.search_t);
+        let blur_clip = Rect::from_min_max(
+            pos2(shell.left() + self.layout.rail_width - 4.0, screen.top()),
+            screen.max,
+        );
+        let blur_painter = dim.with_clip_rect(blur_clip);
+        self.paint_blur_layer(&blur_painter, screen, blur_alpha);
         dim.rect_filled(
             screen,
             corner(12.0),
@@ -6280,7 +6295,12 @@ impl eframe::App for SplineApp {
         }
 
         // Shell is disabled (non-interactive) while a modal or the search overlay is open.
+        // Search keeps shell opacity: it sits under a translucent blur and dim,
+        // so the app content must stay visible behind the overlay.
         let blocking = self.has_modal() || self.search_open;
+        let search_only = self.search_open && !self.has_modal();
+        let search_blur_waiting =
+            self.blur_waiting && self.search_open && !self.has_modal() && !self.settings_open;
         if self.fullscreen_t < 0.999 {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
@@ -6292,6 +6312,9 @@ impl eframe::App for SplineApp {
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
                     if blocking {
+                        if search_only {
+                            child.visuals_mut().disabled_alpha = 1.0;
+                        }
                         child.disable();
                     }
                     // Paint shell background first.
@@ -6327,11 +6350,14 @@ impl eframe::App for SplineApp {
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             if blocking {
+                if search_only {
+                    child.visuals_mut().disabled_alpha = 1.0;
+                }
                 child.disable();
             }
             self.paint_fullscreen(&mut child, &snap, screen, now);
         }
-        if self.search_t > 0.01 || self.search_open {
+        if (self.search_t > 0.01 || self.search_open) && !search_blur_waiting {
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(screen)
@@ -6434,6 +6460,15 @@ impl eframe::App for SplineApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }
+}
+
+/// Cache key for the blurred shell backdrop behind the search overlay.
+fn search_backdrop_key(opened_at: f64, light: bool, screen: Rect) -> String {
+    format!(
+        "search:{opened_at:.2}:{light}:{}x{}",
+        screen.width().round() as i32,
+        screen.height().round() as i32
+    )
 }
 
 /// Separable two-pass box blur over premultiplied RGBA pixels. With a radius
@@ -6622,6 +6657,34 @@ mod tests {
         assert_eq!(next_repeat("context"), "track");
         assert_eq!(next_repeat("track"), "off");
         assert_eq!(next_repeat("unknown"), "off");
+    }
+
+    #[test]
+    fn search_backdrop_key_tracks_open_time_theme_and_size() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0));
+        let dark = search_backdrop_key(12.5, false, screen);
+        assert!(dark.starts_with("search:12.50:false:1440x900"));
+        assert_ne!(dark, search_backdrop_key(13.5, false, screen));
+        assert_ne!(dark, search_backdrop_key(12.5, true, screen));
+        let small = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 700.0));
+        assert_ne!(dark, search_backdrop_key(12.5, false, small));
+    }
+
+    #[test]
+    fn blur_image_softens_a_single_bright_pixel() {
+        let mut pixels = vec![0u8; 5 * 5 * 4];
+        let center = (2 * 5 + 2) * 4;
+        pixels[center..center + 4].copy_from_slice(&[255, 255, 255, 255]);
+        let img = ColorImage::from_rgba_premultiplied([5, 5], &pixels);
+        let blurred = blur_image(&img, 1);
+        let out = blurred.pixels();
+        let center_px = out[center / 4];
+        assert!(
+            center_px.r() > 0 && center_px.r() < 255,
+            "center={center_px:?}"
+        );
+        let neighbor = 2 * 5 + 3;
+        assert!(out[neighbor].r() > 0, "neighbor should receive blur");
     }
 
     #[test]

@@ -60,7 +60,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 233 tests.
+The test suite has 242 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -79,12 +79,16 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 The current set has 158 PNGs in `docs/screenshots/` (156 recaptured from the
-v0.2.5 release binary plus 2 harness PNGs).
+v0.2.6 release binary plus 2 harness PNGs).
 
 **v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your
-playback sign-in is kept; sign in once to reconnect Web API.** v0.2.5 fixes a
-macOS sign-in callback race (delayed or partial callback request), clears
-stale pending login state after bind errors, and fixes flaky auth tests.
+playback sign-in is kept; sign in once to reconnect Web API.** v0.2.6 fixes
+the search backdrop (translucent blurred backdrop, no dead opaque background,
+sharp rail), loads remote cover and artwork URLs asynchronously with a bounded
+memory and disk cache, and fixes playlist parsing when Spotify returns both
+`tracks` and `items`. Live Spotify image CDN fetch is not tested in this
+sandbox (local HTTP tests prove the fetch path); a failed cover stays a
+placeholder until restart.
 
 ## Features
 
@@ -92,13 +96,16 @@ stale pending login state after bind errors, and fixes flaky auth tests.
   (librespot) clients, separate token keys, refresh, cancel, legacy token
   migration to playback, blocking callback stream with looped header reads,
   and the signed-out gate. v0.2.4 requires one Web API sign-in after update;
-  your playback sign-in is kept. v0.2.5 fixes the macOS callback race and
-  clears stale pending login state on bind errors.
+  your playback sign-in is kept. v0.2.5 fixed the macOS callback race and
+  cleared stale pending login state on bind errors.
+- Search overlay with a translucent blurred backdrop (shell stays full
+  opacity, rail stays sharp, only search bar/results island are opaque).
 - Home mixes and shelves, search overlay with 9 filters (All, Songs, Artists,
   Albums, Playlists, Users, Shows, Episodes, Audiobooks), history, paging
   "Load more", and result actions.
 - Library with 6 tabs (All, Playlists, Albums, Artists, Shows, Audiobooks),
   grid/list views, search, counts, context menus, and empty/error states.
+  Playlist pages parse both legacy `tracks` and new `items` payloads.
 - Playlist CRUD, track remove/reorder, cover upload (JPEG, up to 256 KiB,
   validated by the backend), public/private visibility for owned playlists,
   delete confirmation, and track import from a pasted Spotify link or URI.
@@ -197,6 +204,9 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 - `SPLINE_DISCORD_CLIENT_ID` (Discord application id for Rich Presence)
 - `SPLINE_MULTI_INSTANCE=1`, `SPLINE_EXIT_AFTER_MS=12000`, `SPLINE_FRAME_LOG=1`
   (test harnesses and frame timing log)
+- `SPLINE_COVER_CACHE=/path/to/covers` (cover disk cache folder; default
+  `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers`, bounded to 128
+  files and 32 MiB; failed covers stay placeholders until restart)
 - `SPLINE_SPOTIFY_STORE=/path/to/store.json` (secret store path for tests;
   default `$XDG_CONFIG_HOME/spline/secure-store.json` or
   `~/.config/spline/secure-store.json`, mode 0600)

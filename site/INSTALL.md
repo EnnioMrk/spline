@@ -21,17 +21,19 @@ OAuth clients: Web API uses the NCSPOT public client ID
 redirect `http://127.0.0.1:8989/login`. Tokens are stored under separate keys
 (`spotify.web.token` for Web API and `spotify.oauth.token` for playback), and
 an old token migrates to playback. Fresh installs run a sequential combined
-login; cancel and sign-out clear both. v0.2.5 fixes a real macOS OAuth callback
-race: an accepted socket could inherit nonblocking mode and a single read
-could miss a partial or delayed browser request. The listener now makes the
-stream blocking and reads headers in a loop. v0.2.5 also clears stale pending
-login state on bind errors and fixes flaky auth tests. Version 0.2.4 fixed the
-permanent 429 root cause. Version 0.2.3 fixed the 429 retry loop with a sticky
-hold and manual Retry. Version 0.2.2 fixed the 429 retry stalls and blank
-loading screens and added loading skeletons. Version 0.2.1 fixed the real
-backend worker prefetch-starvation bug. Version 0.2.0 added internal
-web-player discovery surfaces, optional user-cookie features, queue edits,
-autoplay, fade controls, and encrypted cache tools. See the limits below.
+login; cancel and sign-out clear both. v0.2.5 fixed a real macOS OAuth callback
+race with a blocking callback stream and looped header read. v0.2.6 fixes
+three user bugs: the search overlay now uses a translucent blurred backdrop
+with no dead opaque background (the rail stays sharp), remote cover and
+artwork URLs load asynchronously through four bounded workers with a memory
+and disk cache, and library playlist pages parse when Spotify returns both
+`tracks` and `items`. Version 0.2.4 fixed the permanent 429 root cause.
+Version 0.2.3 fixed the 429 retry loop with a sticky hold and manual Retry.
+Version 0.2.2 fixed the 429 retry stalls and blank loading screens and added
+loading skeletons. Version 0.2.1 fixed the real backend worker
+prefetch-starvation bug. Version 0.2.0 added internal web-player discovery
+surfaces, optional user-cookie features, queue edits, autoplay, fade controls,
+and encrypted cache tools. See the limits below.
 
 ### Download
 
@@ -51,20 +53,27 @@ secondary **Release notes** link.
 - Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
   `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
   `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- File sizes for v0.2.5 are listed below; the page also reads `Content-Length`
-  on load. SHA-256 checksums are published at
-  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
-  `sha256sum -c SHA256SUMS` on macOS/Linux or
+- v0.2.6 keeps the same direct file names as v0.2.5. Until the v0.2.6 CI
+  artifacts replace the v0.2.5 files in `site/download/` and `SHA256SUMS` is
+  refreshed, the files currently served and the sizes/SHA-256 values in the
+  table below are **v0.2.5 placeholders**. Do not treat the old `SHA256SUMS`
+  as v0.2.6; refresh and verify after the v0.2.6 artifacts are attached.
+- File sizes: the page reads `Content-Length` on load and also shows the
+  refreshed static values after the v0.2.6 files are attached. SHA-256
+  checksums are published at `https://spline.ennio.vip/download/SHA256SUMS`.
+  Verify a download with `sha256sum -c SHA256SUMS` on macOS/Linux or
   `Get-FileHash <file> -Algorithm SHA256` on Windows.
 
-v0.2.5 sizes and SHA-256 checksums:
+The table below records the v0.2.5 placeholder values. Replace it (and the
+site size labels) with the v0.2.6 sizes and hashes after the new artifacts and
+`SHA256SUMS` are attached.
 
 | File | Bytes | Display size | SHA-256 |
 | --- | ---: | --- | --- |
 | `spline-macos-universal.tar.gz` | 22,979,941 | 21.9 MB | `f0b92d40095a629924edc664e079a86ce326e4b4ee6a9867fbb91faf2e0fcbbb` |
 | `spline-windows-x64.zip` | 12,075,917 | 11.5 MB | `ec944a0186c9bea7749a1f9e69df0225ffa71a491f4938c47a9d0de8a73f38c6` |
 | `spline-linux-x64.tar.gz` | 13,954,358 | 13.3 MB | `41e5db7f7c54fe0d09bece9af128e34e49a49f0e3f6b5f708ee8aeb77f1b8c56` |
-| `SHA256SUMS` | 275 | — | file SHA-256 `55e95238c4c45cff8d453b87bbbbebea51f12d8c1c4514c500f1c17d05e6689b` (contains the three file hashes above) |
+| `SHA256SUMS` | 275 | — | v0.2.5 hashes above (refresh for v0.2.6) |
 
 - The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
 - Release notes: https://github.com/EnnioMrk/spline/releases/latest.
@@ -266,7 +275,14 @@ the mock backend at the sign-in gate.
 ### Features
 
 - Home mixes and shelves; Browse categories, new releases, and browse pages;
-  Search with 9 filters; Library with 6 tabs.
+  Search with 9 filters and a translucent blurred backdrop (the shell stays
+  full opacity and the rail stays sharp); Library with 6 tabs.
+- Remote cover and artwork URLs (album, track, playlist, artist, user, show,
+  episode, audiobook, and chapter art) load asynchronously through four
+  workers, follow redirects, decode PNG/JPEG/WebP, resize to 512 px, and use a
+  bounded memory and disk cache (128 files, 32 MiB). Raster data URIs decode;
+  SVG data URIs and local files keep working. A failed cover stays a
+  placeholder until restart.
 - Playlist create, edit, reorder, cover upload, public/private visibility,
   link import, Recommended shelf, and remove from library.
 - Album, artist, show, episode, and audiobook pages with chapters and resume
@@ -406,6 +422,7 @@ For full details and limits, see https://github.com/EnnioMrk/spline and
 | `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` | Playback (librespot) client ID. Default `65b708073fc0480ea92a077233ca87bd`. |
 | `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` | Playback OAuth redirect URI. Default `http://127.0.0.1:8989/login`. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. |
+| `SPLINE_COVER_CACHE` | Cover disk cache folder. Default `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers` (128 files, 32 MiB cap). |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. |
 | `SPLINE_SPOTIFY_MARKET` | Market code. Default `US`. |
 | `SPLINE_SPOTIFY_DEVICE_NAME` | Connect device name. Default `Spline`. |
@@ -422,24 +439,32 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (233 tests pass), and
+  `cargo test --workspace` (242 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
-- `scripts/slow-server-check.sh` passes against the v0.2.5 binary: with every
+- `scripts/slow-server-check.sh` passes against the v0.2.6 binary: with every
   local Web API response delayed by 2 s, settled UI frames stayed under 100 ms
-  (settled max 45.75 ms; 0 settled frames over 100 ms; home warmup max
-  166.28 ms, library warmup max 86.34 ms), and Home+Search and Library fetch
+  (settled max 61.72 ms; 0 settled frames over 100 ms; home warmup max
+  172.68 ms, library warmup max 78.65 ms), and Home+Search and Library fetch
   only their route data.
-- `scripts/rate-limit-check.sh` passes against the v0.2.5 binary: with a
+- `scripts/rate-limit-check.sh` passes against the v0.2.6 binary: with a
   persistent 429 server (`Retry-After: 59` for 71 s), the app sent 1 request,
   the sticky hold stayed at 0 s without auto-retry or secondary requests, and
-  frames stayed under 100 ms (settled max 65.06 ms, 0 over 100 ms).
-- 156 app screenshots were recaptured from the v0.2.5 release binary on the
+  frames stayed under 100 ms (settled max 57.33 ms, 0 over 100 ms).
+- 156 app screenshots were recaptured from the v0.2.6 release binary on the
   mock demo library across scenes, themes, and window sizes (plus 2 harness
-  PNGs, 158 PNGs total). The About dialog shows Version 0.2.5. The auth gate
-  screenshot shows the sign-in gate; its help panel now lists the Web API and
-  playback redirect URIs and the re-login note.
+  PNGs, 158 PNGs total). The About dialog shows Version 0.2.6. The search
+  screenshot shows the blurred translucent backdrop with the sharp rail; the
+  auth gate screenshot shows the sign-in gate with the re-login help panel.
+- Cover tests use a local HTTP server and prove async fetch, redirects,
+  user-agent, 8 MiB cap, PNG/JPEG/WebP decode, 512 px resize, memory and disk
+  cache hits, failure placeholder without a retry storm, and raster data URIs.
+  Live Spotify image CDN fetch is not tested in this sandbox. A failed cover
+  stays a placeholder until restart.
+- Playlist parsing tests cover `tracks`-only, `items`-only, and both-present
+  responses plus all library tab results, so a page with both keys no longer
+  fails with a duplicate-field error.
 - OAuth tests cover legacy token migration to playback, rejection of the
   blocked client ID on Web API, separate login and refresh client IDs and
   redirects, authorize URLs, callback paths, combined fresh-install and
@@ -463,6 +488,9 @@ Not tested in the build sandbox:
 
 - Live Spotify login, real Web API writes, and librespot audio streaming (no
   Spotify credentials and no audio device were available).
+- Live Spotify image CDN cover fetch (redirects and real response headers);
+  only the local HTTP test server path was exercised. A failed cover stays a
+  placeholder until restart.
 - Live production user-token paths with an sp_dc cookie: token mint, follow/
   unfollow and followed list, Friend Activity feed/hide, Blend create/join/
   leave, account attributes/plan fields, and native autoplay context.
@@ -496,10 +524,13 @@ Spline has no installer. To remove it:
 3. Delete the internal web-token cache folder:
    `$XDG_CACHE_HOME/spline/internal` or `~/.cache/spline/internal`. Spline
    caches the internal token bundle there for up to 12 h.
-4. Delete the audio cache folder if you set one in Settings > Playback. The
+4. Delete the cover cache folder:
+   `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers` (or the
+   `SPLINE_COVER_CACHE` path). Spline bounds it to 128 files and 32 MiB.
+5. Delete the audio cache folder if you set one in Settings > Playback. The
    folder holds encrypted librespot cache files. Spline does not download
    offline tracks.
-5. For the Spicetify option, run its uninstall command below.
+6. For the Spicetify option, run its uninstall command below.
 
 Sign out in the app to clear both OAuth tokens and the sp_dc cookie
 immediately.
@@ -744,7 +775,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.2.5.
+- Spline version: 0.2.6.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

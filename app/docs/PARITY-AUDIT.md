@@ -607,3 +607,29 @@ enable wgpu (not just write a duplicate fallback).
 38. Spotify for Developers — Search for Item (album/artist/playlist/track/show/episode/audiobook types). https://developer.spotify.com/documentation/web-api/reference/search
 39. Final workspace test log — `/tmp/opencode/final-tests.log` (139 pass, EXIT 0).
 40. Final app screenshots — `app/docs/screenshots/*.png` (116 PNGs, 2026-12-24 04:49–04:54); shortcut crop `/tmp/opencode/crop-shortcuts.png`; reference `/tmp/opencode/ref-shots/*.png`.
+
+## Strand s23 fix notes (post-audit)
+
+- **Search backdrop (SRCH):** the search overlay now paints a blurred copy of
+  the shell behind a translucent `black/20` dim; the rail stays sharp and the
+  shell keeps full opacity. Only the search bar and results island are opaque.
+  This replaces the washed-out shell state that read as an opaque background.
+  New `search-1440-dark.png` and `search-1440-light.png` screenshots were
+  recaptured and visually checked against the reference captures.
+- **Covers:** remote Spotify http/https cover and avatar URLs now load
+  asynchronously through four bounded workers, decode PNG/JPEG/WebP, resize to
+  512 px, and cache in memory plus a bounded disk folder. Raster data URIs
+  decode too. All views call the shared `CoverCache`, and API image mappings
+  feed album, track, playlist, artist, user, show, episode, audiobook, and
+  chapter art. Local HTTP tests prove async load, redirect, user-agent,
+  memory/disk hits, failure placeholder without a retry storm, raster data URI,
+  and resize. Mock screenshot fixtures still use SVG data URIs; live Spotify
+  CDN images remain live-untested. `scripts/screenshots.sh` was re-run (156
+  scenes, no failures) and cover art is visible across the captured views.
+- **Library parse error:** `WirePlaylist` no longer aliases `items` onto
+  `tracks`, so responses with both keys parse instead of failing with
+  `duplicate field tracks`. Regression tests cover old `tracks`, new `items`,
+  both-present payloads, and all library tab endpoints.
+- **Remaining risk:** real Spotify image CDN redirects/headers were not
+  exercised live; only the local HTTP server path was tested. The existing
+  `SRCH-*` pixel/layout rows above are not changed by the blur fix.

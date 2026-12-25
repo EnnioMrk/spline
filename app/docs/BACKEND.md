@@ -1145,3 +1145,36 @@ LIVE-UNTESTED (engine s18):
    output hardware.
 6. `clear_cache` while a real engine was writing cache files (engine is
    stopped first, but live filesystem timing is untested).
+
+## Covers and playlist parsing (strand s23)
+
+### Cover images
+`crates/spline-app/src/covers.rs` loads cover, avatar, and hero art.
+
+- Remote `http://` and `https://` URLs load off the UI thread on four bounded
+  workers. Duplicate URLs share one in-flight job. `CoverCache::get` returns
+  `None` until the texture is ready and never blocks on network I/O.
+- The worker follows redirects, sends a Spline user agent and no auth headers,
+  limits responses to 8 MiB, decodes PNG/JPEG/WebP through `image`, and
+  resizes to a 512 px maximum side.
+- Results upload as egui textures on the UI thread, notify `request_repaint`,
+  and stay in memory. A bounded PNG disk cache (128 files, 32 MiB) lives under
+  `$XDG_CACHE_HOME/spline/covers` (`SPLINE_COVER_CACHE` override).
+- A failed URL stores a placeholder once. Later frames do not retry it.
+- Raster `data:image/png|jpeg|webp;base64,...` URIs decode synchronously. SVG
+  data URIs render through `resvg` at 256 px. Local paths and `file://` URLs
+  still decode synchronously.
+- Web API images arrays use the first URL for album, track, playlist, artist,
+  user, show, episode, audiobook, and chapter covers. Tests cover a local HTTP
+  PNG server (async load, redirect, user agent, memory and disk hit, failure
+  cache, raster data URI, resize). Live Spotify CDN loading is not tested in
+  this sandbox.
+
+### Playlist `tracks` and `items`
+Spotify returns a playlist page under `tracks` (older) or `items` (newer); some
+responses include both keys. `WirePlaylist` used `alias = "items"` on one
+field, which made serde reject both-present payloads with duplicate field
+`tracks`. `WirePlaylist` now stores `tracks` and `items` separately and
+`tracks_page()` picks the populated page (`tracks` when it has items, total > 0,
+or a next link; otherwise `items`, with a fallback to `tracks`). Tests cover
+tracks-only, items-only, both-present, and all library tab result endpoints.

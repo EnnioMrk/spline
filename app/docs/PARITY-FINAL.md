@@ -389,9 +389,9 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.2.5 suite: 233 passed; see the v0.2.5 hotfix addendum); release
+(current v0.2.6 suite: 242 passed; see the v0.2.6 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.2.5 set: 156 script
+`docs/screenshots/` (2 harness shots kept; current v0.2.6 set: 156 script
 shots, 158 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
@@ -640,3 +640,35 @@ and the short v0.2.5 callback-race, bind-error, and flaky-test note added.
 existing `site/download/` binaries and `SHA256SUMS` were not modified. The
 v0.2.4 size/SHA-256 labels are marked stale placeholders to refresh after the
 v0.2.5 CI artifacts are attached. No Worker deploy, no commit or push.
+
+# Strand s23 hotfix addendum — v0.2.6
+
+Date: 2026-12-25. Version bumped 0.2.5 -> 0.2.6 in `Cargo.toml`/`Cargo.lock`
+for three user bug fixes: (1) the search overlay uses a translucent blurred
+shell backdrop with a sharp rail and opaque bar/island only (no dead opaque
+background); (2) remote HTTP/HTTPS covers load asynchronously through four
+workers with redirects, user agent, 8 MiB cap, PNG/JPEG/WebP decode, 512 px
+resize, memory + bounded 128-file/32 MiB disk cache, raster data URI decode,
+and a placeholder on failure; (3) `WirePlaylist` keeps `tracks` and `items`
+separate so pages with both keys parse. Release binary rebuilt.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(242 tests passed, 0 failed), `cargo build --release -p spline-app`,
+`cargo fmt --all -- --check`, `scripts/slow-server-check.sh` PASS (home
+warmup max 172.68 ms, library warmup max 78.65 ms, settled max 61.72 ms,
+0 settled frames over 100 ms), `scripts/rate-limit-check.sh` PASS (persistent
+429 `Retry-After: 59` for 71 s: 1 request, hold sticky at 0 s, settled max
+57.33 ms, 0 over 100 ms), and `bash scripts/screenshots.sh docs/screenshots
+./target/release/spline` (156 ok, 0 ERR, 158 PNGs; About shows
+Version 0.2.6; search backdrop visually checked).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`
+updated to 0.2.6 / 242 tests, with the v0.2.4 re-login note kept prominent and
+the v0.2.6 search/cover/playlist note added. Honest limit recorded: live
+Spotify image CDN fetch is untested in the sandbox (local HTTP server tests
+prove the fetch path); a failed cover stays a placeholder until restart.
+14 of 20 site shots whose bytes changed were refreshed (6 unchanged);
+`provenance.json` updated to v0.2.6. Download file names are unchanged; the
+existing `site/download/` binaries and `SHA256SUMS` were not modified. The
+v0.2.5 size/SHA-256 labels are marked stale placeholders to refresh after the
+v0.2.6 CI artifacts are attached. No Worker deploy, no commit or push.
