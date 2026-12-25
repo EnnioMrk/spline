@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::models::*;
-use crate::spotify::config::{SpotifyConfig, OAUTH_SCOPES};
+use crate::spotify::config::{SpotifyConfig, WEB_API_SCOPES};
 use crate::spotify::error::{SpotifyError, SpotifyResult};
 use crate::spotify::http::ApiClient;
 use crate::spotify::lyrics;
@@ -2338,7 +2338,7 @@ impl ApiClient {
 /// Build the canonical scope list.
 #[must_use]
 pub fn oauth_scopes() -> Vec<String> {
-    OAUTH_SCOPES.iter().map(|s| (*s).to_string()).collect()
+    WEB_API_SCOPES.iter().map(|s| (*s).to_string()).collect()
 }
 
 /// Normalize a URI or bare id to a bare id for a given resource type.

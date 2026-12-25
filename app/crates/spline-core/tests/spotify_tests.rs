@@ -4,6 +4,8 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +14,13 @@ use serde_json::{json, Value};
 use spline_core::backend::real::RealBackend;
 use spline_core::backend::Backend;
 use spline_core::models::*;
-use spline_core::spotify::auth::{AuthManager, Token, TOKEN_STORE_KEY};
+use spline_core::spotify::auth::{
+    authorize_url_for, AuthManager, Token, TokenKind, TOKEN_STORE_KEY, WEB_TOKEN_STORE_KEY,
+};
+use spline_core::spotify::config::{
+    BLOCKED_WEB_CLIENT_ID, STREAMING_CLIENT_ID, STREAMING_REDIRECT_URI, WEB_API_CLIENT_ID,
+    WEB_API_REDIRECT_URI,
+};
 use spline_core::spotify::error::SpotifyError;
 use spline_core::spotify::http::{ApiClient, RateLimitGate, RateLimitPolicy};
 use spline_core::spotify::internal::{InternalClient, InternalEndpoints};
@@ -21,7 +29,7 @@ use spline_core::storage::{MemorySecretStore, SecretStore};
 
 use support::{
     backend_with_store, backend_with_token, expired_token, memory_store_with_token, paging,
-    test_config, track_json, valid_token, Request, Response, TestServer,
+    test_config, track_json, valid_token, with_identity, Request, Response, TestServer,
 };
 
 fn form_pairs(body: &str) -> BTreeMap<String, String> {
@@ -29,6 +37,51 @@ fn form_pairs(body: &str) -> BTreeMap<String, String> {
     url.query_pairs()
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect()
+}
+
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn wait_for_pending_kind(auth: &AuthManager, expected: TokenKind) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some((kind, state)) = auth.pending_login_state() {
+            if kind == expected {
+                return state;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pending {expected:?} login did not appear"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn send_oauth_callback(port: u16, path: &str, state: &str, code: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(mut stream) => {
+                let request = format!(
+                    "GET {path}?code={code}&state={state} HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n"
+                );
+                stream.write_all(request.as_bytes()).unwrap();
+                let mut buf = [0u8; 256];
+                let _ = stream.read(&mut buf);
+                return;
+            }
+            Err(err) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "callback listener on port {port} did not start: {err}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
 }
 
 fn sample_track() -> Track {
@@ -113,9 +166,15 @@ fn oauth_exchange_stores_token_and_emits_login_event() {
     assert_eq!(token.refresh_token.as_deref(), Some("refresh-1"));
     assert!(token.expires_at > auth.now());
     assert!(auth.has_token());
-    let stored = store.get(TOKEN_STORE_KEY).unwrap().unwrap();
+    let stored = store.get(WEB_TOKEN_STORE_KEY).unwrap().unwrap();
     let stored_token: Token = serde_json::from_str(&stored).unwrap();
     assert_eq!(stored_token.access_token, "access-1");
+    assert_eq!(stored_token.client_id.as_deref(), Some(WEB_API_CLIENT_ID));
+    assert_eq!(
+        stored_token.redirect_uri.as_deref(),
+        Some(WEB_API_REDIRECT_URI)
+    );
+    assert!(store.get(TOKEN_STORE_KEY).unwrap().is_none());
     let events = auth.events();
     assert_eq!(events.last().unwrap().kind, "login");
 
@@ -184,15 +243,20 @@ fn expired_token_refreshes_and_preserves_refresh_token() {
         form.get("refresh_token").map(String::as_str),
         Some("keep-refresh")
     );
+    assert_eq!(
+        form.get("client_id").map(String::as_str),
+        Some(WEB_API_CLIENT_ID)
+    );
     assert_eq!(requests[1].path, "/v1/me");
     assert_eq!(
         requests[1].header("authorization"),
         Some("Bearer fresh-access")
     );
     let stored: Token =
-        serde_json::from_str(&store.get(TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+        serde_json::from_str(&store.get(WEB_TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
     assert_eq!(stored.access_token, "fresh-access");
     assert_eq!(stored.refresh_token.as_deref(), Some("keep-refresh"));
+    assert_eq!(stored.client_id.as_deref(), Some(WEB_API_CLIENT_ID));
 }
 
 #[test]
@@ -243,10 +307,19 @@ fn refresh_failure_maps_to_auth_error() {
         ),
         _ => Response::json(401, json!({"error": {"status": 401, "message": "expired"}})),
     });
-    let backend = backend_with_token(&server.base_url(), &valid_token("old", Some("bad")));
+    let cfg = test_config(&server.base_url());
+    let store = memory_store_with_token(&valid_token("old", Some("bad")));
+    let typed: Arc<dyn SecretStore> = store.clone();
+    let backend = RealBackend::with_config(cfg, Some(typed));
     let err = backend.profile().unwrap_err();
     assert!(err.contains("invalid_grant"), "unexpected error: {err}");
     assert!(backend.auth_events().iter().any(|e| e.kind == "auth_error"));
+    assert!(!backend.auth_status().authenticated);
+    assert!(store.get(WEB_TOKEN_STORE_KEY).unwrap().is_none());
+    assert!(
+        store.get(TOKEN_STORE_KEY).unwrap().is_some(),
+        "streaming token must survive a Web API refresh failure"
+    );
 }
 
 #[test]
@@ -1370,6 +1443,7 @@ fn logout_clears_token_and_emits_event() {
     backend.logout().unwrap();
     assert!(!backend.auth_status().authenticated);
     assert!(store.get(TOKEN_STORE_KEY).unwrap().is_none());
+    assert!(store.get(WEB_TOKEN_STORE_KEY).unwrap().is_none());
     assert_eq!(backend.auth_events().last().unwrap().kind, "logout");
 }
 
@@ -1595,4 +1669,587 @@ fn search_limit_is_clamped_to_ten() {
     backend.search_page("neon", "songs", 0, 50).unwrap();
     let req = server.requests().remove(0);
     assert_eq!(req.query.get("limit").map(String::as_str), Some("10"));
+}
+
+#[test]
+fn legacy_token_migrates_to_streaming_and_web_api_requires_login() {
+    let server = TestServer::start(|_| {
+        Response::json(200, json!({"id": "me1", "display_name": "Should Not Call"}))
+    });
+    let store = Arc::new(MemorySecretStore::default());
+    let legacy = Token {
+        access_token: "legacy-access".into(),
+        token_type: "Bearer".into(),
+        refresh_token: Some("legacy-refresh".into()),
+        scope: Some("streaming".into()),
+        expires_at: spline_core::spotify::auth::unix_now() + 3600,
+        client_id: None,
+        redirect_uri: None,
+    };
+    store
+        .set(TOKEN_STORE_KEY, &serde_json::to_string(&legacy).unwrap())
+        .unwrap();
+    let cfg = test_config(&server.base_url());
+    let auth = Arc::new(AuthManager::new(
+        cfg.clone(),
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    ));
+    assert!(!auth.has_web_token());
+    assert!(auth.has_streaming_token());
+    assert_eq!(auth.streaming_access_token().unwrap(), "legacy-access");
+    let err = auth.access_token().unwrap_err();
+    assert!(err.to_string().contains("not configured"), "{err}");
+    assert!(auth
+        .events()
+        .iter()
+        .any(|e| e.kind == "auth_error" && e.message.contains("Sign in again")));
+
+    let stored: Token =
+        serde_json::from_str(&store.get(TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(stored.access_token, "legacy-access");
+    assert_eq!(stored.client_id.as_deref(), Some(STREAMING_CLIENT_ID));
+    assert_eq!(stored.redirect_uri.as_deref(), Some(STREAMING_REDIRECT_URI));
+    assert!(store.get(WEB_TOKEN_STORE_KEY).unwrap().is_none());
+
+    let api = ApiClient::new(cfg.clone(), Arc::clone(&auth));
+    let err = api.get("/me", &[]).unwrap_err();
+    assert!(matches!(err, SpotifyError::NotConfigured(_)), "{err:?}");
+    assert_eq!(
+        server.requests().len(),
+        0,
+        "API must not use the legacy token"
+    );
+
+    let backend = RealBackend::with_config(cfg, Some(Arc::clone(&store) as Arc<dyn SecretStore>));
+    assert!(!backend.auth_status().authenticated);
+    let err = backend.profile().unwrap_err();
+    assert!(err.contains("not configured"), "{err}");
+    assert_eq!(server.requests().len(), 0);
+}
+
+#[test]
+fn blocked_web_token_is_rejected_and_migrated_to_streaming() {
+    let server = TestServer::start(|_| {
+        Response::json(200, json!({"id": "me1", "display_name": "Should Not Call"}))
+    });
+    let store = Arc::new(MemorySecretStore::default());
+    let blocked = with_identity(
+        valid_token("blocked-access", Some("blocked-refresh")),
+        BLOCKED_WEB_CLIENT_ID,
+        WEB_API_REDIRECT_URI,
+    );
+    store
+        .set(
+            WEB_TOKEN_STORE_KEY,
+            &serde_json::to_string(&blocked).unwrap(),
+        )
+        .unwrap();
+    let cfg = test_config(&server.base_url());
+    let auth = Arc::new(AuthManager::new(
+        cfg.clone(),
+        Arc::clone(&store) as Arc<dyn SecretStore>,
+    ));
+    assert!(!auth.has_web_token());
+    assert!(auth.has_streaming_token());
+    assert!(store.get(WEB_TOKEN_STORE_KEY).unwrap().is_none());
+    let stored: Token =
+        serde_json::from_str(&store.get(TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(stored.access_token, "blocked-access");
+    assert_eq!(stored.client_id.as_deref(), Some(STREAMING_CLIENT_ID));
+    assert!(auth
+        .events()
+        .iter()
+        .any(|e| e.kind == "auth_error" && e.message.contains("Sign in")));
+    let api = ApiClient::new(cfg, auth);
+    assert!(matches!(
+        api.get("/me", &[]).unwrap_err(),
+        SpotifyError::NotConfigured(_)
+    ));
+    assert_eq!(server.requests().len(), 0);
+}
+
+#[test]
+fn separate_web_and_streaming_tokens_use_own_client_ids_and_redirects() {
+    let server = TestServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/token") => {
+            let form = form_pairs(&req.body);
+            match form.get("grant_type").map(String::as_str) {
+                Some("authorization_code") => match form.get("client_id").map(String::as_str) {
+                    Some(WEB_API_CLIENT_ID) => Response::json(
+                        200,
+                        json!({
+                            "access_token": "web-access",
+                            "token_type": "Bearer",
+                            "expires_in": 3600,
+                            "refresh_token": "web-refresh"
+                        }),
+                    ),
+                    Some(STREAMING_CLIENT_ID) => Response::json(
+                        200,
+                        json!({
+                            "access_token": "stream-access",
+                            "token_type": "Bearer",
+                            "expires_in": 3600,
+                            "refresh_token": "stream-refresh"
+                        }),
+                    ),
+                    _ => Response::json(400, json!({"error": "invalid_client"})),
+                },
+                Some("refresh_token") => match form.get("refresh_token").map(String::as_str) {
+                    Some("web-refresh") => Response::json(
+                        200,
+                        json!({
+                            "access_token": "web-refreshed",
+                            "token_type": "Bearer",
+                            "expires_in": 3600
+                        }),
+                    ),
+                    Some("stream-refresh") => Response::json(
+                        200,
+                        json!({
+                            "access_token": "stream-refreshed",
+                            "token_type": "Bearer",
+                            "expires_in": 3600
+                        }),
+                    ),
+                    _ => Response::json(400, json!({"error": "invalid_grant"})),
+                },
+                _ => Response::json(400, json!({"error": "unsupported_grant_type"})),
+            }
+        }
+        ("GET", "/v1/me") => {
+            if req.header("authorization") == Some("Bearer web-access") {
+                Response::json(200, json!({"id": "me1", "display_name": "Web User"}))
+            } else {
+                Response::json(
+                    401,
+                    json!({"error": {"status": 401, "message": "bad token"}}),
+                )
+            }
+        }
+        _ => Response::json(404, json!({"error": "not_found"})),
+    });
+    let cfg = test_config(&server.base_url());
+    let store = Arc::new(MemorySecretStore::default());
+    let auth = Arc::new(AuthManager::new(cfg.clone(), store.clone()));
+
+    let stream_token = auth
+        .login_streaming_with_code("stream-code", "stream-ver")
+        .unwrap();
+    assert_eq!(stream_token.access_token, "stream-access");
+    assert_eq!(stream_token.client_id.as_deref(), Some(STREAMING_CLIENT_ID));
+    assert_eq!(
+        stream_token.redirect_uri.as_deref(),
+        Some(STREAMING_REDIRECT_URI)
+    );
+    assert!(!auth.has_web_token());
+    assert!(auth.has_streaming_token());
+
+    let web_token = auth.login_with_code("web-code", "web-ver").unwrap();
+    assert_eq!(web_token.access_token, "web-access");
+    assert_eq!(web_token.client_id.as_deref(), Some(WEB_API_CLIENT_ID));
+    assert_eq!(
+        web_token.redirect_uri.as_deref(),
+        Some(WEB_API_REDIRECT_URI)
+    );
+    assert!(auth.has_web_token());
+
+    let stored_web: Token =
+        serde_json::from_str(&store.get(WEB_TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    let stored_stream: Token =
+        serde_json::from_str(&store.get(TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(stored_web.access_token, "web-access");
+    assert_eq!(stored_web.client_id.as_deref(), Some(WEB_API_CLIENT_ID));
+    assert_eq!(
+        stored_web.redirect_uri.as_deref(),
+        Some(WEB_API_REDIRECT_URI)
+    );
+    assert_eq!(stored_stream.access_token, "stream-access");
+    assert_eq!(
+        stored_stream.client_id.as_deref(),
+        Some(STREAMING_CLIENT_ID)
+    );
+    assert_eq!(
+        stored_stream.redirect_uri.as_deref(),
+        Some(STREAMING_REDIRECT_URI)
+    );
+
+    let token_requests: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/token")
+        .collect();
+    assert_eq!(token_requests.len(), 2);
+    let stream_form = form_pairs(&token_requests[0].body);
+    assert_eq!(
+        stream_form.get("client_id").map(String::as_str),
+        Some(STREAMING_CLIENT_ID)
+    );
+    assert_eq!(
+        stream_form.get("redirect_uri").map(String::as_str),
+        Some(STREAMING_REDIRECT_URI)
+    );
+    assert_eq!(
+        stream_form.get("code").map(String::as_str),
+        Some("stream-code")
+    );
+    assert_eq!(
+        stream_form.get("code_verifier").map(String::as_str),
+        Some("stream-ver")
+    );
+    let web_form = form_pairs(&token_requests[1].body);
+    assert_eq!(
+        web_form.get("client_id").map(String::as_str),
+        Some(WEB_API_CLIENT_ID)
+    );
+    assert_eq!(
+        web_form.get("redirect_uri").map(String::as_str),
+        Some(WEB_API_REDIRECT_URI)
+    );
+    assert_eq!(web_form.get("code").map(String::as_str), Some("web-code"));
+    assert_eq!(
+        web_form.get("code_verifier").map(String::as_str),
+        Some("web-ver")
+    );
+
+    let api = ApiClient::new(cfg.clone(), Arc::clone(&auth));
+    let me = api.get("/me", &[]).unwrap();
+    assert_eq!(me["display_name"], "Web User");
+
+    let expired_web = Token {
+        access_token: "old-web".into(),
+        token_type: "Bearer".into(),
+        refresh_token: Some("web-refresh".into()),
+        scope: None,
+        expires_at: 0,
+        client_id: Some(WEB_API_CLIENT_ID.into()),
+        redirect_uri: Some(WEB_API_REDIRECT_URI.into()),
+    };
+    let expired_stream = Token {
+        access_token: "old-stream".into(),
+        token_type: "Bearer".into(),
+        refresh_token: Some("stream-refresh".into()),
+        scope: None,
+        expires_at: 0,
+        client_id: Some(STREAMING_CLIENT_ID.into()),
+        redirect_uri: Some(STREAMING_REDIRECT_URI.into()),
+    };
+    store
+        .set(
+            WEB_TOKEN_STORE_KEY,
+            &serde_json::to_string(&expired_web).unwrap(),
+        )
+        .unwrap();
+    store
+        .set(
+            TOKEN_STORE_KEY,
+            &serde_json::to_string(&expired_stream).unwrap(),
+        )
+        .unwrap();
+    let refreshed = Arc::new(AuthManager::new(cfg, store.clone()).with_clock(|| 1_000));
+    assert_eq!(refreshed.access_token().unwrap(), "web-refreshed");
+    assert_eq!(
+        refreshed.streaming_access_token().unwrap(),
+        "stream-refreshed"
+    );
+    let stored_web: Token =
+        serde_json::from_str(&store.get(WEB_TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    let stored_stream: Token =
+        serde_json::from_str(&store.get(TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(stored_web.access_token, "web-refreshed");
+    assert_eq!(stored_web.client_id.as_deref(), Some(WEB_API_CLIENT_ID));
+    assert_eq!(stored_web.refresh_token.as_deref(), Some("web-refresh"));
+    assert_eq!(stored_stream.access_token, "stream-refreshed");
+    assert_eq!(
+        stored_stream.client_id.as_deref(),
+        Some(STREAMING_CLIENT_ID)
+    );
+    assert_eq!(
+        stored_stream.refresh_token.as_deref(),
+        Some("stream-refresh")
+    );
+    let refreshes: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/token" && r.body.contains("grant_type=refresh_token"))
+        .collect();
+    assert_eq!(refreshes.len(), 2);
+    let web_refresh = form_pairs(&refreshes[0].body);
+    assert_eq!(
+        web_refresh.get("client_id").map(String::as_str),
+        Some(WEB_API_CLIENT_ID)
+    );
+    assert_eq!(
+        web_refresh.get("refresh_token").map(String::as_str),
+        Some("web-refresh")
+    );
+    let stream_refresh = form_pairs(&refreshes[1].body);
+    assert_eq!(
+        stream_refresh.get("client_id").map(String::as_str),
+        Some(STREAMING_CLIENT_ID)
+    );
+    assert_eq!(
+        stream_refresh.get("refresh_token").map(String::as_str),
+        Some("stream-refresh")
+    );
+}
+
+#[test]
+fn combined_login_runs_streaming_then_web_against_mock_oauth_server() {
+    let server = TestServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/token") => {
+            let form = form_pairs(&req.body);
+            match form.get("client_id").map(String::as_str) {
+                Some(WEB_API_CLIENT_ID) => Response::json(
+                    200,
+                    json!({
+                        "access_token": "web-access",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": "web-refresh"
+                    }),
+                ),
+                Some(STREAMING_CLIENT_ID) => Response::json(
+                    200,
+                    json!({
+                        "access_token": "stream-access",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": "stream-refresh"
+                    }),
+                ),
+                _ => Response::json(400, json!({"error": "invalid_client"})),
+            }
+        }
+        _ => Response::json(404, json!({"error": "not_found"})),
+    });
+    let port = free_loopback_port();
+    let mut cfg = test_config(&server.base_url());
+    cfg.enable_streaming = true;
+    cfg.redirect_uri = format!("http://127.0.0.1:{port}/ncspot_login");
+    cfg.streaming_redirect_uri = format!("http://127.0.0.1:{port}/login");
+    let store = Arc::new(MemorySecretStore::default());
+    let auth = Arc::new(AuthManager::new(cfg, store.clone()));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let auth_thread = Arc::clone(&auth);
+    let cancel_thread = Arc::clone(&cancel);
+    let handle =
+        std::thread::spawn(move || auth_thread.login_interactive_cancellable(cancel_thread));
+    let auth_driver = Arc::clone(&auth);
+    let driver = std::thread::spawn(move || {
+        let state = wait_for_pending_kind(&auth_driver, TokenKind::Streaming);
+        send_oauth_callback(port, "/login", &state, "stream-code");
+        let state = wait_for_pending_kind(&auth_driver, TokenKind::WebApi);
+        send_oauth_callback(port, "/ncspot_login", &state, "web-code");
+    });
+    driver.join().unwrap();
+    let token = handle.join().unwrap().unwrap();
+    assert_eq!(token.access_token, "web-access");
+    assert_eq!(token.client_id.as_deref(), Some(WEB_API_CLIENT_ID));
+    assert!(auth.has_web_token());
+    assert!(auth.has_streaming_token());
+    assert!(auth.pending_login_state().is_none());
+    let stored_web: Token =
+        serde_json::from_str(&store.get(WEB_TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    let stored_stream: Token =
+        serde_json::from_str(&store.get(TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(stored_web.access_token, "web-access");
+    assert_eq!(stored_stream.access_token, "stream-access");
+    let token_requests: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/token")
+        .collect();
+    assert_eq!(token_requests.len(), 2);
+    let stream_form = form_pairs(&token_requests[0].body);
+    assert_eq!(
+        stream_form.get("client_id").map(String::as_str),
+        Some(STREAMING_CLIENT_ID)
+    );
+    let expected_stream_redirect = format!("http://127.0.0.1:{port}/login");
+    assert_eq!(
+        stream_form.get("redirect_uri").map(String::as_str),
+        Some(expected_stream_redirect.as_str())
+    );
+    assert_eq!(
+        stream_form.get("code").map(String::as_str),
+        Some("stream-code")
+    );
+    let web_form = form_pairs(&token_requests[1].body);
+    assert_eq!(
+        web_form.get("client_id").map(String::as_str),
+        Some(WEB_API_CLIENT_ID)
+    );
+    let expected_web_redirect = format!("http://127.0.0.1:{port}/ncspot_login");
+    assert_eq!(
+        web_form.get("redirect_uri").map(String::as_str),
+        Some(expected_web_redirect.as_str())
+    );
+    assert_eq!(web_form.get("code").map(String::as_str), Some("web-code"));
+    assert_eq!(
+        auth.events()
+            .iter()
+            .filter(|event| event.kind == "login")
+            .count(),
+        1,
+        "the gate receives one login event after both flows finish"
+    );
+}
+
+#[test]
+fn upgrade_with_legacy_token_runs_only_web_login() {
+    let server = TestServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/token") => {
+            let form = form_pairs(&req.body);
+            if form.get("client_id").map(String::as_str) == Some(WEB_API_CLIENT_ID) {
+                Response::json(
+                    200,
+                    json!({
+                        "access_token": "web-access",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": "web-refresh"
+                    }),
+                )
+            } else {
+                Response::json(400, json!({"error": "unexpected_client"}))
+            }
+        }
+        _ => Response::json(404, json!({"error": "not_found"})),
+    });
+    let port = free_loopback_port();
+    let mut cfg = test_config(&server.base_url());
+    cfg.enable_streaming = true;
+    cfg.redirect_uri = format!("http://127.0.0.1:{port}/ncspot_login");
+    cfg.streaming_redirect_uri = format!("http://127.0.0.1:{port}/login");
+    let store = Arc::new(MemorySecretStore::default());
+    let legacy = Token {
+        access_token: "legacy-access".into(),
+        token_type: "Bearer".into(),
+        refresh_token: Some("legacy-refresh".into()),
+        scope: Some("streaming".into()),
+        expires_at: spline_core::spotify::auth::unix_now() + 3600,
+        client_id: None,
+        redirect_uri: None,
+    };
+    store
+        .set(TOKEN_STORE_KEY, &serde_json::to_string(&legacy).unwrap())
+        .unwrap();
+    let auth = Arc::new(AuthManager::new(cfg, store.clone()));
+    assert!(auth.has_streaming_token());
+    assert!(!auth.has_web_token());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let auth_thread = Arc::clone(&auth);
+    let cancel_thread = Arc::clone(&cancel);
+    let handle =
+        std::thread::spawn(move || auth_thread.login_interactive_cancellable(cancel_thread));
+    let auth_driver = Arc::clone(&auth);
+    let driver = std::thread::spawn(move || {
+        let state = wait_for_pending_kind(&auth_driver, TokenKind::WebApi);
+        send_oauth_callback(port, "/ncspot_login", &state, "web-code");
+    });
+    driver.join().unwrap();
+    let token = handle.join().unwrap().unwrap();
+    assert_eq!(token.access_token, "web-access");
+    let token_requests: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/token")
+        .collect();
+    assert_eq!(token_requests.len(), 1, "streaming flow must be skipped");
+    let form = form_pairs(&token_requests[0].body);
+    assert_eq!(
+        form.get("client_id").map(String::as_str),
+        Some(WEB_API_CLIENT_ID)
+    );
+    let expected_web_redirect = format!("http://127.0.0.1:{port}/ncspot_login");
+    assert_eq!(
+        form.get("redirect_uri").map(String::as_str),
+        Some(expected_web_redirect.as_str())
+    );
+    let stored_stream: Token =
+        serde_json::from_str(&store.get(TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(stored_stream.access_token, "legacy-access");
+    assert_eq!(
+        stored_stream.client_id.as_deref(),
+        Some(STREAMING_CLIENT_ID)
+    );
+    let stored_web: Token =
+        serde_json::from_str(&store.get(WEB_TOKEN_STORE_KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(stored_web.access_token, "web-access");
+}
+
+#[test]
+fn login_cancel_clears_pending_flow() {
+    let port = free_loopback_port();
+    let mut cfg = test_config("http://127.0.0.1:1");
+    cfg.enable_streaming = false;
+    cfg.redirect_uri = format!("http://127.0.0.1:{port}/ncspot_login");
+    let auth = Arc::new(AuthManager::new(
+        cfg,
+        Arc::new(MemorySecretStore::default()),
+    ));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let auth_thread = Arc::clone(&auth);
+    let cancel_thread = Arc::clone(&cancel);
+    let handle =
+        std::thread::spawn(move || auth_thread.login_web_interactive_cancellable(cancel_thread));
+    let _state = wait_for_pending_kind(&auth, TokenKind::WebApi);
+    assert!(auth.pending_login_state().is_some());
+    cancel.store(true, Ordering::SeqCst);
+    let result = handle.join().unwrap();
+    let err = result.unwrap_err();
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    assert!(auth.pending_login_state().is_none());
+    assert!(!auth.has_web_token());
+    assert!(!auth.has_streaming_token());
+}
+
+#[test]
+fn blocked_web_client_id_login_fails_before_any_flow() {
+    let mut cfg = test_config("http://127.0.0.1:1");
+    cfg.enable_streaming = true;
+    cfg.client_id = BLOCKED_WEB_CLIENT_ID.into();
+    let auth = AuthManager::new(cfg, Arc::new(MemorySecretStore::default()));
+    let err = auth
+        .login_interactive_cancellable(Arc::new(AtomicBool::new(false)))
+        .unwrap_err();
+    assert!(err.to_string().contains("blocked"), "{err}");
+    assert!(auth.pending_login_state().is_none());
+}
+
+#[test]
+fn authorize_urls_use_expected_clients_and_redirects() {
+    let cfg = test_config("http://127.0.0.1:1");
+    let web = authorize_url_for(&cfg, TokenKind::WebApi, "c", "s");
+    let web_url = reqwest::Url::parse(&web).unwrap();
+    let web_pairs: BTreeMap<_, _> = web_url.query_pairs().into_owned().collect();
+    assert_eq!(
+        web_pairs.get("client_id").map(String::as_str),
+        Some(WEB_API_CLIENT_ID)
+    );
+    assert_eq!(
+        web_pairs.get("redirect_uri").map(String::as_str),
+        Some(cfg.redirect_uri.as_str())
+    );
+    assert!(web_pairs.get("scope").unwrap().contains("streaming"));
+    assert!(!web_pairs
+        .get("scope")
+        .unwrap()
+        .contains("user-personalized"));
+    let stream = authorize_url_for(&cfg, TokenKind::Streaming, "c", "s");
+    let stream_url = reqwest::Url::parse(&stream).unwrap();
+    let stream_pairs: BTreeMap<_, _> = stream_url.query_pairs().into_owned().collect();
+    assert_eq!(
+        stream_pairs.get("client_id").map(String::as_str),
+        Some(STREAMING_CLIENT_ID)
+    );
+    assert_eq!(
+        stream_pairs.get("redirect_uri").map(String::as_str),
+        Some(cfg.streaming_redirect_uri.as_str())
+    );
+    assert!(stream_pairs
+        .get("scope")
+        .unwrap()
+        .contains("user-personalized"));
 }

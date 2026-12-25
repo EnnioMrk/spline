@@ -60,7 +60,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 218 tests.
+The test suite has 231 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -79,11 +79,17 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 The current set has 158 PNGs in `docs/screenshots/` (156 recaptured from the
-v0.2.3 release binary plus 2 harness PNGs).
+v0.2.4 release binary plus 2 harness PNGs).
+
+**v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your
+playback sign-in is kept; sign in once to reconnect Web API.**
 
 ## Features
 
-- Spotify OAuth PKCE sign-in/out, token refresh, and the signed-out gate.
+- Spotify OAuth PKCE sign-in/out with separate Web API (NCSPOT) and playback
+  (librespot) clients, separate token keys, refresh, cancel, legacy token
+  migration to playback, and the signed-out gate. v0.2.4 requires one Web API
+  sign-in after update; your playback sign-in is kept.
 - Home mixes and shelves, search overlay with 9 filters (All, Songs, Artists,
   Albums, Playlists, Users, Shows, Episodes, Audiobooks), history, paging
   "Load more", and result actions.
@@ -156,10 +162,15 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 
 - `SPLINE_BACKEND=mock|real` (default real; mock is the demo backend)
 - `SPLINE_DEMO=1` or `--demo` (use the mock demo library)
-- `SPLINE_SPOTIFY_CLIENT_ID` (override the default public PKCE client id)
-- `SPLINE_SPOTIFY_REDIRECT_URI` (default `http://127.0.0.1:8989/login`;
-  a custom Spotify Developer app must register this exact URI, or set this variable
-  to one you registered there)
+- `SPLINE_SPOTIFY_CLIENT_ID` (override the Web API default NCSPOT client id)
+- `SPLINE_SPOTIFY_REDIRECT_URI` (Web API redirect; default
+  `http://127.0.0.1:8989/ncspot_login`, or `http://127.0.0.1:8989/login` when
+  a custom client id is set; a custom Spotify Developer app must register this
+  exact URI)
+- `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` (override the playback client id;
+  default `65b708073fc0480ea92a077233ca87bd`)
+- `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` (playback redirect; default
+  `http://127.0.0.1:8989/login`)
 - `SPLINE_SPOTIFY_STREAMING=0` (disable the integrated librespot player and
   use Web API remote control only)
 - `SPLINE_SPOTIFY_MARKET` (market code, default `US`),

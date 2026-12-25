@@ -379,6 +379,7 @@ code {
   font-variant-numeric: tabular-nums;
 }
 .copy__meta span + span::before { content: "·"; margin-right: 8px; }
+.copy__meta--note { margin-bottom: clamp(16px, 2.6vh, 24px); color: var(--ink); line-height: 1.55; letter-spacing: 0.04em; text-transform: none; font-size: 13px; }
 
 .dl-alt {
   display: flex;

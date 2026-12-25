@@ -157,7 +157,7 @@ impl StreamingEngine {
         settings: &AudioSettings,
         cache_dir: Option<PathBuf>,
     ) -> SpotifyResult<Self> {
-        let access_token = auth.access_token()?;
+        let access_token = auth.streaming_access_token()?;
         let settings = settings.validated();
         // Honour Spline's autoplay setting as the librespot session override.
         let session_config = SessionConfig {

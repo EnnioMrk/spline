@@ -389,9 +389,9 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.2.3 suite: 218 passed; see the v0.2.3 hotfix addendum); release
+(current v0.2.4 suite: 231 passed; see the v0.2.4 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.2.3 set: 156 script
+`docs/screenshots/` (2 harness shots kept; current v0.2.4 set: 156 script
 shots, 158 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
@@ -574,3 +574,39 @@ updated to v0.2.3. Download file names are unchanged; the existing
 `site/download/` binaries and `SHA256SUMS` were not modified. The v0.2.2
 size/SHA-256 labels are marked stale placeholders to refresh after the v0.2.3
 CI artifacts are attached. No Worker deploy, no commit or push.
+
+# Strand s22 hotfix addendum — v0.2.4
+
+Date: 2026-12-25. Version bumped 0.2.3 -> 0.2.4 in `Cargo.toml`/`Cargo.lock`
+for the permanent 429 root cause: Spotify blocks the old desktop client ID
+`65b708073fc0480ea92a077233ca87bd` on `api.spotify.com`. Web API OAuth now
+uses the NCSPOT client ID `d420a117a32841c2b3474932e49fb54b` with redirect
+`http://127.0.0.1:8989/ncspot_login` and scopes without `user-personalized`.
+Playback keeps `65b708...` with `/login` and separate token keys
+(`spotify.web.token` and `spotify.oauth.token`); old tokens migrate to
+playback, fresh installs run a sequential combined login, and cancel/logout
+clears both. Release binary rebuilt.
+
+Required wording: "v0.2.4 requires re-login because the old client ID is
+blocked by Spotify. Your playback sign-in is kept; sign in once to reconnect
+Web API."
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(231 tests passed, 0 failed), `cargo build --release -p spline-app`,
+`cargo fmt --all -- --check`, `scripts/slow-server-check.sh` PASS (home
+warmup max 155.76 ms, library warmup max 95.29 ms, settled max 48.43 ms,
+0 settled frames over 100 ms), `scripts/rate-limit-check.sh` PASS (persistent
+429 `Retry-After: 59` for 71 s: 1 request, hold sticky at 0 s, settled max
+67.24 ms, 0 over 100 ms), and `bash scripts/screenshots.sh docs/screenshots
+./target/release/spline` (156 ok, 0 ERR, 158 PNGs; About shows
+Version 0.2.4).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`
+updated to 0.2.4 / 231 tests, with the prominent re-login note, the blocked
+client ID cause, and the split Web API `/ncspot_login` + playback `/login`
+redirect URIs (custom client ID overrides documented). 14 of 20 site shots
+whose bytes changed were refreshed (6 unchanged); `provenance.json` updated to
+v0.2.4. Download file names are unchanged; the existing `site/download/`
+binaries and `SHA256SUMS` were not modified. The v0.2.3 size/SHA-256 labels
+are marked stale placeholders to refresh after the v0.2.4 CI artifacts are
+attached. No Worker deploy, no commit or push.

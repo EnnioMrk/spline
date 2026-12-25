@@ -13,6 +13,16 @@ no webview, no HTML/JS, no React, no Tauri, and no IPC layer.
 
 Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 
+> **v0.2.4 requires re-login because the old client ID is blocked by Spotify.
+> Your playback sign-in is kept; sign in once to reconnect Web API.** Spotify
+> returns a permanent fake 429 on `api.spotify.com` for the old desktop client
+> ID `65b708073fc0480ea92a077233ca87bd`. v0.2.4 splits the OAuth clients: the
+> Web API uses the NCSPOT public client ID
+> `d420a117a32841c2b3474932e49fb54b` with redirect
+> `http://127.0.0.1:8989/ncspot_login`; playback keeps the old client ID with
+> redirect `http://127.0.0.1:8989/login`. Tokens are stored separately under
+> `spotify.web.token` and `spotify.oauth.token`.
+
 ## Two deliverables
 
 1. **Spline desktop app (main product, `app/`)** — a standalone native Rust
@@ -29,11 +39,16 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 ## Features
 
 - **Spotify connection** — OAuth 2.0 Authorization Code with PKCE, local
-  loopback callback (`http://127.0.0.1:8989/login`), token refresh, sign out,
-  and a signed-out sign-in gate. Optional web cookie (`sp_dc`) can be pasted in
+  loopback callbacks (`http://127.0.0.1:8989/ncspot_login` for Web API and
+  `http://127.0.0.1:8989/login` for playback), separate Web API and streaming
+  client IDs, token refresh, a sequential combined login on fresh installs,
+  cancel, sign out, and a signed-out sign-in gate. Tokens are stored under
+  `spotify.web.token` (Web API) and `spotify.oauth.token` (playback); an old
+  single token migrates to playback, so v0.2.4 asks for one Web API sign-in.
+  Optional web cookie (`sp_dc`) can be pasted in
   Settings > Account > Advanced account (masked field, stored only in the
   secret store, cleared on sign-out) to unlock user-scoped internal features.
-  The OAuth token and cookie are stored in
+  The OAuth tokens and cookie are stored in
   `$XDG_CONFIG_HOME/spline/secure-store.json` (or
   `~/.config/spline/secure-store.json`), mode 0600. Override the path with
   `SPLINE_SPOTIFY_STORE`.
@@ -118,15 +133,18 @@ or the website <https://spline.ennio.vip/>.
 - The builds are unsigned. macOS Gatekeeper and Windows SmartScreen can ask
   you to confirm the first launch. See [`site/INSTALL.md`](site/INSTALL.md).
 - Spline opens on a sign-in gate. Choose Connect Spotify. The browser opens
-  the Spotify consent page and returns to the local callback.
-- v0.2.3 is a hotfix release: it fixes the permanent 429 loop with a sticky
-  rate-limit hold. Nothing retries at 0 s; the live countdown ends at a manual
-  Retry button, and a failed probe backs off from 60 s up to 900 s. All
-  network paths are gated, and idle polling is lower.
-- v0.2.2 fixed the 429 retry stalls and blank loading screens, added loading
-  skeletons, failed faster with a retry action, and loaded library data lazily
-  per route. Version 0.2.1 fixed the real backend worker prefetch starvation
-  that could leave screens empty or slow to load while data arrived.
+  the Spotify consent page and returns to the local callbacks
+  (`http://127.0.0.1:8989/ncspot_login` for Web API, `/login` for playback).
+  Fresh installs run both steps; on upgrade, one Web API sign-in reconnects
+  after the old token is kept for playback.
+- **v0.2.4 requires re-login because the old client ID is blocked by Spotify.
+  Your playback sign-in is kept; sign in once to reconnect Web API.**
+- v0.2.3 fixed the permanent 429 loop with a sticky rate-limit hold and manual
+  Retry. v0.2.2 fixed the 429 retry stalls and blank loading screens, added
+  loading skeletons, failed faster with a retry action, and loaded library
+  data lazily per route. Version 0.2.1 fixed the real backend worker prefetch
+  starvation that could leave screens empty or slow to load while data
+  arrived.
 - Spotify Premium is needed for playback control and in-app streaming. For
   remote control of another active Spotify Connect device, set
   `SPLINE_SPOTIFY_STREAMING=0`.
@@ -179,7 +197,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 218 tests.
+The test suite has 231 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -201,7 +219,7 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 
 The current set has 158 PNGs in
 [`app/docs/screenshots/`](app/docs/screenshots/) (156 recaptured from the
-v0.2.3 release binary plus 2 harness PNGs).
+v0.2.4 release binary plus 2 harness PNGs).
 
 ### CI workflows
 
@@ -225,8 +243,10 @@ The app reads these common variables. The full list is in
 | `SPLINE_BACKEND=mock\|real` | Select backend. Default is `real`. |
 | `--demo`, `SPLINE_DEMO=1` | Use the bundled demo library (mock backend). |
 | `SPLINE_MOCK_SIGNED_OUT=1` | Start the mock backend at the sign-in gate. |
-| `SPLINE_SPOTIFY_CLIENT_ID` | Override the default public PKCE client ID. |
-| `SPLINE_SPOTIFY_REDIRECT_URI` | Override the redirect URI. Default `http://127.0.0.1:8989/login`. A custom Spotify Developer app must register this exact URI, or set this variable to one you registered there. |
+| `SPLINE_SPOTIFY_CLIENT_ID` | Override the default Web API public PKCE client ID (NCSPOT `d420a117a32841c2b3474932e49fb54b`). |
+| `SPLINE_SPOTIFY_REDIRECT_URI` | Override the Web API redirect URI. Default `http://127.0.0.1:8989/ncspot_login`; a custom client ID defaults to `http://127.0.0.1:8989/login`. A custom Spotify Developer app must register this exact URI. |
+| `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` | Override the playback (librespot) client ID. Default `65b708073fc0480ea92a077233ca87bd`. |
+| `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` | Override the playback redirect URI. Default `http://127.0.0.1:8989/login`. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. Default `$XDG_CONFIG_HOME/spline/secure-store.json` or `~/.config/spline/secure-store.json`. |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. Use Web API remote control only. |
 | `SPLINE_SPOTIFY_MARKET` | Spotify market code. Default `US`. |

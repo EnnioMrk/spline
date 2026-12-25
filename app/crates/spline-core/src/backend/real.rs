@@ -2115,6 +2115,7 @@ impl Backend for RealBackend {
         if let Some(task) = self.login_task.as_ref() {
             task.cancel.store(true, Ordering::SeqCst);
         }
+        self.auth.clear_pending();
         Ok(())
     }
 

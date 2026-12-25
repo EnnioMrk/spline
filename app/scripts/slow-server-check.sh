@@ -122,13 +122,22 @@ PY
 python3 - "$TMP/store.json" <<'PY'
 import json, pathlib, sys, time
 store = pathlib.Path(sys.argv[1])
-token = {
+stream_token = {
+    "access_token": "slowtoken-stream",
+    "token_type": "Bearer",
+    "refresh_token": "slowrefresh-stream",
+    "expires_at": int(time.time()) + 3600,
+}
+web_token = {
     "access_token": "slowtoken",
     "token_type": "Bearer",
     "refresh_token": "slowrefresh",
     "expires_at": int(time.time()) + 3600,
+    "client_id": "d420a117a32841c2b3474932e49fb54b",
+    "redirect_uri": "http://127.0.0.1:8989/ncspot_login",
 }
-store.write_text(json.dumps({"spotify.oauth.token": json.dumps(token)}))
+# Legacy streaming token shape (no client_id) proves upgrade migration in the app.
+store.write_text(json.dumps({"spotify.oauth.token": json.dumps(stream_token), "spotify.web.token": json.dumps(web_token)}))
 PY
 
 run_app() {

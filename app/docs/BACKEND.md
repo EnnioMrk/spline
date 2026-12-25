@@ -44,39 +44,94 @@ streaming = ["dep:librespot-core", "dep:librespot-playback", "dep:librespot-conn
 
 ## Authentication (OAuth 2.0 PKCE)
 
+Spline uses two OAuth clients. The Web API and the streaming engine have
+separate tokens. Since about 22 Dec 2026, Spotify returns a permanent fake 429
+("API rate limit exceeded") for the desktop client id
+`65b708073fc0480ea92a077233ca87bd` on `api.spotify.com`. Spline never uses a
+token for that client id on the Web API. The streaming engine still uses that
+client id because Spotify does not block it on spclient/librespot paths.
+
 Flow: Authorization Code with PKCE, S256 challenge, `state` parameter, local
 loopback HTTP redirect, browser opened with the `open` crate. The loopback
-server ignores stray requests (favicon, prefetch) and rejects a mismatched
-`state` or an `error` callback.
+server ignores stray requests (favicon, prefetch), accepts both callback paths
+(`/login` and `/ncspot_login`), and rejects a mismatched `state` or an `error`
+callback.
 
-- Default client id: `65b708073fc0480ea92a077233ca87bd` (public PKCE client
-  from the reference player). Override with `SPLINE_SPOTIFY_CLIENT_ID`.
-- Default redirect URI: `http://127.0.0.1:8989/login`. A custom Spotify
-  Developer app must register this exact URI, or set `SPLINE_SPOTIFY_REDIRECT_URI`
-  to one you registered on that app.
-- Scopes: Connect/playback state, streaming/app-remote-control, private and
-  collaborative playlist read, playlist read/write, follow read/write, library
-  read/write, top/recently played, user profile/email/personalized.
-- Token JSON (`access_token`, `token_type`, `refresh_token`, `scope`,
-  `expires_at` unix seconds) is stored under key `spotify.oauth.token` in the
-  `SecretStore` abstraction. The default store is
-  `$XDG_CONFIG_HOME/spline/secure-store.json` (or `~/.config/spline/secure-store.json`),
-  opened with mode 0600. Override the path with `SPLINE_SPOTIFY_STORE`.
-- Refresh runs 60 seconds before expiry, and again once on an API 401. A
-  refresh response without `refresh_token` keeps the old refresh token.
-  `invalid_grant`/`invalid_client` clears the token and records an `auth_error`
-  event.
-- Logout deletes the stored token, shuts down the integrated player, clears
-  session caches, and records a `logout` event.
-- Auth events (`login`, `logout`, `token_refreshed`, `auth_error`) are kept in
-  memory (last 50) and exposed through `Backend::auth_events`.
+### Web API client (NCSPOT)
+- Default client id: `d420a117a32841c2b3474932e49fb54b` (NCSPOT public PKCE
+  client). Override with `SPLINE_SPOTIFY_CLIENT_ID`.
+- Default redirect URI: `http://127.0.0.1:8989/ncspot_login`. When you set a
+  custom `SPLINE_SPOTIFY_CLIENT_ID`, the default redirect becomes
+  `http://127.0.0.1:8989/login` unless you set `SPLINE_SPOTIFY_REDIRECT_URI`.
+  Register the exact URI on your Spotify Developer app.
+- Scopes: `streaming`, `app-remote-control`, `user-read-email`,
+  `user-read-private`, library read/write, playback read/write,
+  `user-read-currently-playing`, `user-read-playback-position`,
+  `user-top-read`, `user-read-recently-played`, private and collaborative
+  playlist read, playlist public/private write, follow read/write. The Web API
+  scope set drops `user-personalized`.
+- Token JSON is stored under key `spotify.web.token`.
+
+### Streaming client (librespot)
+- Default client id: `65b708073fc0480ea92a077233ca87bd`.
+- Default redirect URI: `http://127.0.0.1:8989/login`. Override with
+  `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` and
+  `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI`.
+- Scopes: the existing streaming set, including `streaming` and
+  `user-personalized`.
+- Token JSON is stored under key `spotify.oauth.token`. This is the same key
+  that older single-token releases used.
+
+### Token storage and migration
+- Token JSON fields: `access_token`, `token_type`, `refresh_token`, `scope`,
+  `expires_at` (unix seconds), `client_id`, `redirect_uri`. The last two use
+  serde defaults, so old token JSON still loads.
+- The default store is `$XDG_CONFIG_HOME/spline/secure-store.json` (or
+  `~/.config/spline/secure-store.json`), opened with mode 0600. Override the
+  path with `SPLINE_SPOTIFY_STORE`.
+- On load, a token under `spotify.oauth.token` with no `client_id` becomes the
+  streaming token. Spline adds the streaming client id and redirect URI and
+  keeps access and refresh tokens for playback. The Web API has no token, so
+  the app shows the sign-in gate and asks for a sign-in again.
+- A stored Web API token with no `client_id`, or with the blocked client id,
+  is rejected. If the streaming slot is empty, Spline moves that token to the
+  streaming slot. It deletes `spotify.web.token` and records an `auth_error`
+  event that tells the user to sign in again.
+- Logout deletes both token keys, shuts down the integrated player, clears the
+  internal web cookie and session caches, and records a `logout` event.
+- Required user-facing wording for the next release: "v0.2.4 requires re-login
+  because the old client ID is blocked by Spotify. Your playback sign-in is
+  kept; sign in once to reconnect Web API." Do not ship the old default client
+  id as the Web API client.
+
+### Refresh
+- Web API refresh runs 60 seconds before expiry, and again once on an API 401.
+  It sends the stored Web API `client_id` (NCSPOT by default). Streaming refresh
+  sends the stored streaming `client_id` (65b708 by default).
+- A refresh response without `refresh_token` keeps the old refresh token.
+- `invalid_grant`/`invalid_client` clears only that token kind and records an
+  `auth_error` event. The Web API error text tells the user to sign in again.
+  The streaming token stays intact when only the Web API token fails.
+- Login state machine: one Connect Spotify action starts the combined flow.
+  When streaming is enabled and the streaming token is missing, the browser
+  runs the 65b708 `/login` flow first. Then it runs the NCSPOT
+  `/ncspot_login` flow. The loopback listener accepts both paths on port 8989
+  (or the chosen port) and finishes both flows. On upgrade with an old token,
+  only the `/ncspot_login` flow runs. When custom Web API and streaming client
+  ids and redirects match a non-blocked app, one flow stores both tokens.
+- Login cancel sets the cancel flag and clears pending flow state. Auth events
+  (`login`, `logout`, `token_refreshed`, `auth_error`) are kept in memory (last
+  50) and exposed through `Backend::auth_events`. The `login` event fires once,
+  after the Web API login finishes.
 
 Environment overrides (`SpotifyConfig::from_env`):
 
 | Variable | Field |
 | --- | --- |
-| `SPLINE_SPOTIFY_CLIENT_ID` | `client_id` |
-| `SPLINE_SPOTIFY_REDIRECT_URI` | `redirect_uri` |
+| `SPLINE_SPOTIFY_CLIENT_ID` | `client_id` (Web API; default NCSPOT) |
+| `SPLINE_SPOTIFY_REDIRECT_URI` | `redirect_uri` (Web API; custom client id defaults to `/login`) |
+| `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` | `streaming_client_id` (default desktop id) |
+| `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` | `streaming_redirect_uri` (default `/login`) |
 | `SPLINE_SPOTIFY_AUTHORIZE_URL` | `authorize_url` |
 | `SPLINE_SPOTIFY_TOKEN_URL` | `token_url` |
 | `SPLINE_SPOTIFY_API_BASE` | `api_base` |
@@ -353,15 +408,18 @@ Known unsupported operations (return a clear `spotify unsupported` error):
 
 ## Non-blocking login and auth gate (strand s5)
 
-The app starts on the real backend by default. Without a stored token it
-shows the sign-in gate. `Backend::login_start` spawns the OAuth PKCE flow in a
-background thread; `Backend::login_poll` returns `Idle`, `Pending`, `Succeeded`,
-`Failed(message)`, or `Cancelled`, and `Backend::login_cancel` sets the cancel
-flag checked by the loopback callback wait. Errors show the exact message in
-the gate (client id/redirect URI configuration, `invalid_grant`, network,
-timeout). Auth events with `kind = "auth_error"` update the gate error and the
-session returns to the gate when the token is cleared. `Backend::logout` from
-Settings > Account or Profile deletes the token and returns to the gate.
+The app starts on the real backend by default. Without a stored Web API token
+it shows the sign-in gate. `Backend::login_start` spawns the combined OAuth
+PKCE flow in a background thread. The flow runs the streaming `/login` step
+when the streaming token is missing, then the Web API `/ncspot_login` step.
+An upgrade with an old streaming token runs only the Web API step.
+`Backend::login_poll` returns `Idle`, `Pending`, `Succeeded`, `Failed(message)`,
+or `Cancelled`, and `Backend::login_cancel` sets the cancel flag and clears
+pending flow state. Errors show the exact message in the gate (client
+id/redirect URI configuration, `invalid_grant`, network, timeout). Auth events
+with `kind = "auth_error"` update the gate error, and the session returns to
+the gate when the Web API token is cleared. `Backend::logout` from Settings >
+Account or Profile deletes both tokens and returns to the gate.
 
 Mock mode is opt-in: `SPLINE_BACKEND=mock`, `SPLINE_DEMO=1`, or `--demo`. Add
 `SPLINE_MOCK_SIGNED_OUT=1` to start the mock backend signed out and test the
@@ -374,15 +432,19 @@ library page can show an inline error with Retry. Snapshot data is cached for
 
 ## Manual live verification steps (Premium account; LIVE-UNTESTED)
 
-1. Create a Spotify app in the developer dashboard. Add
-   `http://127.0.0.1:8989/login` as a redirect URI. Set
-   `SPLINE_SPOTIFY_CLIENT_ID` (and optionally `SPLINE_SPOTIFY_REDIRECT_URI`).
+1. Default sign-in uses the built-in NCSPOT Web API client and desktop
+   streaming client. To use a custom Spotify Developer app, set
+   `SPLINE_SPOTIFY_CLIENT_ID` and register `http://127.0.0.1:8989/login` (or
+   set `SPLINE_SPOTIFY_REDIRECT_URI` to your registered URI). Streaming keeps
+   `http://127.0.0.1:8989/login`.
 2. Run `cargo run -p spline-app` (real backend is the default; `--demo` or
    `SPLINE_BACKEND=mock` selects the demo library). The sign-in gate appears.
-   Choose Connect Spotify. The browser opens the Spotify consent page.
-   Approve all scopes. Confirm the UI stays responsive and Cancel stops the
-   wait.
-3. Check the token file is created with mode 0600 and `auth_status()` shows
+   Choose Connect Spotify. On a fresh install the browser first asks for
+   streaming scopes (`/login`), then Web API scopes (`/ncspot_login`). On an
+   upgrade with an old token only the Web API page opens. Approve all scopes.
+   Confirm the UI stays responsive and Cancel clears the pending wait.
+3. Check the token file is created with mode 0600, both `spotify.oauth.token`
+   and `spotify.web.token` exist, and `auth_status()` shows
    `authenticated: true`, your name, and `premium`. Confirm Home, Library, and
    Profile load after sign-in.
 4. Check `profile()`, `home()`, `search("test", "all")`, an album, an artist,
@@ -395,13 +457,14 @@ library page can show an inline error with Retry. Snapshot data is cached for
 6. With `SPLINE_SPOTIFY_STREAMING=0`, confirm the app controls another active
    Spotify device through the Web API.
 7. Read lyrics for a word-synced track, a line-synced track, and a plain track.
-8. Call logout. Confirm the token file key is removed, playback stops, and the
+8. Call logout. Confirm both token keys are removed, playback stops, and the
    auth event log has `logout`.
-9. Let the token expire (or shorten `expires_at` in the store) and confirm API
-   calls refresh and continue; revoke the app and confirm an `auth_error` event
-   and that the gate returns with the error.
+9. Let the Web API token expire (or shorten its `expires_at` in the store) and
+   confirm API calls refresh with the NCSPOT client id and continue. Revoke the
+   app and confirm an `auth_error` event, that the gate returns, and that the
+   streaming token key remains.
 10. Use Settings > Account or Profile > Sign out. Confirm the gate returns
-   and the token key is gone.
+   and both token keys are gone.
 
 ## Automated tests
 
@@ -423,7 +486,10 @@ Test coverage without live credentials:
   RFC3339 parsing, trade helpers.
 - `tests/spotify_tests.rs` (local HTTP server): OAuth exchange and login event,
   expired-token refresh preserving refresh token, 401 refresh+retry, refresh
-  failure auth error, 429 retry/exhaustion, typed API errors, saved-tracks
+  failure auth error, Web API/streaming token split, legacy token migration,
+  blocked Web API client id rejection, combined and upgrade login flows against
+  a mock OAuth server, login cancel pending clear, 429 retry/exhaustion, typed
+  API errors, saved-tracks
   paging via `next`, search mapping and paging, library mapping + local files,
   playlist CRUD and mutation bodies, album/artist/track mapping and discs,
   devices/transfer/queue/playback controls, profile/home/recently played, tick

@@ -10,17 +10,23 @@ desktop window through Spicetify; see [Spicetify option](#spicetify-option).
 Spline is a native app in one process. It has no webview and no dependency on
 the Spotify desktop client. The real Spotify backend is the default: Spline
 opens a sign-in gate and connects with OAuth PKCE. A bundled demo library is
-available with `--demo` or `SPLINE_BACKEND=mock`. Version 0.2.3 is a hotfix
-release: it fixes the permanent 429 retry loop. The rate-limit hold is sticky,
-so nothing retries at 0 s; the live countdown ends at a manual Retry button,
-and a failed probe backs off from 60 s up to 900 s. All network paths are
-gated, and idle polling is lower. Version 0.2.2 fixed the 429 retry stalls and
-blank loading screens, added loading skeletons, failed faster with a retry
-action, and loaded library data lazily per route. Version 0.2.1 fixed the real
-backend worker prefetch-starvation bug that could leave screens empty or slow
-to load while data arrived. Version 0.2.0 added internal web-player discovery
-surfaces, optional user-cookie features, queue edits, autoplay, fade controls,
-and encrypted cache tools. See the limits below.
+available with `--demo` or `SPLINE_BACKEND=mock`. **v0.2.4 requires re-login
+because the old client ID is blocked by Spotify. Your playback sign-in is
+kept; sign in once to reconnect Web API.** Since about 22 Dec 2026, Spotify
+gives a permanent fake 429 on `api.spotify.com` for the old desktop client ID
+`65b708073fc0480ea92a077233ca87bd`. Waiting cannot clear it. v0.2.4 splits the
+OAuth clients: Web API uses the NCSPOT public client ID
+`d420a117a32841c2b3474932e49fb54b` with redirect
+`http://127.0.0.1:8989/ncspot_login`; streaming keeps the old client ID with
+redirect `http://127.0.0.1:8989/login`. Tokens are stored under separate keys
+(`spotify.web.token` for Web API and `spotify.oauth.token` for playback), and
+an old token migrates to playback. Fresh installs run a sequential combined
+login; cancel and sign-out clear both. Version 0.2.3 fixed the 429 retry loop
+with a sticky hold and manual Retry. Version 0.2.2 fixed the 429 retry stalls
+and blank loading screens and added loading skeletons. Version 0.2.1 fixed
+the real backend worker prefetch-starvation bug. Version 0.2.0 added internal
+web-player discovery surfaces, optional user-cookie features, queue edits,
+autoplay, fade controls, and encrypted cache tools. See the limits below.
 
 ### Download
 
@@ -40,23 +46,27 @@ secondary **Release notes** link.
 - Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
   `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
   `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
-  `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
-  `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- File sizes for v0.2.3 are listed below; the page also reads `Content-Length`
-  on load. SHA-256 checksums are published at
-  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
-  `sha256sum -c SHA256SUMS` on macOS/Linux or
+- v0.2.4 keeps the same direct file names as v0.2.3. Until the v0.2.4 CI
+  artifacts replace the v0.2.3 files in `site/download/` and `SHA256SUMS` is
+  refreshed, the files currently served and the sizes/SHA-256 values in the
+  table below are **v0.2.3 placeholders**. Do not treat the old `SHA256SUMS`
+  as v0.2.4; refresh and verify after the v0.2.4 artifacts are attached.
+- File sizes: the page reads `Content-Length` on load and also shows the
+  refreshed static values after the v0.2.4 files are attached. SHA-256
+  checksums are published at `https://spline.ennio.vip/download/SHA256SUMS`.
+  Verify a download with `sha256sum -c SHA256SUMS` on macOS/Linux or
   `Get-FileHash <file> -Algorithm SHA256` on Windows.
 
-v0.2.3 sizes and SHA-256 checksums:
+The table below records the v0.2.3 placeholder values. Replace it (and the
+site size labels) with the v0.2.4 sizes and hashes after the new artifacts and
+`SHA256SUMS` are attached.
 
 | File | Bytes | Display size | SHA-256 |
 | --- | ---: | --- | --- |
 | `spline-macos-universal.tar.gz` | 22,970,485 | 21.9 MB | `7be8f4b3a6a597aab028f865920c3b6438643898ef579f8501c09af3adbe90ff` |
 | `spline-windows-x64.zip` | 12,070,461 | 11.5 MB | `084e30b84cee905d240d4d5663df87257affa12b17e2fe823697b75f0e4d0dc5` |
 | `spline-linux-x64.tar.gz` | 13,946,936 | 13.3 MB | `477db36266fc21031dea8f8d18e6a0a1c33f05b9e12e353995a5b56dd8ec477e` |
-| `SHA256SUMS` | 275 | — | file SHA-256 `c6ae0d54af767b826947640f5838a7b4c03aad2b7fbbd411ba9956bb167fa4b5` (contains the three file hashes above) |
+| `SHA256SUMS` | 275 | — | v0.2.3 hashes above (refresh for v0.2.4) |
 
 - The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
 - Release notes: https://github.com/EnnioMrk/spline/releases/latest.
@@ -115,26 +125,42 @@ variable `ENABLE_ANDROID` is `true`.
 
 1. On the sign-in gate, choose **Connect Spotify**. Your browser opens the
    Spotify consent page.
-2. Sign in and approve the requested scopes. The browser returns to the local
-   loopback callback at `http://127.0.0.1:8989/login` and shows a
-   confirmation page. Keep that page open until it confirms sign-in.
-3. Spline loads your profile, Home shelves, Browse, library, playlists, shows,
-   audiobooks, and devices. The refresh token is stored under the key
-   `spotify.oauth.token` in Spline's secret store.
-4. Sign out from **Settings > Account** or **Profile**. Sign-out deletes the
-   stored token and the optional sp_dc cookie, and clears session caches.
+2. Sign in and approve the requested scopes. For a fresh install, the browser
+   runs the playback `/login` flow first, then the Web API `/ncspot_login`
+   flow. The loopback listener accepts both paths on port 8989 and shows a
+   confirmation page for each. Keep each browser page open until it confirms
+   sign-in.
+3. **After updating to v0.2.4, sign in once more for Web API.** An old stored
+   token moves to the playback slot automatically, so playback credentials are
+   kept; the Web API slot is empty until this sign-in. Only the
+   `/ncspot_login` flow runs on upgrade.
+4. Spline loads your profile, Home shelves, Browse, library, playlists, shows,
+   audiobooks, and devices. The Web API refresh token is stored under
+   `spotify.web.token`, and the playback token under `spotify.oauth.token` in
+   Spline's secret store. Sign out deletes both tokens and the optional sp_dc
+   cookie, and clears session caches. Login cancel clears pending flow state.
 
-#### Default client ID and your own Spotify Developer app
+#### Default client IDs and your own Spotify Developer app
 
-Spline uses a default public PKCE client ID
-(`65b708073fc0480ea92a077233ca87bd`, from the reference player) and the
-redirect URI `http://127.0.0.1:8989/login`. No client secret is used.
+Spline uses two default public PKCE clients (no client secret is used):
 
-If Spotify rejects the default client, or you want your own app:
+- **Web API:** NCSPOT public client ID
+  `d420a117a32841c2b3474932e49fb54b` with redirect URI
+  `http://127.0.0.1:8989/ncspot_login`. Its scopes omit `user-personalized`.
+- **Playback (librespot):** the desktop client ID
+  `65b708073fc0480ea92a077233ca87bd` with redirect URI
+  `http://127.0.0.1:8989/login`.
+
+The old desktop client ID is blocked by Spotify on `api.spotify.com` (it
+returns a permanent fake 429), so it is used for playback only. Spline never
+sends a Web API token with that client ID.
+
+If the default Web API client is rejected or you want your own app:
 
 1. Open <https://developer.spotify.com/dashboard> and create an app.
-2. Add the exact redirect URI `http://127.0.0.1:8989/login` to the app
-   settings. If you use a different port or path, add that exact URI too.
+2. Add the redirect URI `http://127.0.0.1:8989/login` to the app settings.
+   The Web API default redirect for a custom client ID is `/login`; add
+   `/ncspot_login` too if you set `SPLINE_SPOTIFY_REDIRECT_URI` to it.
 3. Copy the Client ID (not the secret).
 4. Launch Spline with the overrides:
 
@@ -144,9 +170,13 @@ If Spotify rejects the default client, or you want your own app:
    ./spline
    ```
 
-The redirect URI in `SPLINE_SPOTIFY_REDIRECT_URI` and the URI registered in
-the Spotify Developer app must match exactly. The **Trouble signing in?** link
-on the gate shows the active redirect URI.
+A custom `SPLINE_SPOTIFY_CLIENT_ID` is supported for Web API. To replace the
+playback client too, set `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` and
+`SPLINE_SPOTIFY_STREAMING_REDIRECT_URI`. The redirect URI in the environment
+and the URI registered in the Spotify Developer app must match exactly. The
+**Trouble signing in?** link on the gate shows the active redirect URIs and
+tells you to sign in again after updating. If custom Web API and streaming
+client IDs and redirects match a non-blocked app, one flow stores both tokens.
 
 #### Stream in the app or control another device
 
@@ -266,17 +296,25 @@ For full details and limits, see https://github.com/EnnioMrk/spline and
 
 ### Troubleshooting
 
+- **Web API errors (429, sign-in) after updating from an older version:**
+  v0.2.4 requires re-login because the old client ID is blocked by Spotify.
+  Your playback sign-in is kept; sign in once to reconnect Web API. The old
+  desktop client ID gets a permanent fake 429 on `api.spotify.com`; Spline now
+  uses the NCSPOT Web API client and keeps the desktop client for playback.
 - **Sign-in fails with `invalid_client` or the default client is rejected:**
   create your own Spotify Developer app as above and set
-  `SPLINE_SPOTIFY_CLIENT_ID` and `SPLINE_SPOTIFY_REDIRECT_URI`.
+  `SPLINE_SPOTIFY_CLIENT_ID` and `SPLINE_SPOTIFY_REDIRECT_URI`, plus
+  `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` and
+  `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` if you replace playback too.
 - **Sign-in fails with `invalid_grant` or the code expired:** restart the
   sign-in flow and finish it in the browser without waiting. Check that the
   system clock is correct.
 - **Redirect URI error on Spotify:** register the exact URI printed on the
-  gate and in `SPLINE_SPOTIFY_REDIRECT_URI`.
+  gate. Defaults are `http://127.0.0.1:8989/ncspot_login` for Web API and
+  `http://127.0.0.1:8989/login` for playback.
 - **Sign out / reset login:** use Settings > Account or delete the secret
-  store file below. Sign-out clears the OAuth token and the optional sp_dc
-  cookie.
+  store file below. Sign-out clears both OAuth tokens (`spotify.web.token` and
+  `spotify.oauth.token`) and the optional sp_dc cookie.
 - **No sound on Linux:** install ALSA (`libasound2`), check `aplay -l`, and
   confirm the output device. PipeWire and PulseAudio need their ALSA plugins.
 - **Playback control returns an error or no active device:** Spotify Premium
@@ -359,8 +397,10 @@ For full details and limits, see https://github.com/EnnioMrk/spline and
 | --- | --- |
 | `SPLINE_BACKEND=mock\|real` | Backend selection. Default `real`. |
 | `--demo`, `SPLINE_DEMO=1` | Use the bundled demo library. |
-| `SPLINE_SPOTIFY_CLIENT_ID` | Spotify app client ID (PKCE, no secret). |
-| `SPLINE_SPOTIFY_REDIRECT_URI` | OAuth redirect URI. Default `http://127.0.0.1:8989/login`. |
+| `SPLINE_SPOTIFY_CLIENT_ID` | Web API Spotify client ID (PKCE, no secret). Default NCSPOT `d420a117a32841c2b3474932e49fb54b`. |
+| `SPLINE_SPOTIFY_REDIRECT_URI` | Web API OAuth redirect URI. Default `http://127.0.0.1:8989/ncspot_login`; with a custom client ID the default is `http://127.0.0.1:8989/login`. |
+| `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` | Playback (librespot) client ID. Default `65b708073fc0480ea92a077233ca87bd`. |
+| `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` | Playback OAuth redirect URI. Default `http://127.0.0.1:8989/login`. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. |
 | `SPLINE_SPOTIFY_MARKET` | Market code. Default `US`. |
@@ -378,22 +418,30 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (218 tests pass), and
+  `cargo test --workspace` (231 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
-- `scripts/slow-server-check.sh` passes against the v0.2.3 binary: with every
+- `scripts/slow-server-check.sh` passes against the v0.2.4 binary: with every
   local Web API response delayed by 2 s, settled UI frames stayed under 100 ms
-  (settled max 47.70 ms; 0 settled frames over 100 ms; home warmup max
-  101.89 ms, library warmup max 79.99 ms), and Home+Search and Library fetch
+  (settled max 48.43 ms; 0 settled frames over 100 ms; home warmup max
+  155.76 ms, library warmup max 95.29 ms), and Home+Search and Library fetch
   only their route data.
-- `scripts/rate-limit-check.sh` passes against the v0.2.3 binary: with a
+- `scripts/rate-limit-check.sh` passes against the v0.2.4 binary: with a
   persistent 429 server (`Retry-After: 59` for 71 s), the app sent 1 request,
   the sticky hold stayed at 0 s without auto-retry or secondary requests, and
-  frames stayed under 100 ms (settled max 51.71 ms, 0 over 100 ms).
-- 156 app screenshots were recaptured from the v0.2.3 release binary on the
+  frames stayed under 100 ms (settled max 67.24 ms, 0 over 100 ms).
+- 156 app screenshots were recaptured from the v0.2.4 release binary on the
   mock demo library across scenes, themes, and window sizes (plus 2 harness
-  PNGs, 158 PNGs total). The About dialog shows Version 0.2.3.
+  PNGs, 158 PNGs total). The About dialog shows Version 0.2.4. The auth gate
+  screenshot shows the sign-in gate; its help panel now lists the Web API and
+  playback redirect URIs and the re-login note.
+- OAuth tests cover legacy token migration to playback, rejection of the
+  blocked client ID on Web API, separate login and refresh client IDs and
+  redirects, authorize URLs, callback paths, combined fresh-install and
+  upgrade flows against a local OAuth server, cancel clearing pending flow
+  state, and Web API refresh failure that keeps the playback token. Live
+  browser login is not tested in this sandbox.
 - The real backend, OAuth PKCE flow, token refresh, Web API request mapping,
   paging, rate-limit handling, playlist mutations, shows, audiobooks, lyrics
   parsers, local folder scan, local decode, DSP/fade, queue overlay with a fake
@@ -431,7 +479,7 @@ Spline has no installer. To remove it:
 
 1. Delete the `spline` binary (`spline.exe` on Windows) and the extracted
    folder.
-2. Delete the secret store file that holds the OAuth token, optional sp_dc
+2. Delete the secret store file that holds the OAuth tokens, optional sp_dc
    cookie, audio settings, and cache path:
    - `$XDG_CONFIG_HOME/spline/secure-store.json`, or
    - `~/.config/spline/secure-store.json` when `XDG_CONFIG_HOME` is not set.
@@ -447,7 +495,8 @@ Spline has no installer. To remove it:
    offline tracks.
 5. For the Spicetify option, run its uninstall command below.
 
-Sign out in the app to clear the OAuth token and sp_dc cookie immediately.
+Sign out in the app to clear both OAuth tokens and the sp_dc cookie
+immediately.
 Spline stores no other data by default and has no auto-updater; download a new
 release to update.
 
@@ -689,7 +738,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.2.3.
+- Spline version: 0.2.4.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

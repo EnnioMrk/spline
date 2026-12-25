@@ -8,6 +8,14 @@ This file is the only repository file changed by this strand. No code under `app
 was edited. All raw probes, captured responses, bundle extracts and helper scripts are in
 `/tmp/opencode/research/` (index at the end of this file).
 
+> **Auth note (strand s22):** The internal web-player client in this document
+> uses its own first-party token flow (`sp_dc` cookie / TOTP bundle). It is
+> separate from the public Web API OAuth client. Do not reuse the old desktop
+> OAuth token (`65b708073fc0480ea92a077233ca87bd`) on `api.spotify.com`:
+> Spotify blocks it with a permanent 429 since 22 Dec 2026. See
+> `app/docs/BACKEND.md` "Authentication" for the Web API NCSPOT client and the
+> streaming client split.
+
 ## 0. Evidence vocabulary used in this document
 
 - **LIVE (anon)**: executed in this sandbox on 2026-12-24 against production Spotify with an **anonymous

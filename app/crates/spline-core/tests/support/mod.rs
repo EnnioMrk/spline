@@ -12,8 +12,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 use spline_core::backend::real::RealBackend;
-use spline_core::spotify::auth::{unix_now, Token, TOKEN_STORE_KEY};
-use spline_core::spotify::config::SpotifyConfig;
+use spline_core::spotify::auth::{unix_now, Token, TOKEN_STORE_KEY, WEB_TOKEN_STORE_KEY};
+use spline_core::spotify::config::{
+    SpotifyConfig, STREAMING_CLIENT_ID, STREAMING_REDIRECT_URI, WEB_API_CLIENT_ID,
+    WEB_API_REDIRECT_URI,
+};
 use spline_core::spotify::internal::{InternalClient, InternalEndpoints};
 use spline_core::storage::{MemorySecretStore, SecretStore};
 
@@ -363,10 +366,21 @@ pub fn test_config(base: &str) -> SpotifyConfig {
 
 pub fn memory_store_with_token(token: &Token) -> Arc<MemorySecretStore> {
     let store = MemorySecretStore::default();
+    let web = with_identity(token.clone(), WEB_API_CLIENT_ID, WEB_API_REDIRECT_URI);
+    let streaming = with_identity(token.clone(), STREAMING_CLIENT_ID, STREAMING_REDIRECT_URI);
     store
-        .set(TOKEN_STORE_KEY, &serde_json::to_string(token).unwrap())
+        .set(WEB_TOKEN_STORE_KEY, &serde_json::to_string(&web).unwrap())
+        .unwrap();
+    store
+        .set(TOKEN_STORE_KEY, &serde_json::to_string(&streaming).unwrap())
         .unwrap();
     Arc::new(store)
+}
+
+pub fn with_identity(mut token: Token, client_id: &str, redirect_uri: &str) -> Token {
+    token.client_id = Some(client_id.to_string());
+    token.redirect_uri = Some(redirect_uri.to_string());
+    token
 }
 
 pub fn valid_token(access: &str, refresh: Option<&str>) -> Token {
@@ -376,6 +390,8 @@ pub fn valid_token(access: &str, refresh: Option<&str>) -> Token {
         refresh_token: refresh.map(str::to_string),
         scope: Some("streaming".into()),
         expires_at: unix_now() + 3600,
+        client_id: None,
+        redirect_uri: None,
     }
 }
 
@@ -386,6 +402,8 @@ pub fn expired_token(access: &str, refresh: Option<&str>) -> Token {
         refresh_token: refresh.map(str::to_string),
         scope: None,
         expires_at: unix_now().saturating_sub(30),
+        client_id: None,
+        redirect_uri: None,
     }
 }
 

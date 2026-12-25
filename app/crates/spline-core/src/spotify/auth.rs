@@ -1,5 +1,9 @@
 //! Spotify OAuth 2.0 Authorization Code with PKCE, loopback redirect,
 //! token refresh, secure storage, and auth events.
+//!
+//! Spline uses two OAuth clients: the NCSPOT client for the Web API and the
+//! librespot streaming client for playback. Tokens are stored separately and
+//! refresh with their own client id.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -12,16 +16,39 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::models::{AuthEvent, AuthStatus};
-use crate::spotify::config::SpotifyConfig;
+use crate::spotify::config::{SpotifyConfig, BLOCKED_WEB_CLIENT_ID};
 use crate::spotify::error::{SpotifyError, SpotifyResult};
 use crate::spotify::http::{log_rate_limit, parse_retry_after, RateLimitGate};
 use crate::storage::SecretStore;
 
-/// Secret store key for the OAuth token JSON.
+/// Secret store key for the streaming (librespot) token JSON.
+/// This key also held the legacy single token before the s22 split.
 pub const TOKEN_STORE_KEY: &str = "spotify.oauth.token";
+/// Secret store key for the Spotify Web API token JSON.
+pub const WEB_TOKEN_STORE_KEY: &str = "spotify.web.token";
 const EVENT_LIMIT: usize = 50;
 const EXPIRY_SKEW_SECS: u64 = 60;
 const HTTP_TIMEOUT_SECS: u64 = 15;
+
+/// Which OAuth client a token belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    /// Spotify Web API client (NCSPOT by default).
+    WebApi,
+    /// Librespot streaming client (desktop client id by default).
+    Streaming,
+}
+
+impl TokenKind {
+    /// Secret store key for this token kind.
+    #[must_use]
+    pub fn store_key(self) -> &'static str {
+        match self {
+            Self::WebApi => WEB_TOKEN_STORE_KEY,
+            Self::Streaming => TOKEN_STORE_KEY,
+        }
+    }
+}
 
 /// Stored OAuth token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +62,12 @@ pub struct Token {
     pub scope: Option<String>,
     /// Unix seconds when the access token expires.
     pub expires_at: u64,
+    /// OAuth client id that minted this token. Old tokens have no value.
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// OAuth redirect URI used for this token flow.
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
 }
 
 impl Token {
@@ -42,6 +75,15 @@ impl Token {
     pub fn is_expired(&self, now: u64) -> bool {
         now.saturating_add(EXPIRY_SKEW_SECS) >= self.expires_at
     }
+}
+
+/// True when a token can be used on `api.spotify.com`.
+#[must_use]
+pub fn is_usable_web_token(token: &Token) -> bool {
+    token
+        .client_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty() && id != BLOCKED_WEB_CLIENT_ID)
 }
 
 #[derive(Deserialize)]
@@ -95,14 +137,26 @@ pub fn random_url_safe(len: usize) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Build the Spotify authorize URL for the PKCE flow.
+/// Build the authorize URL for the Web API OAuth flow.
 #[must_use]
 pub fn build_authorize_url(config: &SpotifyConfig, challenge: &str, state: &str) -> String {
-    let scope = config.scopes.join(" ");
+    authorize_url_for(config, TokenKind::WebApi, challenge, state)
+}
+
+/// Build the authorize URL for a specific OAuth client.
+#[must_use]
+pub fn authorize_url_for(
+    config: &SpotifyConfig,
+    kind: TokenKind,
+    challenge: &str,
+    state: &str,
+) -> String {
+    let (client_id, redirect_uri, scopes) = oauth_client_params(config, kind);
+    let scope = scopes.join(" ");
     let params = [
         ("response_type", "code"),
-        ("client_id", config.client_id.as_str()),
-        ("redirect_uri", config.redirect_uri.as_str()),
+        ("client_id", client_id),
+        ("redirect_uri", redirect_uri),
         ("scope", scope.as_str()),
         ("code_challenge_method", "S256"),
         ("code_challenge", challenge),
@@ -111,6 +165,17 @@ pub fn build_authorize_url(config: &SpotifyConfig, challenge: &str, state: &str)
     match reqwest::Url::parse_with_params(&config.authorize_url, &params) {
         Ok(url) => url.to_string(),
         Err(_) => config.authorize_url.clone(),
+    }
+}
+
+fn oauth_client_params(config: &SpotifyConfig, kind: TokenKind) -> (&str, &str, &[String]) {
+    match kind {
+        TokenKind::WebApi => (&config.client_id, &config.redirect_uri, &config.scopes),
+        TokenKind::Streaming => (
+            &config.streaming_client_id,
+            &config.streaming_redirect_uri,
+            &config.streaming_scopes,
+        ),
     }
 }
 
@@ -147,6 +212,8 @@ pub struct CallbackParams {
 #[derive(Clone, Debug)]
 struct PendingLogin {
     verifier: String,
+    kind: TokenKind,
+    state: String,
 }
 
 /// Holds OAuth state, token storage, and auth events. Safe to share between threads.
@@ -154,7 +221,8 @@ pub struct AuthManager {
     config: SpotifyConfig,
     store: Arc<dyn SecretStore>,
     http: reqwest::blocking::Client,
-    token: Mutex<Option<Token>>,
+    web_token: Mutex<Option<Token>>,
+    streaming_token: Mutex<Option<Token>>,
     events: Mutex<Vec<AuthEvent>>,
     pending: Mutex<Option<PendingLogin>>,
     now: Box<dyn Fn() -> u64 + Send + Sync>,
@@ -162,7 +230,7 @@ pub struct AuthManager {
 }
 
 impl AuthManager {
-    /// Create a manager and load any stored token.
+    /// Create a manager and load any stored tokens.
     #[must_use]
     pub fn new(config: SpotifyConfig, store: Arc<dyn SecretStore>) -> Self {
         let http = reqwest::blocking::Client::builder()
@@ -174,16 +242,14 @@ impl AuthManager {
             config,
             store,
             http,
-            token: Mutex::new(None),
+            web_token: Mutex::new(None),
+            streaming_token: Mutex::new(None),
             events: Mutex::new(Vec::new()),
             pending: Mutex::new(None),
             now: Box::new(unix_now),
             rate_limit: Mutex::new(RateLimitGate::global()),
         };
-        let loaded = manager.load_stored_token();
-        if let Ok(mut guard) = manager.token.lock() {
-            *guard = loaded;
-        }
+        manager.load_stored_tokens();
         manager
     }
 
@@ -212,9 +278,22 @@ impl AuthManager {
         &self.config
     }
 
+    /// True when a usable Web API token is stored (the app is signed in).
     #[must_use]
     pub fn has_token(&self) -> bool {
-        self.token.lock().is_ok_and(|t| t.is_some())
+        self.has_web_token()
+    }
+
+    /// True when a Web API token is stored.
+    #[must_use]
+    pub fn has_web_token(&self) -> bool {
+        self.web_token.lock().is_ok_and(|t| t.is_some())
+    }
+
+    /// True when a streaming token is stored.
+    #[must_use]
+    pub fn has_streaming_token(&self) -> bool {
+        self.streaming_token.lock().is_ok_and(|t| t.is_some())
     }
 
     /// Current unix time from the configured clock.
@@ -223,16 +302,37 @@ impl AuthManager {
         (self.now)()
     }
 
-    /// Stored token clone, if any.
+    /// Stored Web API token clone, if any.
+    #[must_use]
+    pub fn web_token(&self) -> Option<Token> {
+        self.web_token.lock().ok().and_then(|t| t.clone())
+    }
+
+    /// Stored streaming token clone, if any.
+    #[must_use]
+    pub fn streaming_token(&self) -> Option<Token> {
+        self.streaming_token.lock().ok().and_then(|t| t.clone())
+    }
+
+    /// Stored Web API token clone, if any. Same as [`Self::web_token`].
     #[must_use]
     pub fn token(&self) -> Option<Token> {
-        self.token.lock().ok().and_then(|t| t.clone())
+        self.web_token()
     }
 
     /// Auth event log, oldest first.
     #[must_use]
     pub fn events(&self) -> Vec<AuthEvent> {
         self.events.lock().map_or_default(|e| e.clone())
+    }
+
+    /// Current pending callback state and token kind. Used by tests.
+    #[must_use]
+    pub fn pending_login_state(&self) -> Option<(TokenKind, String)> {
+        self.pending
+            .lock()
+            .ok()
+            .and_then(|pending| pending.as_ref().map(|p| (p.kind, p.state.clone())))
     }
 
     fn push_event(&self, kind: &str, message: impl Into<String>) {
@@ -248,8 +348,8 @@ impl AuthManager {
         }
     }
 
-    fn load_stored_token(&self) -> Option<Token> {
-        let raw = self.store.get(TOKEN_STORE_KEY).ok().flatten()?;
+    fn read_stored_token(&self, key: &str) -> Option<Token> {
+        let raw = self.store.get(key).ok().flatten()?;
         match serde_json::from_str::<Token>(&raw) {
             Ok(token) => Some(token),
             Err(err) => {
@@ -259,27 +359,151 @@ impl AuthManager {
         }
     }
 
-    fn store_token(&self, token: Token) -> SpotifyResult<()> {
-        let raw = serde_json::to_string(&token)
+    fn write_token_raw(&self, key: &str, token: &Token) -> SpotifyResult<()> {
+        let raw = serde_json::to_string(token)
             .map_err(|e| SpotifyError::Parse(format!("serialize token: {e}")))?;
         self.store
-            .set(TOKEN_STORE_KEY, &raw)
-            .map_err(|e| SpotifyError::Auth(format!("save token: {e}")))?;
-        *self
-            .token
+            .set(key, &raw)
+            .map_err(|e| SpotifyError::Auth(format!("save token: {e}")))
+    }
+
+    fn load_stored_tokens(&self) {
+        let mut web = self.read_stored_token(WEB_TOKEN_STORE_KEY);
+        let mut streaming = self.read_stored_token(TOKEN_STORE_KEY);
+        let mut legacy_streaming = false;
+        let mut rejected_web = false;
+
+        if let Some(token) = streaming.as_mut() {
+            let mut changed = false;
+            if token.client_id.as_deref().is_none_or(str::is_empty) {
+                token.client_id = Some(self.config.streaming_client_id.clone());
+                changed = true;
+                legacy_streaming = true;
+            }
+            if token.redirect_uri.as_deref().is_none_or(str::is_empty) {
+                token.redirect_uri = Some(self.config.streaming_redirect_uri.clone());
+                changed = true;
+            }
+            if changed {
+                let _ = self.write_token_raw(TOKEN_STORE_KEY, token);
+            }
+        }
+
+        if let Some(token) = web.clone() {
+            if !is_usable_web_token(&token) {
+                rejected_web = true;
+                if streaming.is_none() {
+                    let mut moved = token.clone();
+                    moved.client_id = Some(self.config.streaming_client_id.clone());
+                    moved.redirect_uri = Some(self.config.streaming_redirect_uri.clone());
+                    if self.write_token_raw(TOKEN_STORE_KEY, &moved).is_ok() {
+                        streaming = Some(moved);
+                    }
+                }
+                let _ = self.store.delete(WEB_TOKEN_STORE_KEY);
+                web = None;
+            }
+        }
+
+        if self.config.shared_client_flow() {
+            if web.is_none() {
+                if let Some(st) = streaming.as_ref() {
+                    if st.client_id.as_deref() == Some(self.config.client_id.as_str())
+                        && is_usable_web_token(st)
+                    {
+                        let copy = st.clone();
+                        if self.write_token_raw(WEB_TOKEN_STORE_KEY, &copy).is_ok() {
+                            web = Some(copy);
+                        }
+                    }
+                }
+            } else if streaming.is_none() {
+                if let Some(copy) = web.clone() {
+                    if self.write_token_raw(TOKEN_STORE_KEY, &copy).is_ok() {
+                        streaming = Some(copy);
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut guard) = self.streaming_token.lock() {
+            *guard = streaming;
+        }
+        if let Ok(mut guard) = self.web_token.lock() {
+            *guard = web;
+        }
+
+        if web_missing_needs_login(&self.web_token) && (legacy_streaming || rejected_web) {
+            let message = if rejected_web {
+                "The stored Spotify Web API sign-in is not valid. Sign in with Spotify again."
+            } else {
+                "Sign in again: the old Spotify client ID is blocked for Web API. Playback sign-in is kept."
+            };
+            self.push_event("auth_error", message);
+        }
+    }
+
+    fn token_slot(&self, kind: TokenKind) -> &Mutex<Option<Token>> {
+        match kind {
+            TokenKind::WebApi => &self.web_token,
+            TokenKind::Streaming => &self.streaming_token,
+        }
+    }
+
+    fn stored_token_clone(&self, kind: TokenKind) -> SpotifyResult<Option<Token>> {
+        self.token_slot(kind)
             .lock()
-            .map_err(|_| SpotifyError::Auth("token lock poisoned".into()))? = Some(token);
+            .map(|guard| guard.clone())
+            .map_err(|_| SpotifyError::Auth("token lock poisoned".into()))
+    }
+
+    fn store_token(&self, kind: TokenKind, token: Token) -> SpotifyResult<()> {
+        if kind == TokenKind::WebApi && !is_usable_web_token(&token) {
+            return Err(SpotifyError::Auth(
+                "refusing to store a blocked Spotify Web API token; log in with Spotify again"
+                    .into(),
+            ));
+        }
+        self.write_token_raw(kind.store_key(), &token)?;
+        *self
+            .token_slot(kind)
+            .lock()
+            .map_err(|_| SpotifyError::Auth("token lock poisoned".into()))? = Some(token.clone());
+        if self.config.shared_client_flow() {
+            let other = match kind {
+                TokenKind::WebApi => TokenKind::Streaming,
+                TokenKind::Streaming => TokenKind::WebApi,
+            };
+            if other != TokenKind::WebApi || is_usable_web_token(&token) {
+                self.write_token_raw(other.store_key(), &token)?;
+                if let Ok(mut guard) = self.token_slot(other).lock() {
+                    *guard = Some(token);
+                }
+            }
+        }
         Ok(())
     }
 
-    fn clear_token(&self) -> SpotifyResult<()> {
+    fn clear_for_kind(&self, kind: TokenKind) -> SpotifyResult<()> {
         *self
-            .token
+            .token_slot(kind)
             .lock()
             .map_err(|_| SpotifyError::Auth("token lock poisoned".into()))? = None;
         self.store
-            .delete(TOKEN_STORE_KEY)
+            .delete(kind.store_key())
             .map_err(|e| SpotifyError::Auth(format!("delete token: {e}")))?;
+        if self.config.shared_client_flow() {
+            let other = match kind {
+                TokenKind::WebApi => TokenKind::Streaming,
+                TokenKind::Streaming => TokenKind::WebApi,
+            };
+            if let Ok(mut guard) = self.token_slot(other).lock() {
+                *guard = None;
+            }
+            self.store
+                .delete(other.store_key())
+                .map_err(|e| SpotifyError::Auth(format!("delete token: {e}")))?;
+        }
         Ok(())
     }
 
@@ -287,58 +511,107 @@ impl AuthManager {
         self.push_event(kind, message);
     }
 
-    /// Return a valid access token. Refresh it first if it is expired.
-    pub fn access_token(&self) -> SpotifyResult<String> {
+    fn missing_token_error(kind: TokenKind) -> SpotifyError {
+        match kind {
+            TokenKind::WebApi => SpotifyError::NotConfigured(
+                "Spotify Web API credentials are missing. Log in with Spotify again.".into(),
+            ),
+            TokenKind::Streaming => SpotifyError::NotConfigured(
+                "Spotify playback credentials are missing. Log in with Spotify again.".into(),
+            ),
+        }
+    }
+
+    fn access_token_for(&self, kind: TokenKind) -> SpotifyResult<String> {
         let token = self
-            .token
-            .lock()
-            .map_err(|_| SpotifyError::Auth("token lock poisoned".into()))?
-            .clone()
-            .ok_or_else(|| {
-                SpotifyError::NotConfigured(
-                    "Spotify credentials are missing. Log in with Spotify first.".into(),
-                )
-            })?;
+            .stored_token_clone(kind)?
+            .ok_or_else(|| Self::missing_token_error(kind))?;
         if token.is_expired(self.now()) {
-            let refreshed = self.refresh_token()?;
+            let refreshed = self.refresh_token_for(kind)?;
             return Ok(refreshed.access_token);
         }
         Ok(token.access_token)
     }
 
-    /// Refresh the access token with the stored refresh token.
+    /// Return a valid Web API access token. Refresh it first if it is expired.
+    pub fn access_token(&self) -> SpotifyResult<String> {
+        self.access_token_for(TokenKind::WebApi)
+    }
+
+    /// Return a valid streaming access token. Refresh it first if it is expired.
+    pub fn streaming_access_token(&self) -> SpotifyResult<String> {
+        if !self.has_streaming_token() {
+            if self.config.shared_client_flow() && self.has_web_token() {
+                return self.access_token_for(TokenKind::WebApi);
+            }
+            return Err(Self::missing_token_error(TokenKind::Streaming));
+        }
+        self.access_token_for(TokenKind::Streaming)
+    }
+
+    /// Refresh the Web API access token with its stored refresh token.
     pub fn refresh_token(&self) -> SpotifyResult<Token> {
-        let old = self
-            .token
-            .lock()
-            .map_err(|_| SpotifyError::Auth("token lock poisoned".into()))?
-            .clone();
-        let refresh = old
-            .as_ref()
-            .and_then(|t| t.refresh_token.clone())
-            .ok_or_else(|| {
-                SpotifyError::Auth("no refresh token is available; log in again".into())
-            })?;
+        self.refresh_token_for(TokenKind::WebApi)
+    }
+
+    /// Refresh the streaming access token with its stored refresh token.
+    pub fn refresh_streaming_token(&self) -> SpotifyResult<Token> {
+        self.refresh_token_for(TokenKind::Streaming)
+    }
+
+    fn refresh_token_for(&self, kind: TokenKind) -> SpotifyResult<Token> {
+        let old = self.stored_token_clone(kind)?.ok_or_else(|| {
+            SpotifyError::Auth("no token is available; log in with Spotify again".into())
+        })?;
+        let refresh = old.refresh_token.clone().ok_or_else(|| {
+            SpotifyError::Auth("no refresh token is available; log in again".into())
+        })?;
+        let client_id = match kind {
+            TokenKind::WebApi => {
+                let Some(id) = old
+                    .client_id
+                    .clone()
+                    .filter(|id| !id.is_empty() && id != BLOCKED_WEB_CLIENT_ID)
+                else {
+                    let err = SpotifyError::Auth(
+                        "the stored Spotify Web API token is not valid; log in again".into(),
+                    );
+                    self.emit_event("auth_error", format!("{err}. Sign in with Spotify again."));
+                    let _ = self.clear_for_kind(kind);
+                    return Err(err);
+                };
+                id
+            }
+            TokenKind::Streaming => old
+                .client_id
+                .clone()
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| self.config.streaming_client_id.clone()),
+        };
         let params = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh.as_str()),
-            ("client_id", self.config.client_id.as_str()),
+            ("client_id", client_id.as_str()),
         ];
         match self.request_token(&params) {
             Ok(response) => {
-                let mut token = self.token_from_response(response, old.as_ref());
+                let mut token = self.token_from_response(kind, response, Some(&old));
                 if token.refresh_token.is_none() {
                     token.refresh_token = Some(refresh);
                 }
-                self.store_token(token.clone())?;
+                self.store_token(kind, token.clone())?;
                 self.emit_event("token_refreshed", "Spotify access token refreshed".into());
                 Ok(token)
             }
             Err(err) => {
                 let fatal = matches!(&err, SpotifyError::Auth(_));
-                self.emit_event("auth_error", err.to_string());
+                let message = match kind {
+                    TokenKind::WebApi => format!("{err}. Sign in with Spotify again."),
+                    TokenKind::Streaming => format!("{err}. Log in again to restore playback."),
+                };
+                self.emit_event("auth_error", message);
                 if fatal {
-                    let _ = self.clear_token();
+                    let _ = self.clear_for_kind(kind);
                 }
                 Err(err)
             }
@@ -397,8 +670,23 @@ impl AuthManager {
         serde_json::from_str(&body).map_err(|e| SpotifyError::Parse(format!("token response: {e}")))
     }
 
-    fn token_from_response(&self, response: TokenResponse, old: Option<&Token>) -> Token {
+    fn token_from_response(
+        &self,
+        kind: TokenKind,
+        response: TokenResponse,
+        old: Option<&Token>,
+    ) -> Token {
         let expires_at = self.now().saturating_add(response.expires_in.max(1));
+        let (default_client_id, default_redirect) = match kind {
+            TokenKind::WebApi => (
+                self.config.client_id.clone(),
+                self.config.redirect_uri.clone(),
+            ),
+            TokenKind::Streaming => (
+                self.config.streaming_client_id.clone(),
+                self.config.streaming_redirect_uri.clone(),
+            ),
+        };
         Token {
             access_token: response.access_token,
             token_type: response
@@ -410,27 +698,109 @@ impl AuthManager {
                 .or_else(|| old.and_then(|t| t.refresh_token.clone())),
             scope: response.scope.or_else(|| old.and_then(|t| t.scope.clone())),
             expires_at,
+            client_id: old
+                .and_then(|t| t.client_id.clone())
+                .filter(|id| !id.is_empty())
+                .or(Some(default_client_id)),
+            redirect_uri: old
+                .and_then(|t| t.redirect_uri.clone())
+                .filter(|uri| !uri.is_empty())
+                .or(Some(default_redirect)),
         }
     }
 
-    /// Start an interactive PKCE login: open the browser and wait for the loopback redirect.
+    fn validate_login_config(&self, need_streaming: bool, need_web: bool) -> SpotifyResult<()> {
+        if need_web {
+            if self.config.web_client_id_is_blocked() {
+                return Err(SpotifyError::Auth(
+                    "the desktop Spotify client ID is blocked for Web API. Use the default client ID or set SPLINE_SPOTIFY_CLIENT_ID".into(),
+                ));
+            }
+            if self.config.client_id.trim().is_empty() {
+                return Err(SpotifyError::Auth(
+                    "Spotify Web API client ID is missing".into(),
+                ));
+            }
+            validate_redirect_uri(&self.config.redirect_uri)?;
+        }
+        if need_streaming {
+            if self.config.streaming_client_id.trim().is_empty() {
+                return Err(SpotifyError::Auth(
+                    "Spotify streaming client ID is missing".into(),
+                ));
+            }
+            validate_redirect_uri(&self.config.streaming_redirect_uri)?;
+        }
+        Ok(())
+    }
+
+    /// Clear any pending login callback state.
+    pub fn clear_pending(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = None;
+        }
+    }
+
+    /// Start the Web API interactive PKCE login with an explicit cancel flag.
+    pub fn login_web_interactive_cancellable(
+        &self,
+        cancel: Arc<AtomicBool>,
+    ) -> SpotifyResult<Token> {
+        self.validate_login_config(false, true)?;
+        self.login_kind_interactive_cancellable(TokenKind::WebApi, cancel)
+    }
+
+    /// Start the streaming interactive PKCE login with an explicit cancel flag.
+    pub fn login_streaming_interactive_cancellable(
+        &self,
+        cancel: Arc<AtomicBool>,
+    ) -> SpotifyResult<Token> {
+        self.validate_login_config(true, false)?;
+        self.login_kind_interactive_cancellable(TokenKind::Streaming, cancel)
+    }
+
+    /// Start the combined login flow: streaming first when it is missing, then
+    /// the Web API login. On upgrade the old token is already the streaming
+    /// token, so only the Web API login runs.
     pub fn login_interactive(&self) -> SpotifyResult<Token> {
         self.login_interactive_cancellable(Arc::new(AtomicBool::new(false)))
     }
 
-    /// Start an interactive PKCE login that can be cancelled from another thread.
-    /// The cancel flag stops the loopback wait and clears the pending login.
+    /// Start a combined PKCE login that can be cancelled from another thread.
+    /// The cancel flag stops the loopback wait and clears the pending flow.
     pub fn login_interactive_cancellable(&self, cancel: Arc<AtomicBool>) -> SpotifyResult<Token> {
+        let shared = self.config.shared_client_flow();
+        let need_streaming = self.config.enable_streaming && !self.has_streaming_token() && !shared;
+        let need_web = !self.has_web_token();
+        self.validate_login_config(need_streaming, need_web)?;
+        if need_streaming {
+            self.login_kind_interactive_cancellable(TokenKind::Streaming, Arc::clone(&cancel))?;
+        }
+        if need_web {
+            self.login_kind_interactive_cancellable(TokenKind::WebApi, cancel)?;
+        }
+        self.web_token()
+            .ok_or_else(|| SpotifyError::Auth("Spotify Web API login did not complete".into()))
+    }
+
+    fn login_kind_interactive_cancellable(
+        &self,
+        kind: TokenKind,
+        cancel: Arc<AtomicBool>,
+    ) -> SpotifyResult<Token> {
         let pair = pkce_pair();
         let state = random_url_safe(16);
-        let listener = bind_callback_listener(&self.config.redirect_uri)?;
-        let url = build_authorize_url(&self.config, &pair.challenge, &state);
+        let (_, redirect_uri, _) = oauth_client_params(&self.config, kind);
+        let listener = bind_callback_listener(redirect_uri)?;
+        let url = authorize_url_for(&self.config, kind, &pair.challenge, &state);
         *self
             .pending
             .lock()
             .map_err(|_| SpotifyError::Auth("pending login lock poisoned".into()))? =
             Some(PendingLogin {
                 verifier: pair.verifier,
+                kind,
+                state: state.clone(),
             });
         // Opening the browser is best effort. The caller can still read the error state.
         let _ = open::that_in_background(&url);
@@ -442,16 +812,12 @@ impl AuthManager {
         );
         match result {
             Ok(_) if cancel.load(Ordering::SeqCst) => {
-                if let Ok(mut pending) = self.pending.lock() {
-                    *pending = None;
-                }
+                self.clear_pending();
                 Err(SpotifyError::Auth("login cancelled".into()))
             }
             Ok(code) => self.complete_login(&code),
             Err(err) => {
-                if let Ok(mut pending) = self.pending.lock() {
-                    *pending = None;
-                }
+                self.clear_pending();
                 Err(err)
             }
         }
@@ -465,44 +831,83 @@ impl AuthManager {
             .map_err(|_| SpotifyError::Auth("pending login lock poisoned".into()))?
             .take()
             .ok_or_else(|| SpotifyError::Auth("no login is in progress".into()))?;
-        self.login_with_code(code, &pending.verifier)
-    }
-
-    /// Exchange an authorization code with an explicit verifier, store it, and emit a login event.
-    pub fn login_with_code(&self, code: &str, verifier: &str) -> SpotifyResult<Token> {
-        let token = self.exchange_code(code, verifier)?;
-        self.store_token(token.clone())?;
-        self.emit_event("login", "Signed in with Spotify".into());
+        let token = self.exchange_code_for(pending.kind, code, &pending.verifier)?;
+        self.store_token(pending.kind, token.clone())?;
+        if pending.kind == TokenKind::WebApi {
+            self.emit_event("login", "Signed in with Spotify".into());
+        }
         Ok(token)
     }
 
-    /// Exchange an authorization code for tokens with the given PKCE verifier.
+    /// Exchange a Web API authorization code with an explicit verifier, store it, and emit a login event.
+    pub fn login_with_code(&self, code: &str, verifier: &str) -> SpotifyResult<Token> {
+        self.login_with_code_for(TokenKind::WebApi, code, verifier)
+    }
+
+    /// Exchange a streaming authorization code with an explicit verifier and store it.
+    pub fn login_streaming_with_code(&self, code: &str, verifier: &str) -> SpotifyResult<Token> {
+        self.login_with_code_for(TokenKind::Streaming, code, verifier)
+    }
+
+    fn login_with_code_for(
+        &self,
+        kind: TokenKind,
+        code: &str,
+        verifier: &str,
+    ) -> SpotifyResult<Token> {
+        let token = self.exchange_code_for(kind, code, verifier)?;
+        self.store_token(kind, token.clone())?;
+        if kind == TokenKind::WebApi {
+            self.emit_event("login", "Signed in with Spotify".into());
+        }
+        Ok(token)
+    }
+
+    /// Exchange a Web API authorization code for tokens with the given PKCE verifier.
     pub fn exchange_code(&self, code: &str, verifier: &str) -> SpotifyResult<Token> {
+        self.exchange_code_for(TokenKind::WebApi, code, verifier)
+    }
+
+    fn exchange_code_for(
+        &self,
+        kind: TokenKind,
+        code: &str,
+        verifier: &str,
+    ) -> SpotifyResult<Token> {
+        let (client_id, redirect_uri, _) = oauth_client_params(&self.config, kind);
+        if kind == TokenKind::WebApi && self.config.web_client_id_is_blocked() {
+            return Err(SpotifyError::Auth(
+                "the desktop Spotify client ID is blocked for Web API. Use the default client ID or set SPLINE_SPOTIFY_CLIENT_ID".into(),
+            ));
+        }
         let params = [
             ("grant_type", "authorization_code"),
             ("code", code),
-            ("redirect_uri", self.config.redirect_uri.as_str()),
-            ("client_id", self.config.client_id.as_str()),
+            ("redirect_uri", redirect_uri),
+            ("client_id", client_id),
             ("code_verifier", verifier),
         ];
         let response = self.request_token(&params)?;
-        Ok(self.token_from_response(response, None))
+        Ok(self.token_from_response(kind, response, None))
     }
 
-    /// Remove the stored token and emit a logout event.
+    /// Remove both stored tokens and emit a logout event.
     pub fn logout(&self) -> SpotifyResult<()> {
-        if let Ok(mut pending) = self.pending.lock() {
-            *pending = None;
-        }
-        let result = self.clear_token();
+        self.clear_pending();
+        let web_result = self.clear_for_kind(TokenKind::WebApi);
+        let streaming_result = if self.config.shared_client_flow() {
+            Ok(())
+        } else {
+            self.clear_for_kind(TokenKind::Streaming)
+        };
         self.emit_event("logout", "Signed out of Spotify".into());
-        result
+        web_result.and(streaming_result)
     }
 
     /// Auth status with optional profile details. Does not call the network.
     #[must_use]
     pub fn status(&self, user_name: Option<String>, product: Option<String>) -> AuthStatus {
-        let authenticated = self.has_token();
+        let authenticated = self.has_web_token();
         AuthStatus {
             authenticated,
             user_name: if authenticated { user_name } else { None },
@@ -510,6 +915,10 @@ impl AuthManager {
             streaming: Some(cfg!(feature = "streaming")),
         }
     }
+}
+
+fn web_missing_needs_login(slot: &Mutex<Option<Token>>) -> bool {
+    slot.lock().is_ok_and(|token| token.is_none())
 }
 
 /// Unix time in seconds.
@@ -520,8 +929,7 @@ pub fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Bind the loopback TCP listener for a redirect URI such as `http://127.0.0.1:8989/login`.
-pub fn bind_callback_listener(redirect_uri: &str) -> SpotifyResult<TcpListener> {
+fn callback_socket_addr(redirect_uri: &str) -> SpotifyResult<SocketAddr> {
     let url = reqwest::Url::parse(redirect_uri)
         .map_err(|e| SpotifyError::Auth(format!("invalid redirect URI: {e}")))?;
     if url.scheme() != "http" {
@@ -536,15 +944,26 @@ pub fn bind_callback_listener(redirect_uri: &str) -> SpotifyResult<TcpListener> 
         )));
     }
     let port = url.port().unwrap_or(80);
-    let addr: SocketAddr = format!("{host}:{port}")
+    format!("{host}:{port}")
         .parse()
         .or_else(|_| format!("127.0.0.1:{port}").parse())
-        .map_err(|e| SpotifyError::Auth(format!("invalid redirect address: {e}")))?;
+        .map_err(|e| SpotifyError::Auth(format!("invalid redirect address: {e}")))
+}
+
+fn validate_redirect_uri(redirect_uri: &str) -> SpotifyResult<()> {
+    callback_socket_addr(redirect_uri).map(|_| ())
+}
+
+/// Bind the loopback TCP listener for a redirect URI such as
+/// `http://127.0.0.1:8989/login` or `http://127.0.0.1:8989/ncspot_login`.
+pub fn bind_callback_listener(redirect_uri: &str) -> SpotifyResult<TcpListener> {
+    let addr = callback_socket_addr(redirect_uri)?;
     TcpListener::bind(addr)
         .map_err(|e| SpotifyError::Auth(format!("bind OAuth callback on {addr}: {e}")))
 }
 
-/// Wait for the OAuth redirect on the listener. Stray browser requests are ignored.
+/// Wait for the OAuth redirect on the listener. The listener accepts either
+/// callback path; stray requests without a code are ignored.
 pub fn wait_for_callback(
     listener: TcpListener,
     expected_state: Option<&str>,
@@ -668,6 +1087,9 @@ mod tests {
         let err = parse_callback_target("/login?error=access_denied&error_description=denied");
         assert_eq!(err.error.as_deref(), Some("access_denied"));
         assert_eq!(err.error_description.as_deref(), Some("denied"));
+        let ncspot = parse_callback_target("/ncspot_login?code=xyz&state=st");
+        assert_eq!(ncspot.code.as_deref(), Some("xyz"));
+        assert_eq!(ncspot.state.as_deref(), Some("st"));
     }
 
     #[test]
@@ -686,23 +1108,55 @@ mod tests {
             Some("challenge")
         );
         assert_eq!(pairs.get("state").map(String::as_str), Some("state123"));
-        assert!(pairs.get("scope").unwrap().contains("streaming"));
-        assert!(pairs
-            .get("scope")
-            .unwrap()
-            .contains("playlist-modify-private"));
+        let scope = pairs.get("scope").unwrap();
+        assert!(scope.contains("streaming"));
+        assert!(scope.contains("playlist-modify-private"));
+        assert!(scope.contains("user-read-email"));
+        assert!(scope.contains("user-read-private"));
+        assert!(!scope.contains("user-personalized"));
+        assert_eq!(
+            pairs.get("client_id").map(String::as_str),
+            Some("d420a117a32841c2b3474932e49fb54b")
+        );
+        assert_eq!(
+            pairs.get("redirect_uri").map(String::as_str),
+            Some("http://127.0.0.1:8989/ncspot_login")
+        );
     }
 
     #[test]
-    fn default_redirect_uri_is_spotify_player_loopback_login() {
+    fn streaming_authorize_url_uses_desktop_client_and_login_redirect() {
         let cfg = SpotifyConfig::default();
-        assert_eq!(cfg.redirect_uri, "http://127.0.0.1:8989/login");
+        let url = authorize_url_for(&cfg, TokenKind::Streaming, "challenge", "state123");
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        let pairs: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs.get("client_id").map(String::as_str),
+            Some("65b708073fc0480ea92a077233ca87bd")
+        );
+        assert_eq!(
+            pairs.get("redirect_uri").map(String::as_str),
+            Some("http://127.0.0.1:8989/login")
+        );
+        let scope = pairs.get("scope").unwrap();
+        assert!(scope.contains("streaming"));
+        assert!(scope.contains("user-personalized"));
+    }
+
+    #[test]
+    fn default_redirect_uri_is_ncspot_loopback_login() {
+        let cfg = SpotifyConfig::default();
+        assert_eq!(cfg.redirect_uri, "http://127.0.0.1:8989/ncspot_login");
+        assert_eq!(cfg.streaming_redirect_uri, "http://127.0.0.1:8989/login");
         let url = build_authorize_url(&cfg, "challenge", "state123");
         let parsed = reqwest::Url::parse(&url).unwrap();
         let redirect = parsed
             .query_pairs()
             .find_map(|(key, value)| (key == "redirect_uri").then(|| value.into_owned()));
-        assert_eq!(redirect.as_deref(), Some("http://127.0.0.1:8989/login"));
+        assert_eq!(
+            redirect.as_deref(),
+            Some("http://127.0.0.1:8989/ncspot_login")
+        );
         let listener = bind_callback_listener(&cfg.redirect_uri)
             .expect("default redirect URI must bind its loopback listener");
         let addr = listener.local_addr().unwrap();
@@ -718,6 +1172,8 @@ mod tests {
             refresh_token: None,
             scope: None,
             expires_at: 1000,
+            client_id: Some("client".into()),
+            redirect_uri: Some("http://127.0.0.1:8989/ncspot_login".into()),
         };
         assert!(!token.is_expired(939));
         assert!(token.is_expired(940));
@@ -749,6 +1205,21 @@ mod tests {
     }
 
     #[test]
+    fn callback_listener_accepts_ncspot_login_path() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            wait_for_callback(listener, Some("st2"), Duration::from_secs(5))
+        });
+        let mut b = TcpStream::connect(addr).unwrap();
+        b.write_all(b"GET /ncspot_login?code=nccode&state=st2 HTTP/1.1\r\nhost: x\r\n\r\n")
+            .unwrap();
+        let mut buf = [0u8; 256];
+        let _ = b.read(&mut buf);
+        assert_eq!(handle.join().unwrap().unwrap(), "nccode");
+    }
+
+    #[test]
     fn callback_listener_rejects_bad_state() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -767,5 +1238,27 @@ mod tests {
     fn bind_callback_listener_rejects_non_loopback() {
         assert!(bind_callback_listener("https://example.com/cb").is_err());
         assert!(bind_callback_listener("http://192.168.1.5:8989/cb").is_err());
+    }
+
+    #[test]
+    fn blocked_web_client_id_is_rejected() {
+        assert!(!is_usable_web_token(&Token {
+            access_token: "a".into(),
+            token_type: "Bearer".into(),
+            refresh_token: None,
+            scope: None,
+            expires_at: 1000,
+            client_id: Some(BLOCKED_WEB_CLIENT_ID.into()),
+            redirect_uri: None,
+        }));
+        assert!(!is_usable_web_token(&Token {
+            access_token: "a".into(),
+            token_type: "Bearer".into(),
+            refresh_token: None,
+            scope: None,
+            expires_at: 1000,
+            client_id: None,
+            redirect_uri: None,
+        }));
     }
 }

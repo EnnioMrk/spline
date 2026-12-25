@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use spline_core::backend::real::RealBackend;
 use spline_core::backend::Backend;
 use spline_core::models::*;
-use spline_core::spotify::auth::TOKEN_STORE_KEY;
+use spline_core::spotify::auth::{TOKEN_STORE_KEY, WEB_TOKEN_STORE_KEY};
 use spline_core::spotify::error::SpotifyError;
 use spline_core::spotify::http::RateLimitGate;
 use spline_core::spotify::internal::{
@@ -1108,6 +1108,7 @@ fn real_backend_internal_methods_use_caches_and_route_users_search() {
     backend.logout().unwrap();
     assert!(store.get(WEB_COOKIE_KEY).unwrap().is_none());
     assert!(store.get(TOKEN_STORE_KEY).unwrap().is_none());
+    assert!(store.get(WEB_TOKEN_STORE_KEY).unwrap().is_none());
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
 

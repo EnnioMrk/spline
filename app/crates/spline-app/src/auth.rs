@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 use spline_core::models::LoginPoll;
+use spline_core::spotify::config::{STREAMING_REDIRECT_URI, WEB_API_REDIRECT_URI};
 use spline_core::theme::ThemeMode;
 
 use crate::app::SplineApp;
@@ -241,7 +242,7 @@ impl SplineApp {
             card_h += 78.0;
         }
         if self.auth_gate.help_open {
-            card_h += 124.0;
+            card_h += 156.0;
         }
         if self.auth_gate.phase == AuthPhase::Waiting {
             card_h += 30.0;
@@ -467,24 +468,27 @@ impl SplineApp {
             self.auth_gate.help_open = !self.auth_gate.help_open;
         }
         if self.auth_gate.help_open {
-            let help_h = 96.0;
+            let help_h = 132.0;
             let help_rect = Rect::from_min_size(
                 pos2(card.left() + 28.0, y + 28.0),
                 vec2(card.width() - 56.0, help_h),
             );
             painter.rect_filled(help_rect, ui::corner(10.0), ui::c(self.theme.fill_subtle));
-            let redirect = std::env::var("SPLINE_SPOTIFY_REDIRECT_URI")
-                .unwrap_or_else(|_| "http://127.0.0.1:8989/login".into());
+            let web_redirect = std::env::var("SPLINE_SPOTIFY_REDIRECT_URI")
+                .unwrap_or_else(|_| WEB_API_REDIRECT_URI.into());
+            let streaming_redirect = std::env::var("SPLINE_SPOTIFY_STREAMING_REDIRECT_URI")
+                .unwrap_or_else(|_| STREAMING_REDIRECT_URI.into());
             let text = format!(
-                "1. Keep the browser page open until it confirms sign-in.\n\
-                 2. The redirect URI must be registered on the Spotify app: {redirect}\n\
-                 3. Set SPLINE_SPOTIFY_CLIENT_ID when the default client is rejected."
+                "1. Keep each browser page open until it confirms sign-in.\n\
+                 2. After updating, sign in again: old tokens now cover playback only.\n\
+                 3. Default redirects: {web_redirect} (Web API), {streaming_redirect} (playback).\n\
+                 4. Set SPLINE_SPOTIFY_CLIENT_ID only for a custom Spotify Developer app."
             );
             ui::text_wrap(
                 &painter,
                 help_rect.min + vec2(12.0, 10.0),
                 help_rect.width() - 24.0,
-                4,
+                6,
                 &text,
                 fonts::body(11.5),
                 ui::c(self.theme.text_2),

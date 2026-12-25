@@ -368,3 +368,46 @@ during the countdown is a no-op. `scripts/rate-limit-check.sh` runs an
 always-429 server with `Retry-After: 59` for 71 s and checks that the request
 count stays 1–2 and that no secondary requests fire. `scripts/slow-server-check.sh`
 still checks route-scoped loading and UI frame time.
+
+## Strand s22: split Web API and streaming OAuth
+
+Since about 22 Dec 2026, Spotify returns a permanent fake 429 with
+`Retry-After` ~30-60 s for the desktop client id
+`65b708073fc0480ea92a077233ca87bd` on `api.spotify.com`. Waiting cannot clear
+it. The same token still works on streaming/spclient paths. Spline's earlier
+single token used that client id for both paths, so every Web API call stayed
+rate-limited.
+
+Spline now separates the two OAuth clients. The Web API client defaults to the
+NCSPOT id `d420a117a32841c2b3474932e49fb54b` with redirect
+`http://127.0.0.1:8989/ncspot_login` and a Web API scope set without
+`user-personalized`. The streaming client keeps `65b708...` with redirect
+`http://127.0.0.1:8989/login`. Tokens are stored under separate keys:
+`spotify.web.token` for Web API and `spotify.oauth.token` for streaming. `Token`
+now stores `client_id` and `redirect_uri` (serde defaults) so each refresh
+uses the client id that minted it.
+
+An old token under `spotify.oauth.token` with no client id migrates to the
+streaming token. Spline keeps playback credentials and adds streaming
+metadata. The app still needs a Web API token, so the user signs in again.
+A Web API token with a missing or blocked client id is never sent to
+`api.spotify.com`; Spline moves it to the streaming slot only when that slot
+is empty. The Web API returns a clear "log in again" error when its token is
+missing, and a fatal refresh records an `auth_error` event.
+
+One Connect Spotify action runs the combined login. When streaming is enabled
+and its token is missing, the browser opens the streaming `/login` flow first,
+then the Web API `/ncspot_login` flow. The loopback listener accepts both
+paths on the same port. On upgrade only the Web API flow runs. Login cancel
+clears pending flow state. Logout clears both tokens and all session caches.
+The gate help text tells the user to sign in again after update. The required
+release wording is "v0.2.4 requires re-login because the old client ID is
+blocked by Spotify. Your playback sign-in is kept; sign in once to reconnect
+Web API."
+
+Tests cover legacy migration, blocked client id rejection, separate
+login/refresh client ids and redirects, authorize URLs, callback paths,
+combined and upgrade flows against a local OAuth server, cancel pending
+clear, and Web API refresh failure that keeps the streaming token. The
+rate-limit and slow-server scripts now seed both a Web API token and a legacy
+streaming token. Live browser login is not tested in this sandbox.
