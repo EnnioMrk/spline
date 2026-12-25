@@ -60,7 +60,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 231 tests.
+The test suite has 233 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -79,17 +79,21 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 The current set has 158 PNGs in `docs/screenshots/` (156 recaptured from the
-v0.2.4 release binary plus 2 harness PNGs).
+v0.2.5 release binary plus 2 harness PNGs).
 
 **v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your
-playback sign-in is kept; sign in once to reconnect Web API.**
+playback sign-in is kept; sign in once to reconnect Web API.** v0.2.5 fixes a
+macOS sign-in callback race (delayed or partial callback request), clears
+stale pending login state after bind errors, and fixes flaky auth tests.
 
 ## Features
 
 - Spotify OAuth PKCE sign-in/out with separate Web API (NCSPOT) and playback
   (librespot) clients, separate token keys, refresh, cancel, legacy token
-  migration to playback, and the signed-out gate. v0.2.4 requires one Web API
-  sign-in after update; your playback sign-in is kept.
+  migration to playback, blocking callback stream with looped header reads,
+  and the signed-out gate. v0.2.4 requires one Web API sign-in after update;
+  your playback sign-in is kept. v0.2.5 fixes the macOS callback race and
+  clears stale pending login state on bind errors.
 - Home mixes and shelves, search overlay with 9 filters (All, Songs, Artists,
   Albums, Playlists, Users, Shows, Episodes, Audiobooks), history, paging
   "Load more", and result actions.

@@ -16,7 +16,7 @@ Motion values follow `src/ui/motion.ts` (200 ms page/dialog, 100 ms menu,
 Reduced motion is honored (`Settings > Appearance` or `SPLINE_REDUCED_MOTION`).
 
 Screenshots: `docs/screenshots/*.png` (158 files: 156 current script scenes +
-2 Linux harness shots, from the v0.2.4 release binary), captured by
+2 Linux harness shots, from the v0.2.5 release binary), captured by
 `scripts/screenshots.sh` (1440x900 and 1024x700, dark + light, every
 scene/overlay/state). Strand s9 added Show, Audiobook, search Shows/Episodes/
 Audiobooks, Library Shows/Audiobooks, local scan/error, expanded edit dialog,
@@ -37,8 +37,8 @@ Scene selector: `SPLINE_SCENE`, `SPLINE_THEME`, `SPLINE_WINDOW_SIZE`,
 `SPLINE_SETTINGS_SCROLL`, `SPLINE_MINI_POS`, `SPLINE_DISABLE_NATIVE`,
 `SPLINE_TOAST`, `SPLINE_MENU`.
 
-Current v0.2.4 test count: 231 tests pass (`cargo test --workspace`; see the
-v0.2.4 hotfix addendum in `docs/PARITY-FINAL.md`).
+Current v0.2.5 test count: 233 tests pass (`cargo test --workspace`; see the
+v0.2.5 hotfix addendum in `docs/PARITY-FINAL.md`).
 
 ## A. Window, frame, global surfaces
 
@@ -183,7 +183,7 @@ v0.2.4 hotfix addendum in `docs/PARITY-FINAL.md`).
 | SET-09 | Drop | Discord dropped |
 | SET-10 | Drop | YouTube dropped |
 | SET-11 | Drop | Storage manager dropped |
-| SET-12 | Adapt | 54 px accent logo mark, `Spline`, `Version 0.2.4` pill, 2-line lead describing the standalone native Rust desktop client (Spicetify is legacy/secondary), 5 info rows (Client, Spotify version, Spicetify version, Last probe check, Updates and links with `Spicetify docs` + `Spotify` border buttons), footer; update check omitted (no updater) |
+| SET-12 | Adapt | 54 px accent logo mark, `Spline`, `Version 0.2.5` pill, 2-line lead describing the standalone native Rust desktop client (Spicetify is legacy/secondary), 5 info rows (Client, Spotify version, Spicetify version, Last probe check, Updates and links with `Spicetify docs` + `Spotify` border buttons), footer; update check omitted (no updater) |
 
 ## J. Other dialogs and overlays
 

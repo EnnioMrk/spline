@@ -411,3 +411,18 @@ combined and upgrade flows against a local OAuth server, cancel pending
 clear, and Web API refresh failure that keeps the streaming token. The
 rate-limit and slow-server scripts now seed both a Web API token and a legacy
 streaming token. Live browser login is not tested in this sandbox.
+
+## Strand s22 follow-up: macOS callback race and pending login cleanup
+
+On macOS/BSD, a socket accepted from a nonblocking listener can inherit
+`O_NONBLOCK`. `wait_for_callback_cancellable` now sets each accepted stream
+back to blocking before reading. The browser callback request can also arrive
+in pieces or late, so `read_request_target` reads in a loop until the end of
+the HTTP headers (`\r\n\r\n` or `\n\n`) or a 5 s deadline (16 KiB cap) instead
+of a single read. Retriable `Interrupted` errors are ignored.
+
+`AuthManager` clears pending login state at the start of the login flow, so a
+bind or config error never leaves stale pending state. Callback and login
+tests use ephemeral ports, synchronous request writes, and a wait helper; they
+no longer share fixed port 8989 or depend on timing. The v0.2.4 re-login
+requirement remains in force.

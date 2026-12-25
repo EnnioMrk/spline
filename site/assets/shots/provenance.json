@@ -4,12 +4,12 @@
   "labelOnSite": "Spline native app, bundled demo library. Real screenshot, not a live Spotify session.",
   "capture": {
     "source": "app/docs/screenshots",
-    "selectedSiteShots": "20 of 158 PNGs; all 20 match their v0.2.4 source hashes",
+    "selectedSiteShots": "20 of 158 PNGs; all 20 match their v0.2.5 source hashes",
     "host": "Xvfb 1440x900x24, Linux",
     "viewport": "1440x900 window",
     "date": "2026-12-24",
-    "binary": "v0.2.4 release build (About shows Version 0.2.4; split Web API NCSPOT OAuth and playback OAuth, legacy token migration to playback, one re-login for Web API, internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
-    "set": "156 app screenshots recaptured from the v0.2.4 release binary; 2 harness PNGs kept (158 PNGs total). Site uses the 20 selected below; 14 of the 20 site PNGs changed bytes in this recapture and were refreshed, 6 were unchanged.",
+    "binary": "v0.2.5 hotfix release build (About shows Version 0.2.5; macOS OAuth callback race fix with blocking stream + looped header read, stale pending login cleared on bind errors, flaky auth test fixes; split Web API NCSPOT OAuth and playback OAuth, one re-login for Web API; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
+    "set": "156 app screenshots recaptured from the v0.2.5 release binary; 2 harness PNGs kept (158 PNGs total). Site uses the 20 selected below; 14 of the 20 site PNGs changed bytes in this recapture and were refreshed, 6 were unchanged.",
     "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
   },
   "files": [

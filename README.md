@@ -21,7 +21,10 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 > `d420a117a32841c2b3474932e49fb54b` with redirect
 > `http://127.0.0.1:8989/ncspot_login`; playback keeps the old client ID with
 > redirect `http://127.0.0.1:8989/login`. Tokens are stored separately under
-> `spotify.web.token` and `spotify.oauth.token`.
+> `spotify.web.token` and `spotify.oauth.token`. v0.2.5 fixes a macOS OAuth
+> callback race (delayed or partial callback request) with a blocking stream
+> and looped header read, clears stale pending login state on bind errors, and
+> fixes flaky auth tests.
 
 ## Two deliverables
 
@@ -139,6 +142,9 @@ or the website <https://spline.ennio.vip/>.
   after the old token is kept for playback.
 - **v0.2.4 requires re-login because the old client ID is blocked by Spotify.
   Your playback sign-in is kept; sign in once to reconnect Web API.**
+- v0.2.5 fixes a macOS sign-in callback race (delayed or partial callback
+  request) with a blocking callback stream and looped header read, clears
+  stale pending login state after bind errors, and fixes flaky auth tests.
 - v0.2.3 fixed the permanent 429 loop with a sticky rate-limit hold and manual
   Retry. v0.2.2 fixed the 429 retry stalls and blank loading screens, added
   loading skeletons, failed faster with a retry action, and loaded library
@@ -197,7 +203,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 231 tests.
+The test suite has 233 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -219,7 +225,7 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 
 The current set has 158 PNGs in
 [`app/docs/screenshots/`](app/docs/screenshots/) (156 recaptured from the
-v0.2.4 release binary plus 2 harness PNGs).
+v0.2.5 release binary plus 2 harness PNGs).
 
 ### CI workflows
 

@@ -39,38 +39,63 @@ fn form_pairs(body: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+static OAUTH_PORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn free_loopback_port() -> u16 {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.local_addr().unwrap().port()
 }
 
-fn wait_for_pending_kind(auth: &AuthManager, expected: TokenKind) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
+enum PendingWait {
+    Ready(String),
+    Finished,
+    TimedOut,
+}
+
+fn wait_for_pending_kind(
+    auth: &AuthManager,
+    expected: TokenKind,
+    handle: &std::thread::JoinHandle<Result<Token, SpotifyError>>,
+    timeout: Duration,
+) -> PendingWait {
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some((kind, state)) = auth.pending_login_state() {
             if kind == expected {
-                return state;
+                return PendingWait::Ready(state);
             }
         }
-        assert!(
-            Instant::now() < deadline,
-            "pending {expected:?} login did not appear"
-        );
-        std::thread::sleep(Duration::from_millis(5));
+        if handle.is_finished() {
+            return PendingWait::Finished;
+        }
+        if Instant::now() >= deadline {
+            return PendingWait::TimedOut;
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
+fn is_callback_bind_error(err: &SpotifyError) -> bool {
+    err.to_string().contains("bind OAuth callback")
+}
+
 fn send_oauth_callback(port: u16, path: &str, state: &str, code: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match TcpStream::connect(("127.0.0.1", port)) {
             Ok(mut stream) => {
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let request = format!(
                     "GET {path}?code={code}&state={state} HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n"
                 );
                 stream.write_all(request.as_bytes()).unwrap();
                 let mut buf = [0u8; 256];
-                let _ = stream.read(&mut buf);
+                let n = stream.read(&mut buf).unwrap_or(0);
+                assert!(
+                    n > 0,
+                    "callback on {path} closed without a response (port {port})"
+                );
                 return;
             }
             Err(err) => {
@@ -2023,27 +2048,73 @@ fn combined_login_runs_streaming_then_web_against_mock_oauth_server() {
         }
         _ => Response::json(404, json!({"error": "not_found"})),
     });
-    let port = free_loopback_port();
-    let mut cfg = test_config(&server.base_url());
-    cfg.enable_streaming = true;
-    cfg.redirect_uri = format!("http://127.0.0.1:{port}/ncspot_login");
-    cfg.streaming_redirect_uri = format!("http://127.0.0.1:{port}/login");
-    let store = Arc::new(MemorySecretStore::default());
-    let auth = Arc::new(AuthManager::new(cfg, store.clone()));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let auth_thread = Arc::clone(&auth);
-    let cancel_thread = Arc::clone(&cancel);
-    let handle =
-        std::thread::spawn(move || auth_thread.login_interactive_cancellable(cancel_thread));
-    let auth_driver = Arc::clone(&auth);
-    let driver = std::thread::spawn(move || {
-        let state = wait_for_pending_kind(&auth_driver, TokenKind::Streaming);
-        send_oauth_callback(port, "/login", &state, "stream-code");
-        let state = wait_for_pending_kind(&auth_driver, TokenKind::WebApi);
-        send_oauth_callback(port, "/ncspot_login", &state, "web-code");
-    });
-    driver.join().unwrap();
-    let token = handle.join().unwrap().unwrap();
+    let _port_guard = OAUTH_PORT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let base = server.base_url();
+    let (port, auth, store, token) = 'attempts: {
+        for attempt in 1..=20 {
+            server.clear_requests();
+            let port = free_loopback_port();
+            let mut cfg = test_config(&base);
+            cfg.enable_streaming = true;
+            cfg.redirect_uri = format!("http://127.0.0.1:{port}/ncspot_login");
+            cfg.streaming_redirect_uri = format!("http://127.0.0.1:{port}/login");
+            let store = Arc::new(MemorySecretStore::default());
+            let auth = Arc::new(AuthManager::new(cfg, store.clone()));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let auth_thread = Arc::clone(&auth);
+            let cancel_thread = Arc::clone(&cancel);
+            let handle = std::thread::spawn(move || {
+                auth_thread.login_interactive_cancellable(cancel_thread)
+            });
+            let state = match wait_for_pending_kind(
+                &auth,
+                TokenKind::Streaming,
+                &handle,
+                Duration::from_secs(10),
+            ) {
+                PendingWait::Ready(state) => state,
+                PendingWait::Finished => {
+                    let outcome = handle.join().unwrap();
+                    if outcome.as_ref().err().is_some_and(is_callback_bind_error) && attempt < 20 {
+                        continue;
+                    }
+                    panic!("streaming login ended before callback: {outcome:?}");
+                }
+                PendingWait::TimedOut => {
+                    cancel.store(true, Ordering::SeqCst);
+                    let outcome = handle.join().unwrap();
+                    panic!("pending Streaming login did not appear: {outcome:?}");
+                }
+            };
+            send_oauth_callback(port, "/login", &state, "stream-code");
+            let state = match wait_for_pending_kind(
+                &auth,
+                TokenKind::WebApi,
+                &handle,
+                Duration::from_secs(10),
+            ) {
+                PendingWait::Ready(state) => state,
+                PendingWait::Finished => {
+                    let outcome = handle.join().unwrap();
+                    if outcome.as_ref().err().is_some_and(is_callback_bind_error) && attempt < 20 {
+                        continue;
+                    }
+                    panic!("web login ended before callback: {outcome:?}");
+                }
+                PendingWait::TimedOut => {
+                    cancel.store(true, Ordering::SeqCst);
+                    let outcome = handle.join().unwrap();
+                    panic!("pending WebApi login did not appear: {outcome:?}");
+                }
+            };
+            send_oauth_callback(port, "/ncspot_login", &state, "web-code");
+            let token = handle.join().unwrap().unwrap();
+            break 'attempts (port, auth, store, token);
+        }
+        panic!("combined login did not bind a callback port after retries");
+    };
     assert_eq!(token.access_token, "web-access");
     assert_eq!(token.client_id.as_deref(), Some(WEB_API_CLIENT_ID));
     assert!(auth.has_web_token());
@@ -2117,12 +2188,10 @@ fn upgrade_with_legacy_token_runs_only_web_login() {
         }
         _ => Response::json(404, json!({"error": "not_found"})),
     });
-    let port = free_loopback_port();
-    let mut cfg = test_config(&server.base_url());
-    cfg.enable_streaming = true;
-    cfg.redirect_uri = format!("http://127.0.0.1:{port}/ncspot_login");
-    cfg.streaming_redirect_uri = format!("http://127.0.0.1:{port}/login");
-    let store = Arc::new(MemorySecretStore::default());
+    let _port_guard = OAUTH_PORT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let base = server.base_url();
     let legacy = Token {
         access_token: "legacy-access".into(),
         token_type: "Bearer".into(),
@@ -2132,24 +2201,53 @@ fn upgrade_with_legacy_token_runs_only_web_login() {
         client_id: None,
         redirect_uri: None,
     };
-    store
-        .set(TOKEN_STORE_KEY, &serde_json::to_string(&legacy).unwrap())
-        .unwrap();
-    let auth = Arc::new(AuthManager::new(cfg, store.clone()));
-    assert!(auth.has_streaming_token());
-    assert!(!auth.has_web_token());
-    let cancel = Arc::new(AtomicBool::new(false));
-    let auth_thread = Arc::clone(&auth);
-    let cancel_thread = Arc::clone(&cancel);
-    let handle =
-        std::thread::spawn(move || auth_thread.login_interactive_cancellable(cancel_thread));
-    let auth_driver = Arc::clone(&auth);
-    let driver = std::thread::spawn(move || {
-        let state = wait_for_pending_kind(&auth_driver, TokenKind::WebApi);
-        send_oauth_callback(port, "/ncspot_login", &state, "web-code");
-    });
-    driver.join().unwrap();
-    let token = handle.join().unwrap().unwrap();
+    let (port, _auth, store, token) = 'attempts: {
+        for attempt in 1..=20 {
+            server.clear_requests();
+            let port = free_loopback_port();
+            let mut cfg = test_config(&base);
+            cfg.enable_streaming = true;
+            cfg.redirect_uri = format!("http://127.0.0.1:{port}/ncspot_login");
+            cfg.streaming_redirect_uri = format!("http://127.0.0.1:{port}/login");
+            let store = Arc::new(MemorySecretStore::default());
+            store
+                .set(TOKEN_STORE_KEY, &serde_json::to_string(&legacy).unwrap())
+                .unwrap();
+            let auth = Arc::new(AuthManager::new(cfg, store.clone()));
+            assert!(auth.has_streaming_token());
+            assert!(!auth.has_web_token());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let auth_thread = Arc::clone(&auth);
+            let cancel_thread = Arc::clone(&cancel);
+            let handle = std::thread::spawn(move || {
+                auth_thread.login_interactive_cancellable(cancel_thread)
+            });
+            let state = match wait_for_pending_kind(
+                &auth,
+                TokenKind::WebApi,
+                &handle,
+                Duration::from_secs(10),
+            ) {
+                PendingWait::Ready(state) => state,
+                PendingWait::Finished => {
+                    let outcome = handle.join().unwrap();
+                    if outcome.as_ref().err().is_some_and(is_callback_bind_error) && attempt < 20 {
+                        continue;
+                    }
+                    panic!("web login ended before callback: {outcome:?}");
+                }
+                PendingWait::TimedOut => {
+                    cancel.store(true, Ordering::SeqCst);
+                    let outcome = handle.join().unwrap();
+                    panic!("pending WebApi login did not appear: {outcome:?}");
+                }
+            };
+            send_oauth_callback(port, "/ncspot_login", &state, "web-code");
+            let token = handle.join().unwrap().unwrap();
+            break 'attempts (port, auth, store, token);
+        }
+        panic!("upgrade login did not bind a callback port after retries");
+    };
     assert_eq!(token.access_token, "web-access");
     let token_requests: Vec<_> = server
         .requests()
@@ -2181,10 +2279,10 @@ fn upgrade_with_legacy_token_runs_only_web_login() {
 
 #[test]
 fn login_cancel_clears_pending_flow() {
-    let port = free_loopback_port();
     let mut cfg = test_config("http://127.0.0.1:1");
     cfg.enable_streaming = false;
-    cfg.redirect_uri = format!("http://127.0.0.1:{port}/ncspot_login");
+    // Port 0 lets the OS pick a free port, so this test has no port race.
+    cfg.redirect_uri = "http://127.0.0.1:0/ncspot_login".into();
     let auth = Arc::new(AuthManager::new(
         cfg,
         Arc::new(MemorySecretStore::default()),
@@ -2194,7 +2292,18 @@ fn login_cancel_clears_pending_flow() {
     let cancel_thread = Arc::clone(&cancel);
     let handle =
         std::thread::spawn(move || auth_thread.login_web_interactive_cancellable(cancel_thread));
-    let _state = wait_for_pending_kind(&auth, TokenKind::WebApi);
+    match wait_for_pending_kind(&auth, TokenKind::WebApi, &handle, Duration::from_secs(10)) {
+        PendingWait::Ready(_) => {}
+        PendingWait::Finished => {
+            let outcome = handle.join().unwrap();
+            panic!("login ended before pending state: {outcome:?}");
+        }
+        PendingWait::TimedOut => {
+            cancel.store(true, Ordering::SeqCst);
+            let outcome = handle.join().unwrap();
+            panic!("pending WebApi login did not appear: {outcome:?}");
+        }
+    }
     assert!(auth.pending_login_state().is_some());
     cancel.store(true, Ordering::SeqCst);
     let result = handle.join().unwrap();

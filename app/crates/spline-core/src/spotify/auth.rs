@@ -788,6 +788,8 @@ impl AuthManager {
         kind: TokenKind,
         cancel: Arc<AtomicBool>,
     ) -> SpotifyResult<Token> {
+        // Start clean so a bind or config error never leaves stale state.
+        self.clear_pending();
         let pair = pkce_pair();
         let state = random_url_safe(16);
         let (_, redirect_uri, _) = oauth_client_params(&self.config, kind);
@@ -993,6 +995,13 @@ fn wait_for_callback_cancellable(
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // On BSD/macOS, an accepted socket can inherit O_NONBLOCK from
+                // the listening socket. Make the stream blocking before reading.
+                if let Err(err) = stream.set_nonblocking(false) {
+                    return Err(SpotifyError::Auth(format!(
+                        "callback stream blocking: {err}"
+                    )));
+                }
                 let Ok(target) = read_request_target(&mut stream) else {
                     respond(&mut stream, 400, "Bad request");
                     continue;
@@ -1027,6 +1036,7 @@ fn wait_for_callback_cancellable(
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(10));
             }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
             Err(err) => {
                 return Err(SpotifyError::Auth(format!("callback accept: {err}")));
             }
@@ -1035,10 +1045,37 @@ fn wait_for_callback_cancellable(
 }
 
 fn read_request_target(stream: &mut TcpStream) -> std::io::Result<String> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let mut buf = [0u8; 2048];
-    let n = stream.read(&mut buf)?;
-    let text = String::from_utf8_lossy(&buf[..n]);
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 1024];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                let header_end = buf.windows(4).any(|w| w == b"\r\n\r\n")
+                    || buf.windows(2).any(|w| w == b"\n\n");
+                if header_end || buf.len() >= 16 * 1024 {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if Instant::now() >= deadline {
+                    return Err(err);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
     let line = text.lines().next().unwrap_or("");
     Ok(line.split_whitespace().nth(1).unwrap_or("").to_string())
 }
@@ -1157,11 +1194,16 @@ mod tests {
             redirect.as_deref(),
             Some("http://127.0.0.1:8989/ncspot_login")
         );
-        let listener = bind_callback_listener(&cfg.redirect_uri)
-            .expect("default redirect URI must bind its loopback listener");
-        let addr = listener.local_addr().unwrap();
+        let addr = callback_socket_addr(&cfg.redirect_uri)
+            .expect("default redirect URI must be a valid loopback address");
         assert_eq!(addr.ip().to_string(), "127.0.0.1");
         assert_eq!(addr.port(), 8989);
+        // Bind an ephemeral port so the test never owns fixed port 8989.
+        let listener = bind_callback_listener("http://127.0.0.1:0/ncspot_login")
+            .expect("ephemeral loopback listener must bind");
+        let bound = listener.local_addr().unwrap();
+        assert_eq!(bound.ip().to_string(), "127.0.0.1");
+        assert_ne!(bound.port(), 0);
     }
 
     #[test]
@@ -1180,27 +1222,55 @@ mod tests {
         assert!(!token.is_expired(900));
     }
 
+    fn spawn_callback_wait(
+        listener: TcpListener,
+        expected_state: &'static str,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::thread::JoinHandle<SpotifyResult<String>>,
+    ) {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = ready_tx.send(());
+            wait_for_callback(listener, Some(expected_state), Duration::from_secs(10))
+        });
+        (ready_rx, handle)
+    }
+
+    fn send_http_request(addr: SocketAddr, request: &[u8]) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match TcpStream::connect(addr) {
+                Ok(mut stream) => {
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    stream.write_all(request).unwrap();
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf);
+                    return;
+                }
+                Err(err) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "callback listener on {addr} did not start: {err}"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
     #[test]
     fn callback_listener_ignores_stray_requests() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            wait_for_callback(listener, Some("st"), Duration::from_secs(5))
-        });
-        {
-            let mut a = TcpStream::connect(addr).unwrap();
-            a.write_all(b"GET /favicon.ico HTTP/1.1\r\nhost: x\r\n\r\n")
-                .unwrap();
-            let mut buf = [0u8; 64];
-            let _ = a.read(&mut buf);
-        }
-        {
-            let mut b = TcpStream::connect(addr).unwrap();
-            b.write_all(b"GET /login?code=thecode&state=st HTTP/1.1\r\nhost: x\r\n\r\n")
-                .unwrap();
-            let mut buf = [0u8; 256];
-            let _ = b.read(&mut buf);
-        }
+        let (ready, handle) = spawn_callback_wait(listener, "st");
+        ready.recv().unwrap();
+        send_http_request(addr, b"GET /favicon.ico HTTP/1.1\r\nhost: x\r\n\r\n");
+        send_http_request(
+            addr,
+            b"GET /login?code=thecode&state=st HTTP/1.1\r\nhost: x\r\n\r\n",
+        );
         assert_eq!(handle.join().unwrap().unwrap(), "thecode");
     }
 
@@ -1208,14 +1278,12 @@ mod tests {
     fn callback_listener_accepts_ncspot_login_path() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            wait_for_callback(listener, Some("st2"), Duration::from_secs(5))
-        });
-        let mut b = TcpStream::connect(addr).unwrap();
-        b.write_all(b"GET /ncspot_login?code=nccode&state=st2 HTTP/1.1\r\nhost: x\r\n\r\n")
-            .unwrap();
-        let mut buf = [0u8; 256];
-        let _ = b.read(&mut buf);
+        let (ready, handle) = spawn_callback_wait(listener, "st2");
+        ready.recv().unwrap();
+        send_http_request(
+            addr,
+            b"GET /ncspot_login?code=nccode&state=st2 HTTP/1.1\r\nhost: x\r\n\r\n",
+        );
         assert_eq!(handle.join().unwrap().unwrap(), "nccode");
     }
 
@@ -1223,15 +1291,58 @@ mod tests {
     fn callback_listener_rejects_bad_state() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            wait_for_callback(listener, Some("right"), Duration::from_secs(5))
-        });
-        let mut b = TcpStream::connect(addr).unwrap();
-        b.write_all(b"GET /login?code=c&state=wrong HTTP/1.1\r\nhost: x\r\n\r\n")
-            .unwrap();
-        let mut buf = [0u8; 256];
-        let _ = b.read(&mut buf);
+        let (ready, handle) = spawn_callback_wait(listener, "right");
+        ready.recv().unwrap();
+        send_http_request(
+            addr,
+            b"GET /login?code=c&state=wrong HTTP/1.1\r\nhost: x\r\n\r\n",
+        );
         assert!(handle.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn callback_listener_waits_for_delayed_partial_request() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ready, handle) = spawn_callback_wait(listener, "st3");
+        ready.recv().unwrap();
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        // The server accepts the stream before the request bytes arrive.
+        std::thread::sleep(Duration::from_millis(100));
+        stream
+            .write_all(b"GET /ncspot_login?code=partial&")
+            .unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        stream
+            .write_all(b"state=st3 HTTP/1.1\r\nhost: x\r\n\r\n")
+            .unwrap();
+        let mut buf = [0u8; 512];
+        let _ = stream.read(&mut buf);
+        assert_eq!(handle.join().unwrap().unwrap(), "partial");
+    }
+
+    #[test]
+    fn login_bind_error_clears_pending_and_returns_error() {
+        let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let cfg = SpotifyConfig {
+            enable_streaming: false,
+            redirect_uri: format!("http://127.0.0.1:{port}/ncspot_login"),
+            ..SpotifyConfig::default()
+        };
+        let store = Arc::new(crate::storage::MemorySecretStore::default());
+        let auth = AuthManager::new(cfg, store);
+        let err = auth
+            .login_web_interactive_cancellable(Arc::new(AtomicBool::new(false)))
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("bind OAuth callback"),
+            "unexpected error: {err}"
+        );
+        assert!(auth.pending_login_state().is_none());
+        drop(held);
     }
 
     #[test]

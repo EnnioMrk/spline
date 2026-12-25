@@ -21,10 +21,15 @@ OAuth clients: Web API uses the NCSPOT public client ID
 redirect `http://127.0.0.1:8989/login`. Tokens are stored under separate keys
 (`spotify.web.token` for Web API and `spotify.oauth.token` for playback), and
 an old token migrates to playback. Fresh installs run a sequential combined
-login; cancel and sign-out clear both. Version 0.2.3 fixed the 429 retry loop
-with a sticky hold and manual Retry. Version 0.2.2 fixed the 429 retry stalls
-and blank loading screens and added loading skeletons. Version 0.2.1 fixed
-the real backend worker prefetch-starvation bug. Version 0.2.0 added internal
+login; cancel and sign-out clear both. v0.2.5 fixes a real macOS OAuth callback
+race: an accepted socket could inherit nonblocking mode and a single read
+could miss a partial or delayed browser request. The listener now makes the
+stream blocking and reads headers in a loop. v0.2.5 also clears stale pending
+login state on bind errors and fixes flaky auth tests. Version 0.2.4 fixed the
+permanent 429 root cause. Version 0.2.3 fixed the 429 retry loop with a sticky
+hold and manual Retry. Version 0.2.2 fixed the 429 retry stalls and blank
+loading screens and added loading skeletons. Version 0.2.1 fixed the real
+backend worker prefetch-starvation bug. Version 0.2.0 added internal
 web-player discovery surfaces, optional user-cookie features, queue edits,
 autoplay, fade controls, and encrypted cache tools. See the limits below.
 
@@ -46,20 +51,27 @@ secondary **Release notes** link.
 - Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
   `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
   `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- File sizes for v0.2.4 are listed below; the page also reads `Content-Length`
-  on load. SHA-256 checksums are published at
-  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
-  `sha256sum -c SHA256SUMS` on macOS/Linux or
+- v0.2.5 keeps the same direct file names as v0.2.4. Until the v0.2.5 CI
+  artifacts replace the v0.2.4 files in `site/download/` and `SHA256SUMS` is
+  refreshed, the files currently served and the sizes/SHA-256 values in the
+  table below are **v0.2.4 placeholders**. Do not treat the old `SHA256SUMS`
+  as v0.2.5; refresh and verify after the v0.2.5 artifacts are attached.
+- File sizes: the page reads `Content-Length` on load and also shows the
+  refreshed static values after the v0.2.5 files are attached. SHA-256
+  checksums are published at `https://spline.ennio.vip/download/SHA256SUMS`.
+  Verify a download with `sha256sum -c SHA256SUMS` on macOS/Linux or
   `Get-FileHash <file> -Algorithm SHA256` on Windows.
 
-v0.2.4 sizes and SHA-256 checksums:
+The table below records the v0.2.4 placeholder values. Replace it (and the
+site size labels) with the v0.2.5 sizes and hashes after the new artifacts and
+`SHA256SUMS` are attached.
 
 | File | Bytes | Display size | SHA-256 |
 | --- | ---: | --- | --- |
 | `spline-macos-universal.tar.gz` | 22,979,404 | 21.9 MB | `2bb3089fab85482eb33721189c4c342522b6ac2f77cd9faa0b1117e25020ceb0` |
 | `spline-windows-x64.zip` | 12,075,005 | 11.5 MB | `85480a3336bf48b8c7197b741dc745a1ca105e80f752bb27bf40b0e8232ab537` |
 | `spline-linux-x64.tar.gz` | 13,954,337 | 13.3 MB | `f06f953d6049c0abda16c06ad19bb4c4483a825f72cf520ae17255cafe4d1618` |
-| `SHA256SUMS` | 275 | — | file SHA-256 `af36d057760e1da007273a3fe517c82377a230b66144fb15cfb303bc01f4b719` (contains the three file hashes above) |
+| `SHA256SUMS` | 275 | — | v0.2.4 hashes above (refresh for v0.2.5) |
 
 - The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
 - Release notes: https://github.com/EnnioMrk/spline/releases/latest.
@@ -122,7 +134,9 @@ variable `ENABLE_ANDROID` is `true`.
    runs the playback `/login` flow first, then the Web API `/ncspot_login`
    flow. The loopback listener accepts both paths on port 8989 and shows a
    confirmation page for each. Keep each browser page open until it confirms
-   sign-in.
+   sign-in. The listener uses a blocking stream and reads the request headers
+   in a loop, so a delayed or partial callback request is accepted. A bind
+   error clears stale pending login state.
 3. **After updating to v0.2.4, sign in once more for Web API.** An old stored
    token moves to the playback slot automatically, so playback credentials are
    kept; the Web API slot is empty until this sign-in. Only the
@@ -299,6 +313,10 @@ For full details and limits, see https://github.com/EnnioMrk/spline and
   `SPLINE_SPOTIFY_CLIENT_ID` and `SPLINE_SPOTIFY_REDIRECT_URI`, plus
   `SPLINE_SPOTIFY_STREAMING_CLIENT_ID` and
   `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` if you replace playback too.
+- **Sign-in fails immediately after updating to v0.2.5:** make sure port 8989
+  is free (the callback listener binds it) and start Connect Spotify again. A
+  bind error clears stale pending login state. A delayed or partial browser
+  callback is accepted on the blocking callback stream.
 - **Sign-in fails with `invalid_grant` or the code expired:** restart the
   sign-in flow and finish it in the browser without waiting. Check that the
   system clock is correct.
@@ -411,30 +429,32 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (231 tests pass), and
+  `cargo test --workspace` (233 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
-- `scripts/slow-server-check.sh` passes against the v0.2.4 binary: with every
+- `scripts/slow-server-check.sh` passes against the v0.2.5 binary: with every
   local Web API response delayed by 2 s, settled UI frames stayed under 100 ms
-  (settled max 48.43 ms; 0 settled frames over 100 ms; home warmup max
-  155.76 ms, library warmup max 95.29 ms), and Home+Search and Library fetch
+  (settled max 45.75 ms; 0 settled frames over 100 ms; home warmup max
+  166.28 ms, library warmup max 86.34 ms), and Home+Search and Library fetch
   only their route data.
-- `scripts/rate-limit-check.sh` passes against the v0.2.4 binary: with a
+- `scripts/rate-limit-check.sh` passes against the v0.2.5 binary: with a
   persistent 429 server (`Retry-After: 59` for 71 s), the app sent 1 request,
   the sticky hold stayed at 0 s without auto-retry or secondary requests, and
-  frames stayed under 100 ms (settled max 67.24 ms, 0 over 100 ms).
-- 156 app screenshots were recaptured from the v0.2.4 release binary on the
+  frames stayed under 100 ms (settled max 65.06 ms, 0 over 100 ms).
+- 156 app screenshots were recaptured from the v0.2.5 release binary on the
   mock demo library across scenes, themes, and window sizes (plus 2 harness
-  PNGs, 158 PNGs total). The About dialog shows Version 0.2.4. The auth gate
+  PNGs, 158 PNGs total). The About dialog shows Version 0.2.5. The auth gate
   screenshot shows the sign-in gate; its help panel now lists the Web API and
   playback redirect URIs and the re-login note.
 - OAuth tests cover legacy token migration to playback, rejection of the
   blocked client ID on Web API, separate login and refresh client IDs and
   redirects, authorize URLs, callback paths, combined fresh-install and
   upgrade flows against a local OAuth server, cancel clearing pending flow
-  state, and Web API refresh failure that keeps the playback token. Live
-  browser login is not tested in this sandbox.
+  state, Web API refresh failure that keeps the playback token, blocking
+  callback reads with partial requests, and clearing pending state on bind
+  errors. Test isolation no longer uses fixed port 8989 and no longer flakes
+  on callback timing. Live browser login is not tested in this sandbox.
 - The real backend, OAuth PKCE flow, token refresh, Web API request mapping,
   paging, rate-limit handling, playlist mutations, shows, audiobooks, lyrics
   parsers, local folder scan, local decode, DSP/fade, queue overlay with a fake
@@ -731,7 +751,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.2.4.
+- Spline version: 0.2.5.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

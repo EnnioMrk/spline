@@ -55,7 +55,11 @@ Flow: Authorization Code with PKCE, S256 challenge, `state` parameter, local
 loopback HTTP redirect, browser opened with the `open` crate. The loopback
 server ignores stray requests (favicon, prefetch), accepts both callback paths
 (`/login` and `/ncspot_login`), and rejects a mismatched `state` or an `error`
-callback.
+callback. Each accepted stream is set back to blocking (macOS/BSD can inherit
+nonblocking mode from the listener). The request callback is read in a loop
+until the HTTP headers end (`\r\n\r\n` or `\n\n`), with a 5 s deadline and
+16 KiB cap, so delayed or partial browser requests are accepted. A bind or
+config error clears pending login state at flow start.
 
 ### Web API client (NCSPOT)
 - Default client id: `d420a117a32841c2b3474932e49fb54b` (NCSPOT public PKCE

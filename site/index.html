@@ -57,7 +57,7 @@
     <div class="hero__copy">
       <h1 id="hero-title">A smoother<br> Spotify, built<br> for your desktop.</h1>
       <p class="copy__lede">Spline is a standalone native Rust Spotify desktop client for macOS, Windows, and Linux. It connects through browser OAuth with PKCE and draws a native egui interface on wgpu. It streams with librespot, plays local files, and adds Browse, radio, credits, a Now Playing panel, queue edits, autoplay, Fade in/out, and an encrypted cache. Optional web-session features such as Friend Activity, follow, and Blend use a pasted sp_dc cookie; internal endpoints are unofficial and can change.</p>
-      <p class="copy__meta copy__meta--note"><span>v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your playback sign-in is kept; sign in once to reconnect Web API.</span></p>
+      <p class="copy__meta copy__meta--note"><span><strong>v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your playback sign-in is kept; sign in once to reconnect Web API.</strong> v0.2.5 fixes a macOS sign-in callback race (delayed or partial callback request), clears stale pending login state after bind errors, and fixes flaky auth tests.</span></p>
       <div class="copy__actions">
         <a class="btn btn--primary btn--lg" href="download/spline-macos-universal.tar.gz" download data-download-main="hero" aria-label="Download Spline for macOS">
           <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
@@ -73,7 +73,7 @@
         <a href="download/spline-windows-x64.zip" download>Windows x64</a>
         <a href="download/spline-linux-x64.tar.gz" download>Linux x64</a>
       </p>
-      <p class="copy__meta"><span>Direct download from spline.ennio.vip</span><span>macOS universal · Windows x64 · Linux x64</span><span>Version 0.2.4</span></p>
+      <p class="copy__meta"><span>Direct download from spline.ennio.vip</span><span>macOS universal · Windows x64 · Linux x64</span><span>Version 0.2.5</span></p>
     </div>
 
     <a class="hero__cue" href="#interface">
@@ -104,7 +104,7 @@
           <div><dt>Audio</dt><dd>6-band EQ · normalize · gapless · Fade in/out</dd></div>
           <div><dt>Account</dt><dd>OAuth PKCE · separate Web API + playback clients · optional sp_dc cookie (user features)</dd></div>
           <div><dt>Theme</dt><dd>Dark and light from <code>theme/color.ini</code></dd></div>
-          <div><dt>Status</dt><dd>v0.2.4 · Web API re-login required (old client ID blocked) · native desktop app + Spicetify option</dd></div>
+          <div><dt>Status</dt><dd>v0.2.5 · Web API re-login required (old client ID blocked) · native desktop app + Spicetify option</dd></div>
         </dl>
       </div>
 
@@ -451,7 +451,7 @@
       <div class="download__slab">
         <div class="download__lead">
           <h2 id="download-title">Download Spline for your desktop.</h2>
-          <p>Spline is one standalone native Rust app per platform. The v0.2.4 builds keep the same direct file names on spline.ennio.vip: macOS universal, Windows x64, and Linux x64. Android is an optional, unverified workflow job. No account, email, or sign-up is needed to download. v0.2.4 fixes the permanent 429 root cause: Spotify blocks the old desktop client ID on Web API. Web API now uses a separate public client; your playback sign-in is kept, and you sign in once to reconnect Web API.</p>
+          <p>Spline is one standalone native Rust app per platform. The v0.2.5 builds keep the same direct file names on spline.ennio.vip: macOS universal, Windows x64, and Linux x64. Android is an optional, unverified workflow job. No account, email, or sign-up is needed to download. v0.2.4 fixed the permanent 429 root cause: Spotify blocks the old desktop client ID on Web API, so Web API uses a separate public client, playback sign-in is kept, and you sign in once to reconnect Web API. v0.2.5 fixes a macOS sign-in callback race (delayed or partial callback request), clears stale pending login state after bind errors, and fixes flaky auth tests.</p>
           <div class="download__actions">
             <a class="btn btn--ink btn--lg" href="download/spline-macos-universal.tar.gz" download data-download-main="download" aria-label="Download Spline for macOS">
               <svg class="ico" aria-hidden="true"><use href="#i-download"/></svg>
@@ -464,18 +464,18 @@
             <a href="download/spline-windows-x64.zip" download>Windows x64</a>
             <a href="download/spline-linux-x64.tar.gz" download>Linux x64</a>
           </p>
-          <p class="download__note">Direct download · macOS universal · Windows x64 · Linux x64 · v0.2.4</p>
+          <p class="download__note">Direct download · macOS universal · Windows x64 · Linux x64 · v0.2.5</p>
           <p class="download__sub"><a class="link-ink" href="https://github.com/EnnioMrk/spline/releases/latest">Release notes on GitHub</a></p>
-          <p class="download__sub">SHA-256 checksums for all three v0.2.4 files are in <a class="link-ink" href="download/SHA256SUMS" download>download/SHA256SUMS</a>.</p>
+          <p class="download__sub">v0.2.5 keeps the same file names. The size labels and SHA-256 checksum file are refreshed once the v0.2.5 CI files replace the v0.2.4 files; until then the old v0.2.4 SHA256SUMS is still in place.</p>
         </div>
 
         <div class="titleblock">
-          <div class="titleblock__head"><span>Spline / Client</span><span>Version 0.2.4</span></div>
+          <div class="titleblock__head"><span>Spline / Client</span><span>Version 0.2.5</span></div>
           <dl>
-            <div><dt>macOS</dt><dd><a class="file" href="download/spline-macos-universal.tar.gz" download>download/spline-macos-universal.tar.gz</a><br><span class="meta">Universal build (Apple silicon + Intel) · <span data-file-size="download/spline-macos-universal.tar.gz">21.9 MB (22,979,404 bytes) · direct download</span></span></dd></div>
-            <div><dt>Windows</dt><dd><a class="file" href="download/spline-windows-x64.zip" download>download/spline-windows-x64.zip</a><br><span class="meta">x64 build with <code>spline.exe</code> · <span data-file-size="download/spline-windows-x64.zip">11.5 MB (12,075,005 bytes) · direct download</span></span></dd></div>
-            <div><dt>Linux</dt><dd><a class="file" href="download/spline-linux-x64.tar.gz" download>download/spline-linux-x64.tar.gz</a><br><span class="meta">x64 build with <code>spline</code> · <span data-file-size="download/spline-linux-x64.tar.gz">13.3 MB (13,954,337 bytes) · direct download</span></span></dd></div>
-            <div><dt>SHA-256</dt><dd><a class="file" href="download/SHA256SUMS" download>download/SHA256SUMS</a><br><span class="meta">SHA-256 hashes for the three v0.2.4 files (275 bytes)</span></dd></div>
+            <div><dt>macOS</dt><dd><a class="file" href="download/spline-macos-universal.tar.gz" download>download/spline-macos-universal.tar.gz</a><br><span class="meta">Universal build (Apple silicon + Intel) · <span data-file-size="download/spline-macos-universal.tar.gz">size refreshed after v0.2.5 CI attach</span></span></dd></div>
+            <div><dt>Windows</dt><dd><a class="file" href="download/spline-windows-x64.zip" download>download/spline-windows-x64.zip</a><br><span class="meta">x64 build with <code>spline.exe</code> · <span data-file-size="download/spline-windows-x64.zip">size refreshed after v0.2.5 CI attach</span></span></dd></div>
+            <div><dt>Linux</dt><dd><a class="file" href="download/spline-linux-x64.tar.gz" download>download/spline-linux-x64.tar.gz</a><br><span class="meta">x64 build with <code>spline</code> · <span data-file-size="download/spline-linux-x64.tar.gz">size refreshed after v0.2.5 CI attach</span></span></dd></div>
+            <div><dt>SHA-256</dt><dd><a class="file" href="download/SHA256SUMS" download>download/SHA256SUMS</a><br><span class="meta">v0.2.5 hashes · v0.2.4 SHA256SUMS until refreshed after CI attach</span></dd></div>
             <div><dt>Android</dt><dd><span class="file">Optional workflow job</span><br><span class="meta">Gated by the ENABLE_ANDROID variable · unverified</span></dd></div>
             <div><dt>Release notes</dt><dd><a href="https://github.com/EnnioMrk/spline/releases/latest">EnnioMrk/spline releases</a><br><span class="meta">Changes and source notes (secondary)</span></dd></div>
             <div><dt>Install notes</dt><dd><a href="INSTALL.md">INSTALL.md</a> · requirements, OAuth setup, sp_dc steps, troubleshooting, tested scope</dd></div>
@@ -495,7 +495,7 @@
         <h2 id="install-title">Connect Spotify and play.</h2>
         <p class="sec-ref" aria-hidden="true">Spline / Start</p>
       </div>
-      <p class="lede lede--narrow">Spline opens on a sign-in gate. Connect your Spotify account in the browser, then the app loads your profile, Home, Browse, library, and playlists. v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your playback sign-in is kept; sign in once to reconnect Web API. In-app streaming uses librespot and needs Spotify Premium. With <code>SPLINE_SPOTIFY_STREAMING=0</code>, playback controls target another active Spotify Connect device. Optional user-scoped features use a pasted sp_dc web cookie in Settings &gt; Account &gt; Advanced account.</p>
+      <p class="lede lede--narrow">Spline opens on a sign-in gate. Connect your Spotify account in the browser, then the app loads your profile, Home, Browse, library, and playlists. v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your playback sign-in is kept; sign in once to reconnect Web API. v0.2.5 fixes a macOS sign-in callback race (delayed or partial callback request) and clears stale pending login state after bind errors. In-app streaming uses librespot and needs Spotify Premium. With <code>SPLINE_SPOTIFY_STREAMING=0</code>, playback controls target another active Spotify Connect device. Optional user-scoped features use a pasted sp_dc web cookie in Settings &gt; Account &gt; Advanced account.</p>
 
       <ol class="flow">
         <li class="flow__step">
@@ -509,7 +509,7 @@
           <span class="step__num" aria-hidden="true">2</span>
           <div class="flow__body">
             <h3>Connect your Spotify account.</h3>
-            <p>Choose Connect Spotify. The browser opens the Spotify consent page. Fresh installs run two consent steps (playback then Web API) and return to the local loopbacks <code>http://127.0.0.1:8989/login</code> (playback) and <code>http://127.0.0.1:8989/ncspot_login</code> (Web API). On upgrade, an old token is kept for playback and one <code>/ncspot_login</code> sign-in reconnects Web API. Defaults use two public PKCE clients: NCSPOT for Web API and the desktop client for playback. A custom Spotify Developer app must register the exact redirect URI, or set <code>SPLINE_SPOTIFY_REDIRECT_URI</code> (and optionally <code>SPLINE_SPOTIFY_STREAMING_REDIRECT_URI</code>) along with the matching client ID variables before launch.</p>
+            <p>Choose Connect Spotify. The browser opens the Spotify consent page. Fresh installs run two consent steps (playback then Web API) and return to the local loopbacks <code>http://127.0.0.1:8989/login</code> (playback) and <code>http://127.0.0.1:8989/ncspot_login</code> (Web API). The callback listener reads the full request headers on a blocking stream, so a delayed or partial browser callback is accepted. On upgrade, an old token is kept for playback and one <code>/ncspot_login</code> sign-in reconnects Web API. Defaults use two public PKCE clients: NCSPOT for Web API and the desktop client for playback. A custom Spotify Developer app must register the exact redirect URI, or set <code>SPLINE_SPOTIFY_REDIRECT_URI</code> (and optionally <code>SPLINE_SPOTIFY_STREAMING_REDIRECT_URI</code>) along with the matching client ID variables before launch.</p>
           </div>
         </li>
         <li class="flow__step">
