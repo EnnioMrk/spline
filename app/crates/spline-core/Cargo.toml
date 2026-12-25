@@ -46,6 +46,7 @@ streaming = [
     "dep:librespot-metadata",
     "dep:http",
     "dep:tokio",
+    "dep:rodio",
 ]
 # Local file playback (symphonia decode + rodio/cpal output).
 local-audio = ["dep:rodio"]

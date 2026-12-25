@@ -315,15 +315,16 @@ impl SplineApp {
             // Inline edit mode for owned playlists.
             let name_rect =
                 Rect::from_min_size(pos2(text_x, hero_top + 2.0), vec2(text_w.min(560.0), 40.0));
+            let name_input_rect = name_rect.shrink2(vec2(12.0, 0.0));
             ui.put(
-                name_rect,
-                egui::TextEdit::singleline(edit_name)
-                    .id(egui::Id::new("col-edit-name"))
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::symmetric(12, 8))
-                    .font(fonts::body(20.0))
-                    .text_color(ui::c(self.theme.text))
-                    .desired_width(name_rect.width()),
+                name_input_rect,
+                ui::singleline_input(
+                    edit_name,
+                    egui::Id::new("col-edit-name"),
+                    fonts::body(20.0),
+                    ui::c(self.theme.text),
+                )
+                .desired_width(name_input_rect.width()),
             );
             if self.collection_edit_focus {
                 ui.memory_mut(|m| m.request_focus(egui::Id::new("col-edit-name")));
@@ -332,20 +333,21 @@ impl SplineApp {
             let desc_rect =
                 Rect::from_min_size(pos2(text_x, hero_top + 50.0), vec2(text_w.min(560.0), 30.0));
             p.rect_filled(desc_rect, ui::corner(8.0), ui::c(self.theme.fill));
+            let desc_input_rect = desc_rect.shrink2(vec2(8.0, 2.0));
             ui.put(
-                desc_rect.shrink2(vec2(8.0, 2.0)),
-                egui::TextEdit::singleline(edit_desc)
-                    .id(egui::Id::new("col-edit-desc"))
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::symmetric(4, 4))
-                    .font(fonts::body(13.0))
-                    .text_color(ui::c(self.theme.text))
-                    .hint_text(
-                        egui::RichText::new("Add an optional description")
-                            .color(ui::c(self.theme.text_3))
-                            .font(fonts::body(13.0)),
-                    )
-                    .desired_width(desc_rect.width() - 16.0),
+                desc_input_rect,
+                ui::singleline_input(
+                    edit_desc,
+                    egui::Id::new("col-edit-desc"),
+                    fonts::body(13.0),
+                    ui::c(self.theme.text),
+                )
+                .hint_text(
+                    egui::RichText::new("Add an optional description")
+                        .color(ui::c(self.theme.text_3))
+                        .font(fonts::body(13.0)),
+                )
+                .desired_width(desc_input_rect.width()),
             );
             let btn_y = hero_top + 88.0;
             let save = Rect::from_min_size(pos2(text_x, btn_y), vec2(76.0, 32.0));
@@ -811,18 +813,18 @@ impl SplineApp {
             };
             ui.put(
                 input_rect,
-                egui::TextEdit::singleline(&mut self.collection_query)
-                    .id(egui::Id::new("col-search"))
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::symmetric(0, 4))
-                    .font(fonts::body(14.0))
-                    .text_color(ui::c(self.theme.text))
-                    .hint_text(
-                        egui::RichText::new(placeholder)
-                            .color(ui::c(self.theme.text_2))
-                            .font(fonts::body(14.0)),
-                    )
-                    .desired_width(input_rect.width()),
+                ui::singleline_input(
+                    &mut self.collection_query,
+                    egui::Id::new("col-search"),
+                    fonts::body(14.0),
+                    ui::c(self.theme.text),
+                )
+                .hint_text(
+                    egui::RichText::new(placeholder)
+                        .color(ui::c(self.theme.text_2))
+                        .font(fonts::body(14.0)),
+                )
+                .desired_width(input_rect.width()),
             );
         }
 
@@ -1467,50 +1469,30 @@ impl SplineApp {
         page: Rect,
         message: &str,
     ) {
-        let center = page.center();
-        let icon = Rect::from_center_size(pos2(center.x, center.y - 64.0), vec2(62.0, 62.0));
-        painter.circle_filled(icon.center(), 31.0, ui::c(self.theme.elevated));
         let not_found = message.to_lowercase().contains("not found");
-        ui::icon_center(
+        let clicked = ui::centered_error_block(
+            ui,
             painter,
-            icon,
+            page,
             if not_found {
                 egui_phosphor::regular::MUSIC_NOTES
             } else {
                 egui_phosphor::regular::WARNING_CIRCLE
             },
-            26.0,
-            ui::c(self.theme.text_2),
-        );
-        painter.text(
-            pos2(center.x, center.y - 12.0),
-            egui::Align2::CENTER_CENTER,
             if not_found {
                 "Playlist not found"
             } else {
                 "Could not load this page"
             },
-            fonts::semibold(22.0),
-            ui::c(self.theme.text),
-        );
-        ui::wrap_centered(
-            painter,
-            Rect::from_center_size(pos2(center.x, center.y + 18.0), vec2(420.0, 40.0)),
             message,
-            fonts::body(13.5),
-            ui::c(self.theme.text_3),
-        );
-        let btn = Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(104.0, 36.0));
-        let resp = ui.interact(btn, egui::Id::new("col-retry"), Sense::click());
-        painter.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.accent));
-        ui::text_center(
-            painter,
-            btn,
             if not_found { "Go Home" } else { "Try again" },
-            fonts::body(13.0),
-            ui::c(self.theme.btn_text),
+            egui::Id::new("col-retry"),
+            &self.theme,
+            fonts::semibold(22.0),
+            fonts::body(13.5),
+            420.0,
         );
-        if resp.clicked() {
+        if clicked {
             if not_found {
                 self.navigate(Route::Home);
             } else {
@@ -1527,6 +1509,7 @@ impl SplineApp {
         page: Rect,
         now: f64,
     ) {
+        painter.rect_filled(page, egui::CornerRadius::ZERO, ui::c(self.theme.surface));
         let base = ui::c(self.theme.panel);
         let left = page.left() + 24.0;
         let top = page.top() + 24.0;

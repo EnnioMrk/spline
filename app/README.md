@@ -30,6 +30,9 @@ cargo run -p spline-app -- --demo  # bundled demo library, no account
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
+On macOS, CI packages the universal binary as `Spline.app` so Finder users
+open a normal app bundle and no Terminal window appears. The raw binary lives
+inside the bundle at `Spline.app/Contents/MacOS/spline`.
 
 ## System dependencies
 
@@ -60,7 +63,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 253 tests.
+The test suite has 264 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -79,17 +82,27 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 The current set has 158 PNGs in `docs/screenshots/` (156 recaptured from the
-v0.2.7 release binary plus 2 harness PNGs).
+v0.2.8 release binary plus 2 harness PNGs).
 
 **v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your
-playback sign-in is kept; sign in once to reconnect Web API.** v0.2.7 fixes
-playback (local librespot engine play, no “Device not found” device transfer;
-crash-hardened startup/shutdown; local controls), makes library parsing
-null-tolerant, centers and autofocuses a faster search (160 ms debounce,
-latest-wins queue), and loads left-rail playlists on every route. Live macOS
-audio/CoreAudio, real Connect registration, and real Spotify search
-latency/shapes are untested in this sandbox; an in-flight search request
-cannot be cancelled.
+playback sign-in is kept; sign in once to reconnect Web API.** v0.2.8 fixes
+macOS playback crashes with a safe rodio/cpal default-config audio sink
+(`SplineSink`, no preflight/open-drop scan), makes search native-like and
+user-authenticated (user-token `searchDesktop` when an sp_dc token exists,
+else Web API `/search` with user OAuth; no anonymous `searchDesktop`; 60 s
+cache; 429 no fallback; 30 s cookie cooldown), fixes search error/button
+overflow, opaque loading bleed, centered single-line inputs, wheel axis
+routing, and settings/overlay blurred backdrops, and ships macOS as
+`Spline.app` (no Terminal window). Live macOS audio/CoreAudio, `Spline.app`
+Finder launch/Gatekeeper, and real sp_dc search/429 are untested in this
+sandbox; an in-flight search request cannot be cancelled.
+
+**macOS release packages are `Spline.app` inside
+`spline-macos-universal.tar.gz`.** Extract, drag `Spline.app` to Applications,
+and open it (no Terminal window). It is unsigned: right-click Open on first
+launch, or run `xattr -dr com.apple.quarantine /Applications/Spline.app` (or
+`~/Downloads/Spline.app`). Do not double-click a raw `spline` file on macOS;
+Finder opens Terminal for it.
 
 ## Features
 
@@ -101,13 +114,22 @@ cannot be cancelled.
   cleared stale pending login state on bind errors.
 - Search overlay with a translucent blurred backdrop (shell stays full
   opacity, rail stays sharp, only search bar/results island are opaque),
-  centered autofocused input, 160 ms debounce, visible previous results, and
-  a latest-wins worker queue.
+  centered autofocused input, 160 ms debounce, visible previous results, a
+  latest-wins worker queue, fixed error/no-results layout (Try again fits the
+  island), and native-like user-authenticated search: user-token
+  `searchDesktop` with an sp_dc token, else Web API `/search` with user OAuth,
+  never anonymous `searchDesktop`.
 - Left rail playlists load on every route from cached/partial library data
   with wheel + inertia scrolling and placeholder covers.
 - Local librespot playback and controls (`play_uri`, play/pause/resume, next,
-  back, seek, volume, shuffle, repeat, queue) with ordered shutdown, panic
-  guards, and audio-output preflight; clear errors instead of crashes.
+  back, seek, volume, shuffle, repeat, queue) through one safe rodio/cpal
+  default-config audio sink (`audio_output.rs`, `SplineSink`; no preflight or
+  `supported_output_configs` scan), ordered shutdown, panic guards, and clear
+  errors instead of crashes.
+- Single-line inputs are vertically centered; vertical wheel scrolls the page,
+  shelves scroll horizontally with shift+wheel, horizontal trackpad, or drag;
+  settings and overlays use a blurred dimmed backdrop while the shell stays
+  visible; loading states are opaque to stop content bleed.
 - Null-tolerant wire parsing and resilient playlist/track/album lists (one
   bad item is skipped instead of failing the whole list).
 - Home mixes and shelves, search overlay with 9 filters (All, Songs, Artists,
@@ -217,8 +239,9 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 - `SPLINE_COVER_CACHE=/path/to/covers` (cover disk cache folder; default
   `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers`, bounded to 128
   files and 32 MiB; failed covers stay placeholders until restart)
-- `SPLINE_INTERNAL_SEARCH=0` (force Web API track search; default uses
-  internal `searchDesktop` with a 60 s cache and Web API fallback)
+- `SPLINE_INTERNAL_SEARCH=0` (disable internal search and force Web API search
+  with the user OAuth token; default uses user-token `searchDesktop` when an
+  sp_dc token exists with a 60 s cache)
 - `SPLINE_SPOTIFY_STORE=/path/to/store.json` (secret store path for tests;
   default `$XDG_CONFIG_HOME/spline/secure-store.json` or
   `~/.config/spline/secure-store.json`, mode 0600)

@@ -13,6 +13,66 @@ pub(crate) const SEARCH_DEBOUNCE_SECS: f64 = 0.16;
 /// Stable id of the search text input.
 pub(crate) const SEARCH_INPUT_ID: &str = "search-input";
 
+/// Height of the 5-row skeleton body.
+pub(crate) const SEARCH_LOADING_BODY_HEIGHT: f32 = 8.0 + 5.0 * 64.0 + 4.0 * 6.0 + 14.0;
+
+/// Fixed vertical space of the error block without the wrapped message:
+/// top pad 14 + icon 22 + gap 8 + title 18 + gap 6 + gap 12 + button 36 +
+/// bottom pad 14.
+const SEARCH_ERROR_FIXED_HEIGHT: f32 = 14.0 + 22.0 + 8.0 + 18.0 + 6.0 + 12.0 + 36.0 + 14.0;
+/// Fixed vertical space of the empty/no-results block without the message:
+/// top pad 14 + icon 22 + gap 8 + title 20 + gap 6 + bottom pad 14.
+const SEARCH_EMPTY_FIXED_HEIGHT: f32 = 14.0 + 22.0 + 8.0 + 20.0 + 6.0 + 14.0;
+
+/// Vertical layout of the search error or no-results body.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SearchMessageLayout {
+    pub body_height: f32,
+    pub desc_height: f32,
+    pub desc_rows: usize,
+}
+
+/// Measure the message body and fit wrapped text inside `available_body`.
+pub(crate) fn search_message_layout(
+    ui: &egui::Ui,
+    width: f32,
+    available_body: f32,
+    desc: &str,
+    font: egui::FontId,
+    has_button: bool,
+) -> SearchMessageLayout {
+    let fixed = if has_button {
+        SEARCH_ERROR_FIXED_HEIGHT
+    } else {
+        SEARCH_EMPTY_FIXED_HEIGHT
+    };
+    let avail = available_body.max(0.0);
+    let text_w = (width - 48.0).max(40.0);
+    let painter = ui.painter();
+    let max_desc_h = (avail - fixed).max(0.0);
+    let full_h = ui::wrapped_height(painter, desc, font.clone(), text_w, 4);
+    if full_h <= max_desc_h + 0.01 {
+        SearchMessageLayout {
+            body_height: fixed + full_h,
+            desc_height: full_h,
+            desc_rows: 4,
+        }
+    } else {
+        let line_h = ui::wrapped_height(painter, "Ag", font.clone(), text_w, 1).max(12.0);
+        let rows = ((max_desc_h / line_h).floor() as usize).min(4);
+        let desc_height = if rows == 0 {
+            0.0
+        } else {
+            ui::wrapped_height(painter, desc, font, text_w, rows).min(max_desc_h)
+        };
+        SearchMessageLayout {
+            body_height: (fixed + desc_height).min(avail),
+            desc_height,
+            desc_rows: rows,
+        }
+    }
+}
+
 /// Compute the text input rect inside the search bar.
 pub(crate) fn search_input_rect(bar_rect: Rect) -> Rect {
     Rect::from_min_max(
@@ -48,12 +108,7 @@ pub(crate) fn show_search_input(
     text_color: Color32,
     hint_color: Color32,
 ) -> egui::widgets::text_edit::TextEditOutput {
-    let edit = egui::TextEdit::singleline(query)
-        .id(id)
-        .frame(egui::Frame::NONE)
-        .align(egui::Align2::LEFT_CENTER)
-        .font(fonts::body(16.0))
-        .text_color(text_color)
+    let edit = ui::singleline_input(query, id, fonts::body(16.0), text_color)
         .hint_text(
             egui::RichText::new("What do you want to listen to?")
                 .color(hint_color)
@@ -271,7 +326,45 @@ impl SplineApp {
         let filter_h = filter_pills
             .last()
             .map_or(48.0, |(_, r)| r.bottom() - island_rect.top() + 12.0);
-        let body_h = if show_history {
+        let available_body = (max_h - filter_h).max(0.0);
+        let error_display = show_error.then(|| {
+            format_error_message(
+                self.search_error.as_deref().unwrap_or_default(),
+                self.backend.rate_limit_hold(),
+                self.backend.rate_limit_remaining_secs(),
+            )
+        });
+        let error_layout = error_display.as_deref().map(|display| {
+            search_message_layout(
+                ui,
+                island_rect.width(),
+                available_body,
+                display,
+                fonts::body(12.5),
+                true,
+            )
+        });
+        let no_results_warning = self
+            .search_results
+            .as_ref()
+            .and_then(|r| r.partial_warning.clone());
+        let no_results_desc = no_results_warning
+            .clone()
+            .unwrap_or_else(|| "Check the spelling or try a different search.".to_string());
+        let empty_layout =
+            if !show_history && !show_loading && !show_error && results_items.is_empty() {
+                Some(search_message_layout(
+                    ui,
+                    island_rect.width(),
+                    available_body,
+                    &no_results_desc,
+                    fonts::body(13.0),
+                    false,
+                ))
+            } else {
+                None
+            };
+        let island_h = if show_history {
             let queries = snap.search_history.recent_queries.len();
             let items = snap.search_history.recent_items.len();
             if queries == 0 && items == 0 {
@@ -288,11 +381,11 @@ impl SplineApp {
                 h + 14.0
             }
         } else if show_loading {
-            8.0 + 5.0 * 64.0 + 4.0 * 6.0 + 14.0
-        } else if show_error {
-            160.0
-        } else if results_items.is_empty() {
-            140.0
+            filter_h + SEARCH_LOADING_BODY_HEIGHT
+        } else if let Some(layout) = &error_layout {
+            filter_h + layout.body_height
+        } else if let Some(layout) = &empty_layout {
+            filter_h + layout.body_height
         } else {
             filter_h
                 + self
@@ -309,7 +402,7 @@ impl SplineApp {
                     + 22.0)
                     .min(max_h - filter_h)
         };
-        island_rect.set_height(body_h.min(max_h));
+        island_rect.set_height(island_h.min(max_h));
         let island_clip = painter.with_clip_rect(island_rect);
         let p = &island_clip;
         p.rect_filled(island_rect, ui::corner(8.0), ui::scale_alpha(bg, alpha));
@@ -416,10 +509,18 @@ impl SplineApp {
             );
             if show_loading {
                 self.paint_search_skeleton(p, body, now);
-            } else if show_error {
-                self.paint_search_error(ui, p, body);
-            } else if results_items.is_empty() {
-                self.paint_search_no_results(ui, p, body, &q);
+            } else if let (Some(display), Some(layout)) = (error_display.as_deref(), error_layout) {
+                self.paint_search_error(ui, p, body, display, layout);
+            } else if let Some(layout) = empty_layout {
+                self.paint_search_no_results(
+                    ui,
+                    p,
+                    body,
+                    &q,
+                    no_results_warning.as_deref(),
+                    &no_results_desc,
+                    layout,
+                );
             } else {
                 self.paint_search_results(ui, p, body, &results_items, snap, now);
             }
@@ -1032,48 +1133,53 @@ impl SplineApp {
         ]
     }
 
-    fn paint_search_error(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, body: Rect) {
+    fn paint_search_error(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        body: Rect,
+        display: &str,
+        layout: SearchMessageLayout,
+    ) {
         let rate_hold = self.backend.rate_limit_hold();
         let remaining = self.backend.rate_limit_remaining_secs();
-        let display = format_error_message(
-            self.search_error.as_deref().unwrap_or_default(),
-            rate_hold,
-            remaining,
-        );
         let retry_label = retry_button_label("Try again", rate_hold, remaining);
-        let center = body.center();
-        let top = center.y - 45.5;
+        let center_x = body.center().x;
+        let mut y = body.top() + 14.0;
         ui::icon_center(
             painter,
-            Rect::from_min_size(pos2(center.x - 11.0, top), vec2(22.0, 22.0)),
+            Rect::from_center_size(pos2(center_x, y + 11.0), vec2(22.0, 22.0)),
             egui_phosphor::regular::WARNING,
             22.0,
             ui::c(self.theme.text_3),
         );
+        y += 22.0 + 8.0;
         ui::text_center(
             painter,
-            Rect::from_min_size(
-                pos2(body.left() + 16.0, top + 30.0),
-                vec2(body.width() - 32.0, 18.0),
-            ),
+            Rect::from_min_size(pos2(body.left() + 16.0, y), vec2(body.width() - 32.0, 18.0)),
             "Search is not available right now",
             fonts::medium(14.0),
             ui::c(self.theme.text),
         );
-        ui::wrap_centered(
-            painter,
-            Rect::from_min_size(
-                pos2(body.left() + 24.0, top + 52.0),
-                vec2(body.width() - 48.0, 32.0),
-            ),
-            &display,
-            fonts::body(12.5),
-            ui::c(self.theme.text_3),
-        );
-        let btn = Rect::from_center_size(
-            pos2(center.x, top + 30.0 + 18.0 + 10.0 + 18.0),
-            vec2(132.0, 36.0),
-        );
+        y += 18.0 + 6.0;
+        if layout.desc_rows > 0 && layout.desc_height > 0.0 {
+            ui::wrap_centered_rows(
+                painter,
+                Rect::from_min_size(
+                    pos2(body.left() + 24.0, y),
+                    vec2(body.width() - 48.0, layout.desc_height),
+                ),
+                display,
+                fonts::body(12.5),
+                ui::c(self.theme.text_3),
+                layout.desc_rows,
+            );
+        }
+        y += layout.desc_height + 12.0;
+        let max_btn_w = (body.width() - 32.0).max(60.0);
+        let btn_w = (ui::text_width(ui, &retry_label, fonts::body(13.0)) + 52.0).min(max_btn_w);
+        let btn_top = y.min((body.bottom() - 36.0 - 14.0).max(body.top() + 14.0));
+        let btn = Rect::from_min_size(pos2(center_x - btn_w / 2.0, btn_top), vec2(btn_w, 36.0));
         let resp = ui
             .interact(btn, egui::Id::new("search-retry"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1116,66 +1222,68 @@ impl SplineApp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_search_no_results(
         &mut self,
-        ui: &mut egui::Ui,
+        _ui: &mut egui::Ui,
         painter: &egui::Painter,
         body: Rect,
         q: &str,
+        warning: Option<&str>,
+        desc: &str,
+        layout: SearchMessageLayout,
     ) {
-        let center = body.center();
-        let top = center.y - 31.0;
-        let warning = self
-            .search_results
-            .as_ref()
-            .and_then(|r| r.partial_warning.clone());
-        let (icon, title, desc) = if let Some(w) = warning {
+        let (icon, title) = if warning.is_some() {
             (
                 egui_phosphor::regular::WARNING_CIRCLE,
                 "This search filter is unavailable".to_string(),
-                w,
             )
         } else {
             (
                 egui_phosphor::regular::MAGNIFYING_GLASS_MINUS,
                 format!("No results for \"{q}\""),
-                "Check the spelling or try a different search.".to_string(),
             )
         };
+        let center_x = body.center().x;
+        let mut y = body.top() + 14.0;
         ui::icon_center(
             painter,
-            Rect::from_min_size(pos2(center.x - 11.0, top), vec2(22.0, 22.0)),
+            Rect::from_center_size(pos2(center_x, y + 11.0), vec2(22.0, 22.0)),
             icon,
             22.0,
             ui::c(self.theme.text_3),
         );
+        y += 22.0 + 8.0;
         ui::text_center(
             painter,
-            Rect::from_min_size(
-                pos2(body.left() + 16.0, top + 30.0),
-                vec2(body.width() - 32.0, 18.0),
-            ),
+            Rect::from_min_size(pos2(body.left() + 16.0, y), vec2(body.width() - 32.0, 20.0)),
             &title,
             fonts::medium(14.0),
             ui::c(self.theme.text),
         );
-        ui::text_center(
-            painter,
-            Rect::from_min_size(
-                pos2(body.left() + 16.0, top + 48.0),
-                vec2(body.width() - 32.0, 16.0),
-            ),
-            &desc,
-            fonts::body(13.0),
-            ui::c(self.theme.text_3),
-        );
-        let _ = ui;
+        y += 20.0 + 6.0;
+        if layout.desc_rows > 0 && layout.desc_height > 0.0 {
+            ui::wrap_centered_rows(
+                painter,
+                Rect::from_min_size(
+                    pos2(body.left() + 24.0, y),
+                    vec2(body.width() - 48.0, layout.desc_height),
+                ),
+                desc,
+                fonts::body(13.0),
+                ui::c(self.theme.text_3),
+                layout.desc_rows,
+            );
+        }
     }
 
     fn paint_search_skeleton(&self, painter: &egui::Painter, body: Rect, now: f64) {
         let base = ui::c(self.theme.elevated);
         for i in 0..5 {
             let y = body.top() + 8.0 + i as f32 * (64.0 + 6.0);
+            if y + 64.0 > body.bottom() + 1.0 {
+                break;
+            }
             let cover = Rect::from_min_size(
                 pos2(body.left() + 14.0, y + (64.0 - 56.0) / 2.0),
                 vec2(56.0, 56.0),
@@ -1256,6 +1364,51 @@ mod tests {
         });
         output.textures_delta.clear();
         frame.expect("input frame")
+    }
+
+    #[test]
+    fn search_error_layout_fits_inside_island_at_1440_1024_and_narrow() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let message = "Spotify rate limit — retry in 59s. Search failed. Check your connection and try again.";
+        for (width, available) in [
+            (660.0, 414.0),
+            (660.0, 300.0),
+            (360.0, 300.0),
+            (320.0, 180.0),
+        ] {
+            let mut layout = None;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    layout = Some(search_message_layout(
+                        ui,
+                        width,
+                        available,
+                        message,
+                        fonts::body(12.5),
+                        true,
+                    ));
+                },
+            );
+            output.textures_delta.clear();
+            let layout = layout.expect("layout");
+            assert!(
+                layout.body_height <= available + 0.01,
+                "width={width} available={available} layout={layout:?}"
+            );
+            assert!(layout.desc_rows <= 4);
+            // Button bottom: top pad 14 + icon 22 + gap 8 + title 18 + gap 6
+            // + message + gap 12 + button 36.
+            let button_bottom = 116.0 + layout.desc_height;
+            assert!(
+                button_bottom <= layout.body_height + 0.01,
+                "button overflow: width={width} available={available} layout={layout:?}"
+            );
+        }
     }
 
     #[test]

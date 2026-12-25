@@ -28,9 +28,24 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 > device transfer; crash-hardened startup/shutdown; local controls), makes
 > library parsing null-tolerant, centers and autofocuses a faster search
 > (160 ms debounce, latest-wins queue), and loads left-rail playlists on every
-> route. Live macOS/CoreAudio audio, real Connect registration, and real
-> Spotify search latency/shapes are untested in this sandbox; an in-flight
-> search request cannot be cancelled.
+> route. v0.2.8 fixes macOS playback crashes with a safe rodio/cpal default-config
+> audio sink (`SplineSink`, no preflight/open-drop scan) and makes search
+> native-like and user-authenticated: non-user filters use user-token
+> `searchDesktop` when an sp_dc token exists, else Web API `/search` with the
+> user OAuth token, never anonymous `searchDesktop`; 429 keeps the gate armed
+> with no fallback and a rejected cookie has a 30 s cooldown. v0.2.8 also fixes
+> search error/button overflow, opaque loading bleed, input centering, wheel
+> axis routing, and settings/overlay blurred backdrops. Live
+> macOS/CoreAudio audio, `Spline.app` Finder launch/Gatekeeper, and real sp_dc
+> search/429 behavior are untested in this sandbox; an in-flight search
+> request cannot be cancelled.
+>
+> **macOS downloads are now `Spline.app`** (inside `spline-macos-universal.tar.gz`).
+> Extract, drag `Spline.app` to Applications, and open it like a normal app:
+> no Terminal window opens. The app is unsigned; on first launch right-click
+> `Spline.app` and choose Open, or run
+> `xattr -dr com.apple.quarantine /Applications/Spline.app`. Do not
+> double-click a raw `spline` file on macOS; Finder opens Terminal for it.
 
 ## Two deliverables
 
@@ -118,7 +133,7 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 
 | Platform | Status | Release asset |
 | --- | --- | --- |
-| macOS (Apple silicon + Intel, universal) | Built by CI | `spline-universal-apple-darwin.tar.gz` (`spline`) |
+| macOS (Apple silicon + Intel, universal) | Built by CI | `spline-universal-apple-darwin.tar.gz` (`Spline.app` bundle) |
 | Windows x64 | Built by CI | `spline-x86_64-pc-windows-msvc.zip` (`spline.exe`) |
 | Linux x64 | Built by CI | `spline-x86_64-unknown-linux-gnu.tar.gz` (`spline`) |
 | Android | Optional CI job, unverified | `spline-android` workflow artifact |
@@ -132,15 +147,25 @@ run on macOS or Windows in the build sandbox.
 Get the latest release from <https://github.com/EnnioMrk/spline/releases/latest>
 or the website <https://spline.ennio.vip/>.
 
-- **macOS / Linux:** extract the `.tar.gz` and run `spline`.
+- **macOS:** extract `spline-macos-universal.tar.gz` (CI asset
+  `spline-universal-apple-darwin.tar.gz`). It contains `Spline.app`. Drag
+  `Spline.app` to Applications and open it. It opens as a normal app with no
+  Terminal window. The optional CLI inside the bundle is
+  `Spline.app/Contents/MacOS/spline` (for example `--demo`).
+- **Linux:** extract the `.tar.gz` and run `spline` (the CLI binary on Linux).
 - **Windows:** extract the `.zip` and run `spline.exe`.
 - The website serves direct downloads from
   `https://spline.ennio.vip/download/`:
   `spline-macos-universal.tar.gz`, `spline-windows-x64.zip`, and
   `spline-linux-x64.tar.gz`. The GitHub release is the secondary Release notes
   link and holds the same CI assets.
-- The builds are unsigned. macOS Gatekeeper and Windows SmartScreen can ask
-  you to confirm the first launch. See [`site/INSTALL.md`](site/INSTALL.md).
+- The builds are unsigned. **macOS Gatekeeper:** if the first launch is
+  blocked, Control-click or right-click `Spline.app`, choose Open, and confirm
+  (or approve in System Settings > Privacy & Security > Open Anyway). You can
+  also run `xattr -dr com.apple.quarantine /Applications/Spline.app` (or
+  `~/Downloads/Spline.app` if you did not move it). Do this only for a build
+  you trust. **Windows SmartScreen:** choose More info, then Run anyway. See
+  [`site/INSTALL.md`](site/INSTALL.md).
 - Spline opens on a sign-in gate. Choose Connect Spotify. The browser opens
   the Spotify consent page and returns to the local callbacks
   (`http://127.0.0.1:8989/ncspot_login` for Web API, `/login` for playback).
@@ -148,6 +173,16 @@ or the website <https://spline.ennio.vip/>.
   after the old token is kept for playback.
 - **v0.2.4 requires re-login because the old client ID is blocked by Spotify.
   Your playback sign-in is kept; sign in once to reconnect Web API.**
+- v0.2.8 fixes macOS playback crashes with a safe rodio/cpal default-config
+  audio sink (no preflight/open-drop scan; clear engine error instead of
+  crash), uses native-style user-authenticated search (user-token
+  `searchDesktop` with an sp_dc token, else Web API `/search` with user OAuth;
+  no anonymous `searchDesktop`, 60 s cache, 429 no fallback, 30 s cookie
+  cooldown), fixes search error/button overflow, opaque loading bleed, centered
+  single-line inputs, wheel axis routing, and settings/overlay blurred
+  backdrops, and ships macOS as `Spline.app` (no Terminal window). Live macOS
+  audio/CoreAudio, `Spline.app` Finder launch/Gatekeeper, and real sp_dc
+  search/429 are untested in this sandbox.
 - v0.2.7 fixes playback, library parsing, search, and left-rail playlists:
   play_uri plays directly through the local librespot engine (no Web API
   device transfer, so no “Device not found”), local controls use engine
@@ -226,7 +261,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 253 tests.
+The test suite has 264 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -248,7 +283,7 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 
 The current set has 158 PNGs in
 [`app/docs/screenshots/`](app/docs/screenshots/) (156 recaptured from the
-v0.2.7 release binary plus 2 harness PNGs).
+v0.2.8 release binary plus 2 harness PNGs).
 
 ### CI workflows
 
@@ -257,8 +292,11 @@ v0.2.7 release binary plus 2 harness PNGs).
   smoke test on the built binary.
 - [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on a
   `v*` tag. It builds Linux x64, Windows x64, and macOS universal binaries,
-  runs a Linux Xvfb smoke test, uploads the release assets, and publishes a
-  GitHub Release with generated notes.
+  packages macOS as `Spline.app` (with `Info.plist`, `PkgInfo`, optional
+  `Spline.icns`, and the universal binary at `Contents/MacOS/spline`) inside
+  `spline-universal-apple-darwin.tar.gz`, runs a Linux Xvfb smoke test,
+  uploads the release assets, and publishes a GitHub Release with generated
+  notes.
 - The Android job is optional and unverified. It runs only when the repository
   variable `ENABLE_ANDROID` is `true`, and it uses `continue-on-error`.
 
@@ -278,7 +316,7 @@ The app reads these common variables. The full list is in
 | `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` | Override the playback redirect URI. Default `http://127.0.0.1:8989/login`. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. Default `$XDG_CONFIG_HOME/spline/secure-store.json` or `~/.config/spline/secure-store.json`. |
 | `SPLINE_COVER_CACHE` | Cover disk cache folder. Default `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers` (128 files, 32 MiB cap). |
-| `SPLINE_INTERNAL_SEARCH=0` | Force Web API track search. Default uses internal `searchDesktop` with a 60 s cache and Web API fallback. |
+| `SPLINE_INTERNAL_SEARCH=0` | Disable internal search and force Web API `/search` with the user OAuth token. Default uses user-token `searchDesktop` when an sp_dc token exists (60 s cache). |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. Use Web API remote control only. |
 | `SPLINE_SPOTIFY_MARKET` | Spotify market code. Default `US`. |
 | `SPLINE_SPOTIFY_DEVICE_NAME` | Connect device name. Default `Spline`. |
@@ -328,18 +366,22 @@ self-hosted proxies. See [`app/docs/BACKEND.md`](app/docs/BACKEND.md).
   remote-only mode (`SPLINE_SPOTIFY_STREAMING=0`) returns unsupported. The
   queue is not persisted across engine restarts. Play next is append-only on
   the public Web API.
-- **Search:** "All" requests tracks, artists, albums, playlists, shows,
-  episodes, and audiobooks. Track-only search uses the internal `searchDesktop`
-  query by default with a 60 s cache and Web API fallback
-  (`SPLINE_INTERNAL_SEARCH=0` forces Web API). The Users filter uses the
-  internal user search and can fail if that endpoint rotates or is blocked.
-  Public Web API search pages by 10. Search has a 160 ms debounce and a
-  latest-wins worker queue; an in-flight request cannot be cancelled. Real
-  Spotify search latency and response shapes are untested in this sandbox.
+- **Search:** every non-user filter uses one user-token `searchDesktop`
+  request when the sp_dc cookie yields a first-party user token; without it
+  Spline uses Web API `/search` with the user OAuth token. It never sends
+  anonymous `searchDesktop`. Users use internal user search. Results are
+  cached for 60 s. A 429 fails fast without Web API fallback and keeps the
+  shared rate-limit gate armed; a rejected cookie has a 30 s cooldown. Search
+  has a 160 ms debounce and a latest-wins queue; an in-flight request cannot
+  be cancelled. Real sp_dc search/429 behavior and real Spotify search
+  shapes/latency are untested in this sandbox.
 - **Playback:** `play_uri` plays and controls through the local librespot
-  engine (no Web API device transfer). Real macOS/CoreAudio audio output and
-  real Connect registration are untested in this sandbox; startup/shutdown
-  and audio-output failures show an error instead of crashing.
+  engine (no Web API device transfer). `audio_output.rs` opens one
+  rodio/cpal output stream with the device default config (no preflight probe
+  and no `supported_output_configs` scan); `SplineSink` owns the stream for
+  the engine lifetime and failures show a clear error instead of crashing.
+  Real macOS/CoreAudio audio output and real Connect registration are untested
+  in this sandbox.
 - **Playlist delete:** the public Spotify Web API has no true delete for an
   owned playlist. Delete removes it from your library only.
 - **Covers:** remote HTTP/HTTPS cover and artwork URLs load asynchronously

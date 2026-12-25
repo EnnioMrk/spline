@@ -22,6 +22,12 @@ pub enum LibEntry {
     Audiobook(Audiobook),
 }
 
+/// Column count for the library loading skeleton at a given content width.
+pub(crate) fn library_skeleton_columns(width: f32) -> usize {
+    const GAP: f32 = 24.0;
+    (((width + GAP) / (165.0 + GAP)).floor() as usize).max(1)
+}
+
 impl LibEntry {
     fn key(&self) -> String {
         match self {
@@ -137,6 +143,12 @@ impl SplineApp {
                 self.paint_page_error(ui, painter, page, "Could not load your library", &err);
                 return;
             }
+        }
+        // Loading replaces the whole page with a clean opaque skeleton state.
+        // No real header controls or stale entries paint underneath.
+        if self.state_is("loading") || library_loading {
+            self.paint_library_skeleton(p, page, now);
+            return;
         }
 
         // Scroll input over the page.
@@ -350,35 +362,30 @@ impl SplineApp {
             );
             ui.put(
                 input_rect,
-                egui::TextEdit::singleline(&mut self.library_query)
-                    .id(egui::Id::new("lib-search"))
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::symmetric(0, 4))
-                    .font(fonts::body(14.0))
-                    .text_color(ui::c(self.theme.text))
-                    .hint_text(
-                        egui::RichText::new(match self.library_tab {
-                            LibraryTab::Albums => "Search albums",
-                            LibraryTab::Artists => "Search artists",
-                            LibraryTab::Playlists => "Search playlists",
-                            LibraryTab::Shows => "Search shows",
-                            LibraryTab::Audiobooks => "Search audiobooks",
-                            LibraryTab::All => "Search library",
-                        })
-                        .color(ui::c(self.theme.text_2))
-                        .font(fonts::body(14.0)),
-                    )
-                    .desired_width(input_rect.width()),
+                ui::singleline_input(
+                    &mut self.library_query,
+                    egui::Id::new("lib-search"),
+                    fonts::body(14.0),
+                    ui::c(self.theme.text),
+                )
+                .hint_text(
+                    egui::RichText::new(match self.library_tab {
+                        LibraryTab::Albums => "Search albums",
+                        LibraryTab::Artists => "Search artists",
+                        LibraryTab::Playlists => "Search playlists",
+                        LibraryTab::Shows => "Search shows",
+                        LibraryTab::Audiobooks => "Search audiobooks",
+                        LibraryTab::All => "Search library",
+                    })
+                    .color(ui::c(self.theme.text_2))
+                    .font(fonts::body(14.0)),
+                )
+                .desired_width(input_rect.width()),
             );
         }
 
         // Content entries.
         let entries = self.library_entries(snap);
-        let loading = self.state_is("loading") || library_loading;
-        if loading {
-            self.paint_library_skeleton(ui, p, page, content_left, content_top, content_w, now);
-            return;
-        }
         if entries.is_empty() {
             self.paint_library_empty(ui, p, page, content_left, content_w);
             return;
@@ -765,64 +772,57 @@ impl SplineApp {
         }
     }
 
-    fn paint_library_skeleton(
-        &self,
-        _ui: &mut egui::Ui,
-        p: &egui::Painter,
-        page: Rect,
-        left: f32,
-        top: f32,
-        width: f32,
-        now: f64,
-    ) {
-        let base = ui::c(self.theme.elevated);
+    fn paint_library_skeleton(&self, painter: &egui::Painter, page: Rect, now: f64) {
+        let base = ui::c(self.theme.panel);
+        // Opaque clean surface: no old grid, controls, or text can show through.
+        painter.rect_filled(page, egui::CornerRadius::ZERO, ui::c(self.theme.surface));
+        let left = page.left() + 24.0;
+        let top = page.top() + 24.0;
+        let width = (page.width() - 48.0).max(120.0);
         ui::spinner(
-            p,
-            pos2(left + 10.0, page.top() + 40.0),
+            painter,
+            pos2(left + 8.0, top + 14.0),
             7.0,
             1.8,
             ui::c(self.theme.accent_text),
             (now * 0.9) as f32,
         );
         ui::text_left(
-            p,
-            Rect::from_min_size(pos2(left + 26.0, page.top() + 27.0), vec2(240.0, 26.0)),
+            painter,
+            Rect::from_min_size(pos2(left + 24.0, top), vec2(width - 32.0, 28.0)),
             "Loading your library…",
             fonts::body(14.0),
             ui::c(self.theme.text_2),
         );
-        ui::skeleton_rect(
-            p,
-            Rect::from_min_size(pos2(left - 24.0, page.top() + 24.0), vec2(320.0, 32.0)),
-            16.0,
-            base,
-            now,
-        );
-        let cols = 5usize;
         let gap = 24.0;
-        let card_w = (width - gap * (cols as f32 - 1.0)) / cols as f32;
-        for i in 0..10 {
+        let cols = library_skeleton_columns(width);
+        let card_w = (width - gap * (cols.saturating_sub(1) as f32)) / cols as f32;
+        let card_h = card_w + 46.0;
+        let grid_top = top + 56.0;
+        let rows =
+            (((page.bottom() - 24.0 - grid_top + gap) / (card_h + gap)).floor() as usize).max(1);
+        for i in 0..cols * rows.min(3) {
             let col = i % cols;
             let row = i / cols;
             let x = left + col as f32 * (card_w + gap);
-            let y = top + row as f32 * (card_w + 70.0);
+            let y = grid_top + row as f32 * (card_h + gap);
             ui::skeleton_rect(
-                p,
+                painter,
                 Rect::from_min_size(pos2(x, y), vec2(card_w, card_w)),
                 8.0,
                 base,
                 now,
             );
             ui::skeleton_rect(
-                p,
-                Rect::from_min_size(pos2(x, y + card_w + 8.0), vec2(card_w * 0.7, 14.0)),
+                painter,
+                Rect::from_min_size(pos2(x, y + card_w + 8.0), vec2(card_w * 0.72, 14.0)),
                 4.0,
                 base,
                 now,
             );
             ui::skeleton_rect(
-                p,
-                Rect::from_min_size(pos2(x, y + card_w + 28.0), vec2(card_w * 0.5, 12.0)),
+                painter,
+                Rect::from_min_size(pos2(x, y + card_w + 28.0), vec2(card_w * 0.48, 12.0)),
                 4.0,
                 base,
                 now,
@@ -1172,5 +1172,26 @@ impl SplineApp {
             LibEntry::Show(s) => self.show_menu(s),
             LibEntry::Audiobook(b) => self.audiobook_menu(b),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_skeleton_columns_fit_1440_and_1024() {
+        for width in [1224.0_f32, 880.0, 600.0, 200.0] {
+            let cols = library_skeleton_columns(width);
+            let gap = 24.0;
+            let card_w = (width - gap * (cols as f32 - 1.0)) / cols as f32;
+            assert!(card_w > 100.0, "width={width} cols={cols} card={card_w}");
+            assert!(
+                gap * (cols as f32 - 1.0) + card_w * cols as f32 <= width + 0.01,
+                "skeleton grid overflow at width={width}"
+            );
+        }
+        assert_eq!(library_skeleton_columns(1224.0), 6);
+        assert_eq!(library_skeleton_columns(880.0), 4);
     }
 }

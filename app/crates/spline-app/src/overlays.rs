@@ -16,6 +16,7 @@ use crate::state::*;
 use crate::ui;
 
 const DIALOG_BACKDROP: u8 = 38;
+const SETTINGS_BACKDROP: u8 = 38;
 const BTN_H: f32 = 44.0;
 
 impl SplineApp {
@@ -1863,10 +1864,11 @@ impl SplineApp {
         let e = ui::ease_out_calm(self.settings_t);
         let painter = ui.painter().clone();
         let backdrop = ui.interact(screen, egui::Id::new("settings-backdrop"), Sense::click());
+        self.paint_blur_layer(&painter, screen, e);
         painter.rect_filled(
             screen,
             egui::CornerRadius::ZERO,
-            ui::black((26.0 * e) as u8),
+            ui::black((SETTINGS_BACKDROP as f32 * e) as u8),
         );
         if backdrop.clicked() && self.settings_t > 0.7 {
             self.settings_open = false;
@@ -1907,18 +1909,18 @@ impl SplineApp {
         );
         ui.put(
             s_input,
-            egui::TextEdit::singleline(&mut self.settings_search)
-                .id(egui::Id::new("settings-search"))
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::symmetric(0, 6))
-                .font(fonts::body(13.0))
-                .text_color(ui::c(self.theme.text))
-                .hint_text(
-                    egui::RichText::new("Search settings")
-                        .color(ui::c(self.theme.text_3))
-                        .font(fonts::body(13.0)),
-                )
-                .desired_width(s_input.width()),
+            ui::singleline_input(
+                &mut self.settings_search,
+                egui::Id::new("settings-search"),
+                fonts::body(13.0),
+                ui::c(self.theme.text),
+            )
+            .hint_text(
+                egui::RichText::new("Search settings")
+                    .color(ui::c(self.theme.text_3))
+                    .font(fonts::body(13.0)),
+            )
+            .desired_width(s_input.width()),
         );
         // Filter tabs by search.
         let q = self.settings_search.trim().to_lowercase();
@@ -2600,19 +2602,19 @@ impl SplineApp {
         );
         ui.put(
             text_rect,
-            egui::TextEdit::singleline(&mut self.web_cookie_input)
-                .id(input_id)
-                .password(true)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::symmetric(0, 10))
-                .font(fonts::body(13.0))
-                .text_color(ui::c(self.theme.text))
-                .hint_text(
-                    egui::RichText::new("Paste sp_dc cookie value (masked)")
-                        .color(ui::c(self.theme.text_3))
-                        .font(fonts::body(13.0)),
-                )
-                .desired_width(text_rect.width()),
+            ui::singleline_input(
+                &mut self.web_cookie_input,
+                input_id,
+                fonts::body(13.0),
+                ui::c(self.theme.text),
+            )
+            .password(true)
+            .hint_text(
+                egui::RichText::new("Paste sp_dc cookie value (masked)")
+                    .color(ui::c(self.theme.text_3))
+                    .font(fonts::body(13.0)),
+            )
+            .desired_width(text_rect.width()),
         );
         let save_label = if self.cookie_pending == Some(true) {
             "Saving…"
@@ -4606,18 +4608,29 @@ impl SplineApp {
                 let remaining = self.backend.rate_limit_remaining_secs();
                 let err_text = format_error_message(e, rate_hold, remaining);
                 let retry_label = retry_button_label("Try again", rate_hold, remaining);
-                ui::wrap_centered(
-                    p,
-                    Rect::from_min_size(
-                        pos2(body_left, body_top + 96.0),
-                        vec2(body_right - body_left, 80.0),
+                let desc_w = (body_right - body_left).min(560.0);
+                let desc_h =
+                    ui::wrapped_height(p, &err_text, fonts::body(13.5), desc_w, 4).max(18.0);
+                let desc_rect = Rect::from_min_size(
+                    pos2(
+                        body_left.midpoint(body_right) - desc_w / 2.0,
+                        body_top + 96.0,
                     ),
+                    vec2(desc_w, desc_h),
+                );
+                ui::wrap_centered_rows(
+                    p,
+                    desc_rect,
                     &err_text,
                     fonts::body(13.5),
                     ui::c(self.theme.text_3),
+                    4,
                 );
                 let btn = Rect::from_center_size(
-                    pos2(body_left.midpoint(body_right), body_top + 196.0),
+                    pos2(
+                        body_left.midpoint(body_right),
+                        (desc_rect.bottom() + 18.0 + 18.0).min(rect.bottom() - 30.0),
+                    ),
                     vec2(132.0, 36.0),
                 );
                 let resp = ui.interact(btn, egui::Id::new("profile-retry"), Sense::click());
@@ -5161,12 +5174,7 @@ fn text_field(
     let input = rect.shrink2(vec2(12.0, 10.0));
     ui.put(
         input,
-        egui::TextEdit::singleline(value)
-            .id(id)
-            .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
-            .font(fonts::body(14.0))
-            .text_color(ui::c(theme.text))
+        ui::singleline_input(value, id, fonts::body(14.0), ui::c(theme.text))
             .hint_text(
                 egui::RichText::new(hint)
                     .color(ui::c(theme.text_3))
@@ -5196,7 +5204,7 @@ fn text_area(
         egui::TextEdit::multiline(value)
             .id(id)
             .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
+            .align(egui::Align2::LEFT_TOP)
             .font(fonts::body(13.0))
             .text_color(ui::c(theme.text))
             .hint_text(

@@ -33,25 +33,37 @@ centered and autofocused with a 160 ms debounce, results stay visible while
 the next query runs, and a latest-wins worker queue drops stale results;
 track search uses the internal `searchDesktop` query with a 60 s cache. The
 left rail shows playlists on every route from cached/partial library data.
-Version 0.2.4 fixed the permanent 429 root cause. Version 0.2.3 fixed the 429
-retry loop with a sticky hold and manual Retry. Version 0.2.2 fixed the 429
-retry stalls and blank loading screens and added loading skeletons. Version
-0.2.1 fixed the real backend worker prefetch-starvation bug. Version 0.2.0
-added internal web-player discovery surfaces, optional user-cookie features,
-queue edits, autoplay, fade controls, and encrypted cache tools. See the
-limits below.
+v0.2.8 fixes macOS playback crashes with a safe rodio/cpal default-config audio
+sink (`audio_output.rs` + `SplineSink`; no preflight probe or
+`supported_output_configs` scan), makes search native-like and
+user-authenticated (every non-user filter uses user-token `searchDesktop`
+when an sp_dc token exists, else Web API `/search` with the user OAuth token;
+never anonymous `searchDesktop`; 60 s cache; 429 keeps the gate armed with no
+fallback; rejected cookie gets a 30 s cooldown), fixes search error/button
+overflow, opaque loading bleed, centered single-line inputs, wheel axis
+routing, and settings/overlay blurred backdrops, and packages macOS as
+`Spline.app` so no Terminal window opens. Version 0.2.4 fixed the permanent
+429 root cause. Version 0.2.3 fixed the 429 retry loop with a sticky hold and
+manual Retry. Version 0.2.2 fixed the 429 retry stalls and blank loading
+screens and added loading skeletons. Version 0.2.1 fixed the real backend
+worker prefetch-starvation bug. Version 0.2.0 added internal web-player
+discovery surfaces, optional user-cookie features, queue edits, autoplay,
+fade controls, and encrypted cache tools. See the limits below.
 
 ### Download
 
-The website serves the platform builds directly from this domain. The main
-download buttons detect your OS in JavaScript (macOS is the default for unknown
-systems) and link to the same-origin files with the HTML `download` attribute.
+- macOS builds ship as `Spline.app` inside `spline-macos-universal.tar.gz`:
+  extract, drag `Spline.app` to Applications, and open it. No Terminal window
+  opens. The builds are unsigned; see Gatekeeper steps below.
+- The website serves the platform builds directly from this domain. The main
+  download buttons detect your OS in JavaScript (macOS is the default for unknown
+  systems) and link to the same-origin files with the HTML `download` attribute.
 Small direct links list all three platforms. The GitHub release is only the
 secondary **Release notes** link.
 
 | Platform | Direct file on spline.ennio.vip | CI source asset | Contents |
 | --- | --- | --- | --- |
-| macOS universal (Apple silicon + Intel) | `download/spline-macos-universal.tar.gz` | `spline-universal-apple-darwin.tar.gz` | `spline` |
+| macOS universal (Apple silicon + Intel) | `download/spline-macos-universal.tar.gz` | `spline-universal-apple-darwin.tar.gz` | `Spline.app` bundle (`Contents/MacOS/spline`) |
 | Windows x64 | `download/spline-windows-x64.zip` | `spline-x86_64-pc-windows-msvc.zip` | `spline.exe` |
 | Linux x64 | `download/spline-linux-x64.tar.gz` | `spline-x86_64-unknown-linux-gnu.tar.gz` | `spline` |
 | Android | Optional CI artifact `spline-android` | `spline-android` | Unverified `.apk` |
@@ -59,20 +71,28 @@ secondary **Release notes** link.
 - Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
   `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
   `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- File sizes for v0.2.7 are listed below; the page also reads `Content-Length`
-  on load. SHA-256 checksums are published at
-  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
-  `sha256sum -c SHA256SUMS` on macOS/Linux or
+- v0.2.8 keeps the same direct file names as v0.2.7. Until the v0.2.8 CI
+  artifacts replace the v0.2.7 files in `site/download/` and `SHA256SUMS` is
+  refreshed, the files currently served and the sizes/SHA-256 values in the
+  table below are **v0.2.7 placeholders**. Do not treat the old `SHA256SUMS`
+  as v0.2.8; refresh and verify after the v0.2.8 artifacts are attached.
+  The new macOS tar contains `Spline.app`, not the raw `spline` binary.
+- File sizes: the page reads `Content-Length` on load and also shows the
+  refreshed static values after the v0.2.8 files are attached. SHA-256
+  checksums are published at `https://spline.ennio.vip/download/SHA256SUMS`.
+  Verify a download with `sha256sum -c SHA256SUMS` on macOS/Linux or
   `Get-FileHash <file> -Algorithm SHA256` on Windows.
 
-v0.2.7 sizes and SHA-256 checksums:
+The table below records the v0.2.7 placeholder values. Replace it (and the
+site size labels) with the v0.2.8 sizes and hashes after the new artifacts and
+`SHA256SUMS` are attached.
 
 | File | Bytes | Display size | SHA-256 |
 | --- | ---: | --- | --- |
 | `spline-macos-universal.tar.gz` | 23,090,562 | 22.0 MB | `728d930f978670366921355401ae28871a867487ff160eab504dffb504a510d4` |
 | `spline-windows-x64.zip` | 12,134,254 | 11.6 MB | `f83733a04ca2eac6f7026e32d2435ca6d772efe1febb4b2bd87071202a3d32ab` |
 | `spline-linux-x64.tar.gz` | 14,009,079 | 13.4 MB | `7da25cf6baf014cf0377b0d61c5ff48083ef0333b67c0423248f443d17885b28` |
-| `SHA256SUMS` | 275 | — | file SHA-256 `bfedbaeb8697bda3f22d03bf5b7530a1f87b6e89d55a1bea2b6f765dc483db58` (contains the three file hashes above) |
+| `SHA256SUMS` | 275 | — | v0.2.7 hashes above (refresh for v0.2.8) |
 
 - The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
 - Release notes: https://github.com/EnnioMrk/spline/releases/latest.
@@ -82,7 +102,8 @@ variable `ENABLE_ANDROID` is `true`.
 
 ### Requirements
 
-- macOS, Windows x64, or Linux x64 desktop.
+- macOS 11 or later, Windows x64, or Linux x64 desktop. The macOS archive
+  contains `Spline.app` (universal Apple silicon + Intel).
 - A Spotify account. Spotify Premium is needed for playback control and
   in-app streaming through librespot. To control another active Spotify Connect
   device instead of streaming in the app, set `SPLINE_SPOTIFY_STREAMING=0`.
@@ -109,16 +130,25 @@ variable `ENABLE_ANDROID` is `true`.
 ### Install and first launch
 
 1. Extract the downloaded file for your system.
-   - macOS and Linux: `tar -xzf spline-*.tar.gz`, then run `./spline`. If the
-     file is not executable, run `chmod +x spline`.
-   - Windows: extract the zip, then run `spline.exe`.
+   - **macOS:** `tar -xzf spline-macos-universal.tar.gz` (CI asset name:
+     `spline-universal-apple-darwin.tar.gz`). It contains `Spline.app`. Drag
+     `Spline.app` to Applications (or leave it in `~/Downloads`), then open
+     `Spline.app` like a normal app. No Terminal window opens. The optional
+     CLI inside the bundle is `Spline.app/Contents/MacOS/spline` (for example
+     with `--demo`). Do not double-click a raw `spline` file on macOS; Finder
+     opens Terminal for it.
+   - **Linux:** `tar -xzf spline-*.tar.gz`, then run `./spline`. If the file
+     is not executable, run `chmod +x spline`.
+   - **Windows:** extract the zip, then run `spline.exe`.
 2. The builds are unsigned, so the operating system can ask you to confirm
    the first launch.
-   - **macOS Gatekeeper:** if macOS blocks the app, Control-click or
-     right-click `spline`, choose Open, and confirm. You can also approve it in
-     System Settings > Privacy & Security > Open Anyway, or remove the
-     quarantine flag with `xattr -dr com.apple.quarantine /path/to/spline`.
-     Do this only for a build you trust.
+   - **macOS Gatekeeper:** if macOS blocks `Spline.app`, Control-click or
+     right-click `Spline.app`, choose Open, and confirm. You can also approve
+     it in System Settings > Privacy & Security > Open Anyway, or remove the
+     quarantine flag with
+     `xattr -dr com.apple.quarantine /Applications/Spline.app` (use
+     `~/Downloads/Spline.app` if you did not move it). Do this only for a
+     build you trust.
    - **Windows SmartScreen:** if Windows shows "Windows protected your PC",
      choose More info, then Run anyway.
    - **Linux:** install the packages from Requirements and confirm that ALSA
@@ -275,17 +305,28 @@ the mock backend at the sign-in gate.
 
 - Home mixes and shelves; Browse categories, new releases, and browse pages;
   Search with 9 filters, centered autofocused input, 160 ms debounce, visible
-  previous results while loading, and a translucent blurred backdrop (the
-  shell stays full opacity and the rail stays sharp); Library with 6 tabs.
+  previous results while loading, fixed error/no-results layout where Try
+  again fits the island, and a translucent blurred backdrop (the shell stays
+  full opacity and the rail stays sharp); Library with 6 tabs.
+- Native-style user-authenticated search: every non-user filter uses one
+  user-token `searchDesktop` request when an sp_dc token is present, else Web
+  API `/search` with the user OAuth token. Spline never sends anonymous
+  `searchDesktop`. Results are cached for 60 s; a 429 stops without fallback
+  and keeps the gate armed; a rejected cookie gets a 30 s cooldown.
+- Settings and overlays use a blurred dimmed backdrop that keeps the app
+  visible; all single-line inputs are vertically centered; vertical wheel
+  scrolls the page and shelves scroll with shift+wheel, horizontal trackpad,
+  or drag; loading states are opaque so content does not bleed through.
 - Left rail playlists load on every route from cached or partial library data
   with wheel + inertia scrolling and placeholder covers. In the library error
   state the rail still shows available playlist rows.
 - Library wire parsing treats JSON `null` sequence fields as empty and skips
   one bad playlist/track/album item instead of failing the whole list.
 - Playback plays and controls directly through the local librespot engine
-  (play/pause/resume/next/back/seek/volume/shuffle/repeat/queue), with ordered
-  shutdown, panic guards, and audio-output preflight; failures show an error
-  instead of crashing.
+  (play/pause/resume/next/back/seek/volume/shuffle/repeat/queue), using one
+  safe rodio/cpal default-config audio sink (`audio_output.rs` + `SplineSink`;
+  no preflight probe or `supported_output_configs` scan), ordered shutdown,
+  and clear errors instead of crashes.
 - Remote cover and artwork URLs (album, track, playlist, artist, user, show,
   episode, audiobook, and chapter art) load asynchronously through four
   workers, follow redirects, decode PNG/JPEG/WebP, resize to 512 px, and use a
@@ -432,7 +473,7 @@ For full details and limits, see https://github.com/EnnioMrk/spline and
 | `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` | Playback OAuth redirect URI. Default `http://127.0.0.1:8989/login`. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. |
 | `SPLINE_COVER_CACHE` | Cover disk cache folder. Default `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers` (128 files, 32 MiB cap). |
-| `SPLINE_INTERNAL_SEARCH=0` | Force Web API track search. Default uses the internal `searchDesktop` query with a 60 s cache and Web API fallback. |
+| `SPLINE_INTERNAL_SEARCH=0` | Disable internal search and force Web API `/search` with the user OAuth token. Default uses user-token `searchDesktop` when an sp_dc token exists (60 s cache). |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. |
 | `SPLINE_SPOTIFY_MARKET` | Market code. Default `US`. |
 | `SPLINE_SPOTIFY_DEVICE_NAME` | Connect device name. Default `Spline`. |
@@ -449,31 +490,38 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (253 tests pass), and
+  `cargo test --workspace` (264 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
-- `scripts/slow-server-check.sh` passes against the v0.2.7 binary: with every
+- `scripts/slow-server-check.sh` passes against the v0.2.8 binary: with every
   local Web API response delayed by 2 s, settled UI frames stayed under 100 ms
-  (settled max 51.54 ms; 0 settled frames over 100 ms; home warmup max
-  169.86 ms, library warmup max 91.00 ms), and Home+Search and Library fetch
+  (settled max 50.15 ms; 0 settled frames over 100 ms; home warmup max
+  178.75 ms, library warmup max 94.42 ms), and Home+Search and Library fetch
   only their route data.
-- `scripts/rate-limit-check.sh` passes against the v0.2.7 binary: with a
+- `scripts/rate-limit-check.sh` passes against the v0.2.8 binary: with a
   persistent 429 server (`Retry-After: 59` for 71 s), the app sent 1 request,
   the sticky hold stayed at 0 s without auto-retry or secondary requests, and
-  frames stayed under 100 ms (settled max 53.68 ms, 0 over 100 ms).
-- All 158 screenshots were regenerated from the v0.2.7 release binary on the
+  frames stayed under 100 ms (settled max 42.65 ms, 0 over 100 ms).
+- All 158 screenshots were regenerated from the v0.2.8 release binary on the
   mock demo library across scenes, themes, and window sizes (156 script scenes
-  plus 2 harness PNGs). The About dialog shows Version 0.2.7. The search
-  screenshot shows the centered input and blurred backdrop; the library-error
-  screenshot shows left-rail playlist placeholders.
-- Playback tests cover local-engine URI play (no device transfer), local
-  controls, and engine startup/shutdown error paths with a fake engine. Null
-  wire fields and bad-item skipping have regression tests. Search tests cover
-  input focus/centering, 160 ms debounce semantics, latest-wins coalescing,
-  stale-result skipping, internal `searchDesktop` routing, 60 s cache, token
-  reuse, and `SPLINE_INTERNAL_SEARCH=0` fallback. Rail playlist tests cover
-  cached/partial library data and placeholder covers.
+  plus 2 harness PNGs). The About dialog shows Version 0.2.8. Key scenes
+  checked: `search-error-1440-dark.png` (Try again fits the island),
+  `library-loading-1440-dark.png` (opaque skeleton, no content bleed),
+  `library-1440-dark.png` (centered library search), and
+  `settings-about-1440-dark.png` (blurred dimmed backdrop keeps the app
+  visible).
+- Playback tests cover safe sink open error/panic handling, local-engine URI
+  play (no device transfer), local controls, and engine startup/shutdown error
+  paths with a fake engine. Search tests cover all-filter user-token
+  `searchDesktop` routing, Web API `/search` without an sp_dc token, no
+  anonymous `searchDesktop`, full section mapping, 60 s cache, one token mint,
+  429 with no fallback and the gate armed, 30 s cookie cooldown,
+  `SPLINE_INTERNAL_SEARCH=0`, 160 ms debounce, latest-wins coalescing, and
+  stale-result skipping. UI tests cover centered single-line input, wheel axis
+  routing, opaque loading states, error/button layout, and blurred settings
+  backdrops. Rail playlist tests cover cached/partial library data and
+  placeholder covers.
 - Cover tests use a local HTTP server and prove async fetch, redirects,
   user-agent, 8 MiB cap, PNG/JPEG/WebP decode, 512 px resize, memory and disk
   cache hits, failure placeholder without a retry storm, and raster data URIs.
@@ -505,10 +553,11 @@ Not tested in the build sandbox:
 
 - Live Spotify login, real Web API writes, and librespot audio streaming (no
   Spotify credentials and no audio device were available).
-- Real macOS/CoreAudio playback, real Connect device registration, live track
-  search latency, and real Spotify search response shapes/wire parse variants.
-  Search uses a latest-wins queue, but an in-flight request cannot be
-  cancelled.
+- Real macOS/CoreAudio playback and audible device output, real Connect
+  device registration, and live track search latency/shapes. Real sp_dc
+  user-token `searchDesktop` responses and real 429/cookie-cooldown behavior
+  are also untested. Search uses a latest-wins queue, but an in-flight request
+  cannot be cancelled.
 - Live Spotify image CDN cover fetch (redirects and real response headers);
   only the local HTTP test server path was exercised. A failed cover stays a
   placeholder until restart.
@@ -520,7 +569,10 @@ Not tested in the build sandbox:
 - Live encrypted cache prefetch save timing, live `clear_cache` during engine
   writes, and audible Fade in/out and queue-end autoplay on real hardware.
 - Runtime on macOS and Windows. CI builds both targets; the code is
-  cfg-gated, but the sandbox could compile and run only Linux.
+  cfg-gated, but the sandbox could compile and run only Linux. The macOS
+  release step creates `Spline.app` and validates its bundle structure and
+  archive, but Finder launch, Gatekeeper first-run, and macOS runtime were
+  not run in the sandbox.
 - Native tray, media controls, notifications, global hotkeys, miniplayer,
   Discord Rich Presence, and single-instance behavior on a real desktop
   session. They degrade without errors when unavailable.
@@ -532,8 +584,10 @@ Not tested in the build sandbox:
 
 Spline has no installer. To remove it:
 
-1. Delete the `spline` binary (`spline.exe` on Windows) and the extracted
-   folder.
+1. Delete the app or binary and the extracted folder:
+   - **macOS:** delete `Spline.app` (from `/Applications` or `~/Downloads`).
+   - **Windows:** delete `spline.exe` and the extracted folder.
+   - **Linux:** delete the `spline` binary and the extracted folder.
 2. Delete the secret store file that holds the OAuth tokens, optional sp_dc
    cookie, audio settings, and cache path:
    - `$XDG_CONFIG_HOME/spline/secure-store.json`, or
@@ -796,7 +850,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.2.7.
+- Spline version: 0.2.8.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

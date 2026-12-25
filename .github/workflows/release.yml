@@ -102,8 +102,96 @@ jobs:
         if: matrix.target == 'universal-apple-darwin'
         shell: bash
         run: |
-          tar -C target/universal-apple-darwin/release \
-            -czf spline-universal-apple-darwin.tar.gz spline
+          set -euo pipefail
+          RELEASE_DIR="target/universal-apple-darwin/release"
+          APP="$RELEASE_DIR/Spline.app"
+          RAW_BIN="$RELEASE_DIR/spline"
+          VERSION="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+          if [ -z "$VERSION" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$VERSION" ]; then
+            VERSION="0.0.0"
+          fi
+          echo "Packaging Spline.app version $VERSION"
+          test -f "$RAW_BIN"
+          rm -rf "$APP"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "$RAW_BIN" "$APP/Contents/MacOS/spline"
+          chmod +x "$APP/Contents/MacOS/spline"
+          rm -f "$RAW_BIN"
+          if [ -f assets/icon.png ]; then
+            cp assets/icon.png "$APP/Contents/Resources/icon.png"
+          fi
+          ICON_KEY=""
+          if [ -f assets/icon.png ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+            ICON_TMP="$(mktemp -d)"
+            if (
+              mkdir -p "$ICON_TMP/Spline.iconset"
+              for spec in \
+                "16 icon_16x16.png" "32 icon_16x16@2x.png" \
+                "32 icon_32x32.png" "64 icon_32x32@2x.png" \
+                "128 icon_128x128.png" "256 icon_128x128@2x.png" \
+                "256 icon_256x256.png" "512 icon_256x256@2x.png" \
+                "512 icon_512x512.png" "1024 icon_512x512@2x.png"; do
+                size="${spec%% *}"
+                name="${spec#* }"
+                sips -z "$size" "$size" assets/icon.png --out "$ICON_TMP/Spline.iconset/$name" >/dev/null
+              done
+              iconutil -c icns "$ICON_TMP/Spline.iconset" -o "$APP/Contents/Resources/Spline.icns"
+            ) >/dev/null 2>&1; then
+              ICON_KEY="  <key>CFBundleIconFile</key><string>Spline.icns</string>"
+            else
+              rm -f "$APP/Contents/Resources/Spline.icns"
+            fi
+            rm -rf "$ICON_TMP"
+          fi
+          {
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="UTF-8"?>' \
+              '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+              '<plist version="1.0">' \
+              '<dict>' \
+              '  <key>CFBundleDevelopmentRegion</key><string>en</string>' \
+              '  <key>CFBundleExecutable</key><string>spline</string>' \
+              '  <key>CFBundleIdentifier</key><string>vip.ennio.spline</string>' \
+              '  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>' \
+              '  <key>CFBundleName</key><string>Spline</string>' \
+              '  <key>CFBundleDisplayName</key><string>Spline</string>' \
+              '  <key>CFBundlePackageType</key><string>APPL</string>' \
+              "  <key>CFBundleShortVersionString</key><string>${VERSION}</string>" \
+              "  <key>CFBundleVersion</key><string>${VERSION}</string>" \
+              '  <key>LSMinimumSystemVersion</key><string>11.0</string>' \
+              '  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>' \
+              '  <key>LSUIElement</key><false/>' \
+              '  <key>NSHighResolutionCapable</key><true/>'
+            if [ -n "$ICON_KEY" ]; then
+              printf '%s\n' "$ICON_KEY"
+            fi
+            printf '%s\n' '</dict>' '</plist>'
+          } > "$APP/Contents/Info.plist"
+          printf 'APPL????' > "$APP/Contents/PkgInfo"
+          test -x "$APP/Contents/MacOS/spline"
+          test -f "$APP/Contents/Info.plist"
+          if command -v plutil >/dev/null 2>&1; then
+            plutil -lint "$APP/Contents/Info.plist"
+          fi
+          grep -q '<string>vip.ennio.spline</string>' "$APP/Contents/Info.plist"
+          grep -q '<string>spline</string>' "$APP/Contents/Info.plist"
+          COPYFILE_DISABLE=1 tar -C "$RELEASE_DIR" -czf spline-universal-apple-darwin.tar.gz Spline.app
+          LISTING="$(tar -tzf spline-universal-apple-darwin.tar.gz)"
+          echo "$LISTING"
+          echo "$LISTING" | grep -qx 'Spline.app/Contents/MacOS/spline'
+          echo "$LISTING" | grep -qx 'Spline.app/Contents/Info.plist'
+          if echo "$LISTING" | grep -qx 'spline'; then
+            echo "raw spline binary must not be at archive root" >&2
+            exit 1
+          fi
+          CHECK_DIR="$(mktemp -d)"
+          tar -xzf spline-universal-apple-darwin.tar.gz -C "$CHECK_DIR"
+          test -x "$CHECK_DIR/Spline.app/Contents/MacOS/spline"
+          test -f "$CHECK_DIR/Spline.app/Contents/Info.plist"
+          rm -rf "$CHECK_DIR"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

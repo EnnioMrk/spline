@@ -3,11 +3,11 @@
 //! extension's `tokens.css` values.
 
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Stroke,
-    StrokeKind, TextureId, Ui,
+    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Sense,
+    Stroke, StrokeKind, TextureId, Ui,
 };
 
-use spline_core::theme::Color;
+use spline_core::theme::{Color, ThemeTokens};
 
 use crate::fonts;
 
@@ -596,12 +596,239 @@ pub fn text_width(ui: &egui::Ui, text: &str, font: FontId) -> f32 {
         .x
 }
 
+/// Measured height of wrapped text, clamped to `max_rows` lines.
+pub fn wrapped_height(p: &Painter, text: &str, font: FontId, width: f32, max_rows: usize) -> f32 {
+    let job = wrap_job(text, font, Color32::WHITE, width.max(1.0), max_rows.max(1));
+    p.layout_job(job).size().y
+}
+
 /// Centered paragraph, clamped to `max_rows` lines, centered inside `rect`.
-pub fn wrap_centered(p: &Painter, rect: Rect, text: &str, font: FontId, color: Color32) {
-    let mut job = wrap_job(text, font, color, rect.width().max(1.0), 3);
+pub fn wrap_centered_rows(
+    p: &Painter,
+    rect: Rect,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_rows: usize,
+) {
+    let mut job = wrap_job(text, font, color, rect.width().max(1.0), max_rows.max(1));
     job.halign = egui::Align::Center;
     let galley = p.layout_job(job);
     let y = rect.center().y - galley.size().y / 2.0;
     // Center-aligned galleys are laid out around x = 0, so paint at the center.
     p.galley(pos2(rect.center().x, y), galley, color);
+}
+
+/// Centered paragraph, clamped to 3 lines, centered inside `rect`.
+pub fn wrap_centered(p: &Painter, rect: Rect, text: &str, font: FontId, color: Color32) {
+    wrap_centered_rows(p, rect, text, font, color, 3);
+}
+
+/// Shared single-line text input style: transparent frame, no extra margin,
+/// and vertical centering for text, hint, and cursor.
+pub fn singleline_input(
+    value: &mut String,
+    id: egui::Id,
+    font: FontId,
+    text_color: Color32,
+) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(value)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .align(egui::Align2::LEFT_CENTER)
+        .font(font)
+        .text_color(text_color)
+}
+
+/// Shared centered error state: icon, title, measured wrapped message, and a
+/// button placed below the text. Returns true when the button is clicked.
+#[allow(clippy::too_many_arguments)]
+pub fn centered_error_block(
+    ui: &mut egui::Ui,
+    painter: &Painter,
+    area: Rect,
+    icon: &str,
+    title: &str,
+    desc: &str,
+    button_label: &str,
+    id: egui::Id,
+    theme: &ThemeTokens,
+    title_font: FontId,
+    desc_font: FontId,
+    max_w: f32,
+) -> bool {
+    let desc_w = max_w.min((area.width() - 32.0).max(160.0));
+    let desc_h = wrapped_height(painter, desc, desc_font.clone(), desc_w, 3).max(12.0);
+    let total_h = 62.0 + 12.0 + 26.0 + 6.0 + desc_h + 14.0 + 36.0;
+    let top = if total_h >= area.height() - 16.0 {
+        area.top() + 8.0
+    } else {
+        area.center().y - total_h / 2.0
+    };
+    let cx = area.center().x;
+    painter.circle_filled(pos2(cx, top + 31.0), 31.0, c(theme.elevated));
+    icon_center(
+        painter,
+        Rect::from_center_size(pos2(cx, top + 31.0), vec2(62.0, 62.0)),
+        icon,
+        26.0,
+        c(theme.text_2),
+    );
+    let mut y = top + 62.0 + 12.0;
+    text_center(
+        painter,
+        Rect::from_min_size(
+            pos2(area.left() + 16.0, y),
+            vec2((area.width() - 32.0).max(40.0), 26.0),
+        ),
+        title,
+        title_font,
+        c(theme.text),
+    );
+    y += 26.0 + 6.0;
+    wrap_centered_rows(
+        painter,
+        Rect::from_min_size(pos2(cx - desc_w / 2.0, y), vec2(desc_w, desc_h)),
+        desc,
+        desc_font,
+        c(theme.text_3),
+        3,
+    );
+    y += desc_h + 14.0;
+    let max_btn_w = (area.width() - 32.0).max(96.0);
+    let btn_w = (text_width(ui, button_label, fonts::body(13.0)) + 48.0)
+        .max(132.0)
+        .min(max_btn_w);
+    let btn = Rect::from_center_size(pos2(cx, y + 18.0), vec2(btn_w, 36.0));
+    let resp = ui
+        .interact(btn, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    painter.rect_filled(
+        btn,
+        corner(8.0),
+        c(theme.accent).gamma_multiply(if resp.hovered() { 0.92 } else { 1.0 }),
+    );
+    text_center(
+        painter,
+        btn,
+        button_label,
+        fonts::body(13.0),
+        c(theme.btn_text),
+    );
+    resp.clicked()
+}
+
+/// Scroll deltas after routing one wheel/trackpad frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelScroll {
+    /// Vertical delta for the page.
+    pub vertical: f32,
+    /// Horizontal delta for a horizontal shelf.
+    pub horizontal: f32,
+}
+
+/// Route wheel/trackpad deltas. Plain vertical wheel always scrolls the page.
+/// A horizontal shelf takes shift+wheel or a horizontal trackpad delta.x.
+/// Slight diagonal noise from a vertical wheel never scrolls a shelf.
+pub fn route_wheel(dx: f32, dy: f32, shift: bool, over_horizontal: bool) -> WheelScroll {
+    const EPS: f32 = 0.05;
+    let horizontal_gesture = dx.abs() > EPS && dx.abs() > dy.abs() * 1.2;
+    if over_horizontal && shift && dy.abs() > EPS {
+        return WheelScroll {
+            vertical: 0.0,
+            horizontal: dy,
+        };
+    }
+    if over_horizontal && horizontal_gesture {
+        return WheelScroll {
+            vertical: 0.0,
+            horizontal: dx,
+        };
+    }
+    if shift || horizontal_gesture {
+        return WheelScroll::default();
+    }
+    WheelScroll {
+        vertical: if dy.abs() > EPS { dy } else { 0.0 },
+        horizontal: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{self, pos2, vec2, Color32, RawInput};
+
+    #[test]
+    fn route_wheel_keeps_vertical_wheel_vertical_over_shelves() {
+        // Plain vertical wheel over a horizontal shelf scrolls the page only.
+        let plain = route_wheel(0.0, 4.0, false, true);
+        assert_eq!(plain.vertical, 4.0);
+        assert_eq!(plain.horizontal, 0.0);
+
+        // Slight diagonal noise from a real wheel must not scroll the shelf.
+        let noisy = route_wheel(0.4, 4.0, false, true);
+        assert_eq!(noisy.vertical, 4.0);
+        assert_eq!(noisy.horizontal, 0.0);
+
+        // Horizontal trackpad delta.x scrolls the shelf only.
+        let trackpad = route_wheel(4.0, 0.5, false, true);
+        assert_eq!(trackpad.vertical, 0.0);
+        assert_eq!(trackpad.horizontal, 4.0);
+
+        // Shift+wheel scrolls the shelf horizontally.
+        let shift = route_wheel(0.0, 4.0, true, true);
+        assert_eq!(shift.vertical, 0.0);
+        assert_eq!(shift.horizontal, 4.0);
+
+        // Not over a shelf: horizontal/shift gestures do not scroll the page.
+        let outside = route_wheel(4.0, 0.5, false, false);
+        assert_eq!(outside, WheelScroll::default());
+        let outside_shift = route_wheel(0.0, 4.0, true, false);
+        assert_eq!(outside_shift, WheelScroll::default());
+    }
+
+    #[test]
+    fn singleline_input_text_centers_across_input_heights() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let id = egui::Id::new("centered-input-test");
+        for (height, font_size) in [(28.0, 14.0), (36.0, 13.0), (40.0, 20.0)] {
+            let mut value = "Search library".to_string();
+            let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(220.0, height));
+            let mut center_y = 0.0;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let out = ui
+                        .scope_builder(
+                            egui::UiBuilder::new().max_rect(rect).layout(
+                                egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                            ),
+                            |ui| {
+                                singleline_input(
+                                    &mut value,
+                                    id,
+                                    fonts::body(font_size),
+                                    Color32::WHITE,
+                                )
+                                .desired_width(rect.width())
+                                .show(ui)
+                            },
+                        )
+                        .inner;
+                    center_y = out.galley_pos.y + out.galley.size().y / 2.0;
+                },
+            );
+            output.textures_delta.clear();
+            let delta = (center_y - rect.center().y).abs();
+            assert!(
+                delta <= 1.0,
+                "input height {height}: text center off by {delta}px"
+            );
+        }
+    }
 }

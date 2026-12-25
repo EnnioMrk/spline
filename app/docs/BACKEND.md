@@ -1223,3 +1223,42 @@ tracks-only, items-only, both-present, and all library tab result endpoints.
 - Strand s25 left rail: playlist rows come from cached/partial library data
   on every route, with wheel + inertia scrolling and placeholder covers; the
   library-error screenshot verifies this.
+
+## Strand s26 audio output and search notes
+
+### Audio output
+
+- The streaming engine no longer opens and drops an audio probe before start.
+  That probe called the librespot fork rodio backend, which scans
+  `supported_output_configs` and unwraps `create_sink`. On macOS, cpal 0.16's
+  CoreAudio supported-config path can segfault, and `catch_unwind` cannot catch
+  SIGSEGV.
+- `crates/spline-core/src/audio_output.rs` opens one output stream with the
+  device's default config (`default_output_config` then `open_stream`). It does
+  not call `supported_output_configs` or `open_stream_or_fallback`, and it
+  never opens then drops a device.
+- `SplineSink` in `crates/spline-core/src/spotify/streaming.rs` wraps rodio
+  `OutputStream` and `Sink` and keeps the stream alive for the player lifetime
+  on the librespot player thread. `start_inner` waits for the sink-open result
+  and returns a clear error if the device fails or the backend panics. Local
+  file playback uses the same safe opener.
+- Tests cover sink open error and panic handling, engine start without
+  credentials, and the existing fake-engine playback paths. Live macOS audio,
+  CoreAudio device open, and audible playback remain LIVE-UNTESTED.
+
+### Search
+
+- `RealBackend::search_page` sends one `searchDesktop` request for every
+  non-user filter (`songs`/`tracks`, artists, albums, playlists, shows,
+  episodes, audiobooks, and `all`) when `prefer_internal_search` is true and
+  the configured `sp_dc` cookie yields a first-party user token. Without that
+  token it uses Web API `/search` with the user OAuth token. The normal search
+  path never sends `searchDesktop` with an anonymous token.
+- `searchDesktop` mapping covers all sections and keeps the Web API `all`
+  order. Users stay on the internal `searchUsers` query.
+- An internal 429 fails fast without a Web API fallback and leaves the shared
+  rate-limit gate armed. A rejected cookie enters a 30 s failure cooldown, and
+  `/get_access_token` fallback runs only after HTTP 400.
+- The search cache lasts 60 seconds. Tests assert one pathfinder request per
+  new query/filter, zero requests for cached repeats, one user token mint, no
+  anonymous `searchDesktop` fallback, and no 429 request spam.

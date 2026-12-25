@@ -47,7 +47,14 @@ impl SplineApp {
     ) {
         let ctx = ui.ctx().clone();
         if ui.rect_contains_pointer(page) && self.context_menu.is_none() {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            let (dx, dy, shift) = ui.input(|i| {
+                (
+                    i.smooth_scroll_delta.x,
+                    i.smooth_scroll_delta.y,
+                    i.modifiers.shift,
+                )
+            });
+            let wheel = ui::route_wheel(dx, dy, shift, false).vertical;
             if wheel.abs() > 0.05 {
                 self.browse_scroll.scroll_by(-wheel, now);
             }
@@ -232,7 +239,14 @@ impl SplineApp {
     ) {
         let ctx = ui.ctx().clone();
         if ui.rect_contains_pointer(page) && self.context_menu.is_none() {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            let (dx, dy, shift) = ui.input(|i| {
+                (
+                    i.smooth_scroll_delta.x,
+                    i.smooth_scroll_delta.y,
+                    i.modifiers.shift,
+                )
+            });
+            let wheel = ui::route_wheel(dx, dy, shift, false).vertical;
             if wheel.abs() > 0.05 {
                 self.browse_page_scroll.scroll_by(-wheel, now);
             }
@@ -369,10 +383,17 @@ impl SplineApp {
         let key = format!("browse-section-{}", section.id);
         let mut scroll = self.shelf_scroll.remove(&key).unwrap_or_default();
         scroll.max = max_off;
-        // Horizontal wheel scroll when hovering the shelf.
+        // Horizontal scroll only for shift+wheel or horizontal trackpad delta.x.
         let shelf_rect = Rect::from_min_size(pos2(left, y), vec2(content_w, 34.0 + card_w + 54.0));
         if ui.rect_contains_pointer(shelf_rect) {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.x + i.smooth_scroll_delta.y * 0.0);
+            let (dx, dy, shift) = ui.input(|i| {
+                (
+                    i.smooth_scroll_delta.x,
+                    i.smooth_scroll_delta.y,
+                    i.modifiers.shift,
+                )
+            });
+            let wheel = ui::route_wheel(dx, dy, shift, true).horizontal;
             if wheel.abs() > 0.05 {
                 scroll.scroll_by(-wheel, now);
             }
@@ -674,46 +695,27 @@ impl SplineApp {
         message: &str,
         retry: &mut bool,
     ) {
-        let center = page.center();
-        let icon = Rect::from_center_size(pos2(center.x, center.y - 60.0), vec2(62.0, 62.0));
-        painter.circle_filled(icon.center(), 31.0, ui::c(self.theme.elevated));
-        ui::icon_center(
+        let clicked = ui::centered_error_block(
+            ui,
             painter,
-            icon,
+            page,
             egui_phosphor::regular::WARNING_CIRCLE,
-            26.0,
-            ui::c(self.theme.text_2),
-        );
-        painter.text(
-            pos2(center.x, center.y - 10.0),
-            egui::Align2::CENTER_CENTER,
             "Could not load Browse",
-            fonts::semibold(22.0),
-            ui::c(self.theme.text),
-        );
-        ui::wrap_centered(
-            painter,
-            Rect::from_center_size(pos2(center.x, center.y + 20.0), vec2(440.0, 40.0)),
             message,
-            fonts::body(13.5),
-            ui::c(self.theme.text_3),
-        );
-        let btn = Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(104.0, 36.0));
-        let resp = ui.interact(btn, egui::Id::new("browse-retry"), Sense::click());
-        painter.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.accent));
-        ui::text_center(
-            painter,
-            btn,
             "Try again",
-            fonts::body(13.0),
-            ui::c(self.theme.btn_text),
+            egui::Id::new("browse-retry"),
+            &self.theme,
+            fonts::semibold(22.0),
+            fonts::body(13.5),
+            420.0,
         );
-        if resp.clicked() {
+        if clicked {
             *retry = true;
         }
     }
 
     fn paint_browse_skeleton(&self, painter: &egui::Painter, page: Rect, now: f64) {
+        painter.rect_filled(page, egui::CornerRadius::ZERO, ui::c(self.theme.surface));
         let base = ui::c(self.theme.elevated);
         let left = page.left() + 24.0;
         let content_w = (page.width() - 48.0).max(120.0);

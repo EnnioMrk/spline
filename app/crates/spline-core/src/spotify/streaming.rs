@@ -2,6 +2,7 @@
 //! Audio streams through rodio/cpal. Playback also appears as a Connect device
 //! that Spotify clients can control remotely.
 
+use std::any::Any;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -19,16 +20,18 @@ use librespot_core::config::{DeviceType, SessionConfig};
 use librespot_core::Session;
 use librespot_core::SpotifyUri;
 use librespot_metadata::audio::{AudioFileFormat, AudioItem};
-use librespot_playback::audio_backend::{self, Sink, SinkError, SinkResult};
-use librespot_playback::config::{AudioFormat, Bitrate, PlayerConfig};
+use librespot_playback::audio_backend::{Sink, SinkError, SinkResult};
+use librespot_playback::config::{Bitrate, PlayerConfig};
 use librespot_playback::convert::Converter;
 use librespot_playback::decoder::AudioPacket;
 use librespot_playback::mixer::softmixer::SoftMixer;
 use librespot_playback::mixer::{Mixer, MixerConfig};
 use librespot_playback::player::{self, Player};
+use rodio::buffer::SamplesBuffer;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::sync::Semaphore;
 
+use crate::audio_output::open_default_output;
 use crate::dsp::{DspChain, DSP_SAMPLE_RATE};
 use crate::models::AudioSettings;
 use crate::prefetch::{
@@ -37,6 +40,10 @@ use crate::prefetch::{
 use crate::spotify::auth::AuthManager;
 use crate::spotify::config::SpotifyConfig;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
+
+const NUM_CHANNELS: u16 = 2;
+const SAMPLE_RATE: u32 = 44_100;
+const SINK_BUFFER_CHUNKS: usize = 26;
 
 /// Audio cache size limit (5 GiB) for the librespot encrypted audio cache.
 const AUDIO_CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -82,6 +89,105 @@ impl Sink for FailingSink {
 
     fn write(&mut self, _packet: AudioPacket, _converter: &mut Converter) -> SinkResult<()> {
         Err(SinkError::OnWrite(self.message.clone()))
+    }
+}
+
+/// Rodio/cpal sink opened once with the device's default config.
+///
+/// The librespot fork backend scans `supported_output_configs`, asks for a
+/// custom 44.1 kHz stereo stream, and panics in `create_sink().unwrap()`. On
+/// `macOS`, cpal 0.16's `CoreAudio` supported-config scan can segfault. This sink
+/// uses [`crate::audio_output::open_default_output`] instead and keeps the
+/// output stream alive for the player lifetime.
+struct SplineSink {
+    sink: rodio::Sink,
+    _stream: rodio::OutputStream,
+}
+
+impl SplineSink {
+    fn open() -> Result<Self, String> {
+        let stream = open_default_output()?;
+        let sink = rodio::Sink::connect_new(stream.mixer());
+        Ok(Self {
+            sink,
+            _stream: stream,
+        })
+    }
+}
+
+impl Sink for SplineSink {
+    fn start(&mut self) -> SinkResult<()> {
+        self.sink.play();
+        Ok(())
+    }
+
+    fn stop(&mut self) -> SinkResult<()> {
+        self.sink.sleep_until_end();
+        self.sink.pause();
+        Ok(())
+    }
+
+    fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
+        let samples = packet
+            .samples()
+            .map_err(|err| SinkError::OnWrite(format!("audio samples: {err}")))?;
+        let samples_f32: &[f32] = &converter.f64_to_f32(samples);
+        let source = SamplesBuffer::new(NUM_CHANNELS, SAMPLE_RATE, samples_f32);
+        self.sink.append(source);
+        while self.sink.len() > SINK_BUFFER_CHUNKS {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+}
+
+/// Turn a sink open attempt into a live DSP sink or a failing sink.
+///
+/// Reports the result to the engine start waiter and records the error in the
+/// shared status. A panic inside the audio backend becomes a clear error
+/// instead of unwinding the player thread.
+fn finish_sink_open(
+    opened: Result<Result<Box<dyn Sink>, String>, Box<dyn Any + Send>>,
+    chain: Arc<Mutex<DspChain>>,
+    shared: &Arc<EngineShared>,
+    ready: &mut Option<std_mpsc::Sender<Result<(), String>>>,
+) -> Box<dyn Sink> {
+    match opened {
+        Ok(Ok(sink)) => {
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(Ok(()));
+            }
+            Box::new(DspSink { inner: sink, chain })
+        }
+        Ok(Err(err)) => {
+            let message = format!(
+                "Could not open the audio output device: {err}. Connect an output device and try again."
+            );
+            eprintln!("spline: playback: {message}");
+            if let Ok(mut status) = shared.status.lock() {
+                status.error = Some(message.clone());
+                status.last_event = Some("unavailable".into());
+            }
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(Err(message.clone()));
+            }
+            Box::new(FailingSink { message })
+        }
+        Err(payload) => {
+            let message = format!(
+                "The audio backend stopped while opening the output device: {}",
+                panic_message(payload.as_ref())
+            );
+            eprintln!("spline: playback: {message}");
+            if let Ok(mut status) = shared.status.lock() {
+                status.error = Some(message.clone());
+                status.last_event = Some("unavailable".into());
+            }
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(Err(message.clone()));
+            }
+            Box::new(FailingSink { message })
+        }
     }
 }
 
@@ -671,23 +777,6 @@ async fn start_inner(
     );
     let initial_volume: u16 = 0x8000;
     mixer.set_volume(initial_volume);
-    let backend = audio_backend::find(None).ok_or_else(|| {
-        "no librespot audio backend is compiled (enable the streaming feature)".to_string()
-    })?;
-    // Prove the audio output can open before starting the player thread. The
-    // librespot rodio backend unwraps `create_sink`, which panics on a machine
-    // with no usable output device. Catch that and return a clear error.
-    eprintln!("spline: playback: checking audio output device");
-    let audio_probe = catch_unwind(AssertUnwindSafe(|| backend(None, AudioFormat::default())));
-    if let Ok(sink) = audio_probe {
-        drop(sink);
-    } else {
-        eprintln!("spline: playback: audio output device failed to open");
-        return Err(
-            "could not open the audio output device. Check that an output device is connected and allow microphone/audio access if asked, then try again."
-                .into(),
-        );
-    }
     let player_config = PlayerConfig {
         bitrate: Bitrate::default(),
         gapless: settings.gapless,
@@ -697,6 +786,8 @@ async fn start_inner(
     };
     let dsp_sink = Arc::clone(&dsp);
     let status_for_sink = Arc::clone(&shared);
+    let (sink_ready_tx, sink_ready_rx) = std_mpsc::channel::<Result<(), String>>();
+    let mut sink_ready_tx = Some(sink_ready_tx);
     let player = Player::new(
         player_config,
         session.clone(),
@@ -704,23 +795,25 @@ async fn start_inner(
         move || -> Box<dyn Sink> {
             let shared_sink = Arc::clone(&status_for_sink);
             let chain = Arc::clone(&dsp_sink);
-            let opened = catch_unwind(AssertUnwindSafe(|| backend(None, AudioFormat::default())));
-            if let Ok(inner) = opened {
-                Box::new(DspSink { inner, chain })
-            } else {
-                eprintln!("spline: playback: audio output failed in player thread");
-                let message =
-                    "Audio output failed to open. Connect an output device and try again.";
-                if let Ok(mut status) = shared_sink.status.lock() {
-                    status.error = Some(message.into());
-                    status.last_event = Some("unavailable".into());
-                }
-                Box::new(FailingSink {
-                    message: message.into(),
-                })
-            }
+            let opened = catch_unwind(AssertUnwindSafe(|| {
+                SplineSink::open().map(|sink| Box::new(sink) as Box<dyn Sink>)
+            }));
+            finish_sink_open(opened, chain, &shared_sink, &mut sink_ready_tx)
         },
     );
+    match sink_ready_rx.recv_timeout(Duration::from_secs(8)) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => return Err(err),
+        Err(_) => {
+            let message = "Timed out opening the audio output device. Connect an output device and try again.";
+            eprintln!("spline: playback: {message}");
+            if let Ok(mut status) = shared.status.lock() {
+                status.error = Some(message.into());
+                status.last_event = Some("unavailable".into());
+            }
+            return Err(message.into());
+        }
+    }
     spawn_event_task(player.clone(), Arc::clone(&shared), seq, Arc::clone(&dsp));
     let connect_config = ConnectConfig {
         name: device_name,
@@ -1106,5 +1199,77 @@ async fn run_prefetch(session: Session, uris: Vec<String>, cancel: Arc<AtomicBoo
             }
             drop(permit);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::MemorySecretStore;
+
+    fn test_shared() -> Arc<EngineShared> {
+        Arc::new(EngineShared {
+            device_id: "test-device".into(),
+            status: Mutex::new(EngineStatus::default()),
+        })
+    }
+
+    #[test]
+    fn sink_open_error_and_panic_return_failing_sink_and_report_error() {
+        let shared = test_shared();
+        let (tx, rx) = std_mpsc::channel();
+        let chain = Arc::new(Mutex::new(DspChain::new(
+            AudioSettings::default(),
+            DSP_SAMPLE_RATE,
+        )));
+        let mut ready = Some(tx);
+        let mut sink = finish_sink_open(Ok(Err("no device".into())), chain, &shared, &mut ready);
+        let reported = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(reported.unwrap_err().contains("no device"));
+        assert!(shared
+            .status
+            .lock()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("no device"));
+        assert!(sink.start().is_err());
+        assert!(sink.stop().is_ok());
+
+        let shared = test_shared();
+        let (tx, rx) = std_mpsc::channel();
+        let chain = Arc::new(Mutex::new(DspChain::new(
+            AudioSettings::default(),
+            DSP_SAMPLE_RATE,
+        )));
+        let mut ready = Some(tx);
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _: Result<Box<dyn Sink>, String> = Err("never opened".into());
+            panic!("coreaudio failed");
+        }));
+        let mut sink = finish_sink_open(panicked, chain, &shared, &mut ready);
+        let reported = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(reported.unwrap_err().contains("coreaudio failed"));
+        assert!(shared
+            .status
+            .lock()
+            .unwrap()
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("coreaudio failed"));
+        assert!(sink.start().is_err());
+    }
+
+    #[test]
+    fn engine_start_without_streaming_token_fails_cleanly() {
+        let config = SpotifyConfig::default();
+        let auth = AuthManager::new(config.clone(), Arc::new(MemorySecretStore::default()));
+        let err = StreamingEngine::start(&config, &auth, &AudioSettings::default(), None)
+            .err()
+            .expect("start must fail without credentials");
+        assert!(matches!(err, SpotifyError::NotConfigured(_)), "{err}");
+        assert!(err.to_string().contains("playback credentials are missing"));
     }
 }

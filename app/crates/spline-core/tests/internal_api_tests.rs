@@ -334,6 +334,127 @@ fn search_desktop_fixture_maps_tracks() {
 }
 
 #[test]
+fn search_desktop_fixture_maps_all_sections_and_filters() {
+    let value = fixture("search_desktop_all.json");
+    let artists = map_search_desktop_artists(&value);
+    assert_eq!(artists.len(), 2);
+    assert_eq!(artists[0].name, "Radiohead");
+    assert_eq!(artists[0].uri, "spotify:artist:4Z8W4fKeB5YxbusRsdQVPb");
+    assert!(
+        artists[0].avatar.contains("scdn.co"),
+        "avatar: {}",
+        artists[0].avatar
+    );
+
+    let albums = map_search_desktop_albums(&value);
+    assert_eq!(albums.len(), 2);
+    assert_eq!(albums[0].name, "OK Computer");
+    assert_eq!(albums[0].id, "6dVIqQ8qmQ5GBnJ9shOYGE");
+    assert_eq!(albums[0].year, 1997);
+    assert_eq!(albums[0].album_type, "album");
+    assert_eq!(albums[0].artists[0].name, "Radiohead");
+    assert!(albums[0].cover.contains("scdn.co"));
+
+    let playlists = map_search_desktop_playlists(&value);
+    assert_eq!(playlists.len(), 2);
+    assert_eq!(playlists[0].name, "Radiohead: The Best Of");
+    assert_eq!(playlists[0].id, "4nwraBsKCSPIslOKj9532e");
+    assert_eq!(playlists[0].owner.name, "manuugl");
+    assert_eq!(playlists[0].owner.id, "manu.gimenez-ar");
+    assert_eq!(playlists[0].owner.uri, "spotify:user:manu.gimenez-ar");
+    assert!(playlists[0].owner.avatar.contains("scdn.co"));
+    assert!(playlists[0].cover.contains("spotifycdn"));
+    assert!(playlists[0].description.is_some());
+
+    let shows = map_search_desktop_shows(&value);
+    assert_eq!(shows.len(), 2);
+    assert_eq!(shows[0].name, "Radiohead");
+    assert_eq!(shows[0].id, "06EgSE6ofUJLmP3xGk5C90");
+    assert_eq!(shows[0].uri, "spotify:show:06EgSE6ofUJLmP3xGk5C90");
+    assert_eq!(shows[0].publisher, "Mau Barrera 1");
+    assert!(shows[0].cover.contains("scdn.co"));
+
+    let episodes = map_search_desktop_episodes(&value);
+    assert_eq!(episodes.len(), 2);
+    let episode = &episodes[0];
+    assert_eq!(episode.id, "1CpnwB84ArTOeDHhVSexNE");
+    assert_eq!(episode.show_id, "1F0CfGx59yll4Tao0ADt5Z");
+    assert_eq!(episode.show_name, "C'est Lenoir");
+    assert_eq!(episode.publisher, "France Inter");
+    assert_eq!(episode.duration_ms, 3_244_382);
+    assert_eq!(
+        episode.release_date.as_deref(),
+        Some("1995-02-21T14:11:00Z")
+    );
+    assert!(!episode.explicit);
+    assert!(episode.is_playable);
+    assert_eq!(episode.is_played, Some(false));
+    assert!(episode.cover.contains("scdn.co"));
+
+    let books = map_search_desktop_audiobooks(&value);
+    assert_eq!(books.len(), 2);
+    assert_eq!(books[0].name, "Radiohead: Ok Computer, Not Ok Human");
+    assert_eq!(books[0].id, "0G7l6lJyNqUUtyNLdgR8s9");
+    assert_eq!(books[0].authors, vec!["David Williams".to_string()]);
+    assert!(books[0].description.is_some());
+    assert!(books[0].cover.contains("scdn.co"));
+
+    let users = map_search_users(&value);
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].name, "Radiohead Office Charts");
+    assert_eq!(users[0].id, "1lraw41j34xwqf7jy3zcsgbdv");
+    assert_eq!(users[0].uri, "spotify:user:1lraw41j34xwqf7jy3zcsgbdv");
+    assert!(users[0].avatar.contains("scdn.co"));
+
+    let all = map_search_desktop_items(&value, "all");
+    let kinds: Vec<&str> = all.iter().map(|item| item.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "track",
+            "track",
+            "track",
+            "track",
+            "artist",
+            "artist",
+            "album",
+            "album",
+            "playlist",
+            "playlist",
+            "show",
+            "show",
+            "episode",
+            "episode",
+            "audiobook",
+            "audiobook"
+        ]
+    );
+    assert!(all[0].track.is_some());
+    assert_eq!(all[4].meta, None);
+    assert_eq!(all[6].subtitle, "Radiohead · 1997");
+    assert_eq!(all[6].meta.as_deref(), Some("album"));
+    assert_eq!(all[8].subtitle, "Playlist · manuugl");
+    assert_eq!(all[10].subtitle, "Podcast · Mau Barrera 1");
+    assert_eq!(all[12].subtitle, "Episode · C'est Lenoir");
+    assert_eq!(all[12].meta.as_deref(), Some("1995-02-21T14:11:00Z"));
+    assert_eq!(all[14].subtitle, "Audiobook · David Williams");
+
+    assert_eq!(map_search_desktop_items(&value, "songs").len(), 4);
+    assert!(map_search_desktop_items(&value, "artists")
+        .iter()
+        .all(|i| i.kind == "artist"));
+    assert_eq!(map_search_desktop_items(&value, "albums").len(), 2);
+    assert_eq!(map_search_desktop_items(&value, "playlists").len(), 2);
+    assert_eq!(map_search_desktop_items(&value, "shows").len(), 2);
+    assert_eq!(map_search_desktop_items(&value, "episodes").len(), 2);
+    assert_eq!(map_search_desktop_items(&value, "audiobooks").len(), 2);
+    let user_items = map_search_desktop_items(&value, "users");
+    assert_eq!(user_items.len(), 1);
+    assert_eq!(user_items[0].kind, "user");
+    assert_eq!(user_items[0].subtitle, "@1lraw41j34xwqf7jy3zcsgbdv");
+}
+
+#[test]
 fn radio_and_recommendations_fixtures_map_to_models() {
     let radio = fixture("radio_track.json");
     assert_eq!(
@@ -617,7 +738,7 @@ fn internal_test_server() -> (TestServer, ServerState) {
                         Response::json(200, fixture("track_credits.json"))
                     }
                     "searchUsers" => Response::json(200, fixture("search_users.json")),
-                    "searchDesktop" => Response::json(200, fixture("search_desktop.json")),
+                    "searchDesktop" => Response::json(200, fixture("search_desktop_all.json")),
                     "queryNpvArtist" => Response::json(200, fixture("npv_artist.json")),
                     "npvV2TrackSupplementalSections" => {
                         Response::json(200, fixture("npv_supplemental.json"))
@@ -667,6 +788,16 @@ fn internal_test_server() -> (TestServer, ServerState) {
                 Response::json(200, fixture("blend_join.json"))
             }
             ("PUT", "/blend-invitation/v1/leave") => Response::empty(204),
+            ("GET", "/v1/search") => Response::json(
+                200,
+                json!({
+                    "tracks": support::paging(
+                        vec![support::track_json("fallback-1", "Web Fallback")],
+                        None,
+                        1
+                    )
+                }),
+            ),
             ("GET", path) if path.starts_with("/inspiredby-mix/v2/seed_to_playlist/") => {
                 Response::json(200, fixture("radio_track.json"))
             }
@@ -1414,6 +1545,9 @@ fn internal_track_search_caches_results_and_does_not_remint_tokens() {
         endpoints_for(&base, Some(cache_dir.clone())),
         store.clone(),
     );
+    internal
+        .set_web_cookie(Some("sp_dc=cookie123"))
+        .expect("set cookie");
     let mut cfg = test_config(&base);
     cfg.prefer_internal_search = true;
     let backend = RealBackend::with_config(cfg, Some(store.clone())).with_internal(internal);
@@ -1443,17 +1577,236 @@ fn internal_track_search_caches_results_and_does_not_remint_tokens() {
     assert_eq!(
         state.tokens.load(Ordering::SeqCst),
         1,
-        "the anonymous token is reused across searches"
+        "the user token is reused across searches"
     );
     assert_eq!(
         state.clienttokens.load(Ordering::SeqCst),
         1,
         "the client token is reused across searches"
     );
+    assert!(server.requests().iter().all(|r| r.path != "/api/token"
+        || r.header("cookie")
+            .is_some_and(|cookie| cookie.contains("sp_dc=cookie123"))));
 
     let users = backend.search_page("spotify", "users", 0, 10).unwrap();
     assert_eq!(users.items[0].kind, "user");
     assert_eq!(state.tokens.load(Ordering::SeqCst), 1);
     assert_eq!(state.html.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn internal_search_routes_all_filters_with_one_user_token_and_cache() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("search-all");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    );
+    internal
+        .set_web_cookie(Some("sp_dc=cookie123"))
+        .expect("set cookie");
+    let mut cfg = test_config(&base);
+    cfg.prefer_internal_search = true;
+    let backend = RealBackend::with_config(cfg, Some(store.clone())).with_internal(internal);
+
+    let expectations: [(&str, usize, &str); 8] = [
+        ("songs", 4, "track"),
+        ("artists", 2, "artist"),
+        ("albums", 2, "album"),
+        ("playlists", 2, "playlist"),
+        ("shows", 2, "show"),
+        ("episodes", 2, "episode"),
+        ("audiobooks", 2, "audiobook"),
+        ("all", 16, "track"),
+    ];
+    for (index, (filter, expected_len, expected_kind)) in expectations.iter().enumerate() {
+        let page = backend.search_page("radiohead", filter, 0, 10).unwrap();
+        assert_eq!(
+            page.source.as_deref(),
+            Some("spotify-internal"),
+            "filter {filter}"
+        );
+        assert_eq!(page.items.len(), *expected_len, "filter {filter}");
+        assert_eq!(page.items[0].kind, *expected_kind, "filter {filter}");
+        let pathfinder_calls = server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/pathfinder/v2/query")
+            .count();
+        assert_eq!(
+            pathfinder_calls,
+            index + 1,
+            "one pathfinder request for filter {filter}"
+        );
+        assert!(server
+            .requests()
+            .iter()
+            .all(|r| r.path != "/v1/search" && r.path != "/search"));
+    }
+    let requests = server.requests();
+    let search_requests: Vec<_> = requests
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query")
+        .collect();
+    assert_eq!(search_requests.len(), 8);
+    assert!(search_requests.iter().all(|r| {
+        let body = r.json();
+        body["operationName"] == "searchDesktop"
+            && body["variables"]["searchTerm"] == "radiohead"
+            && body["variables"]["includeAudiobooks"] == true
+            && body["variables"]["includeAlbumPreReleases"] == false
+            && body["variables"]["isPrefix"].is_null()
+            && body["variables"]["limit"] == 10
+            && body["variables"]["offset"] == 0
+    }));
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 1);
+    assert_eq!(state.clienttokens.load(Ordering::SeqCst), 1);
+    assert_eq!(state.html.load(Ordering::SeqCst), 1);
+    let user_headers: Vec<_> = requests
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query")
+        .map(|r| r.header("authorization").unwrap_or_default().to_string())
+        .collect();
+    assert!(
+        user_headers
+            .iter()
+            .all(|header| header == "Bearer user-token-456"),
+        "searchDesktop must use the first-party user token: {user_headers:?}"
+    );
+
+    let cached = backend.search_page("radiohead", "all", 0, 10).unwrap();
+    assert_eq!(cached.items.len(), 16);
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/pathfinder/v2/query")
+            .count(),
+        8,
+        "cached repeat makes no request"
+    );
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 1);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn search_without_user_cookie_uses_web_api_and_never_mints_anonymous_search_token() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("search-web-fallback");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    )
+    .with_rate_limit_gate(RateLimitGate::new());
+    let mut cfg = test_config(&base);
+    cfg.prefer_internal_search = true;
+    let backend = RealBackend::with_config(cfg, Some(store.clone())).with_internal(internal);
+
+    let page = backend.search_page("fallback", "artists", 0, 10).unwrap();
+    assert_eq!(page.source.as_deref(), Some("spotify"));
+    let requests = server.requests();
+    let web_search: Vec<_> = requests.iter().filter(|r| r.path == "/v1/search").collect();
+    assert_eq!(web_search.len(), 1);
+    assert_eq!(
+        web_search[0].query.get("type").map(String::as_str),
+        Some("artist")
+    );
+    assert!(requests.iter().all(|r| r.path != "/pathfinder/v2/query"));
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0);
+    assert_eq!(state.html.load(Ordering::SeqCst), 0);
+
+    let cached = backend.search_page("fallback", "artists", 0, 10).unwrap();
+    assert_eq!(cached, page);
+    assert_eq!(server.requests().len(), requests.len());
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn internal_search_429_does_not_fall_back_to_web_api_and_gates_followup() {
+    let (server, _state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("search-429");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let gate = RateLimitGate::new();
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    )
+    .with_rate_limit_gate(gate.clone());
+    internal
+        .set_web_cookie(Some("sp_dc=cookie123"))
+        .expect("set cookie");
+    let mut cfg = test_config(&base);
+    cfg.prefer_internal_search = true;
+    let backend = RealBackend::with_config(cfg, Some(store.clone())).with_internal(internal);
+
+    let err = backend
+        .search_page("ratelimit_slow", "artists", 0, 10)
+        .unwrap_err();
+    assert!(err.contains("rate limit"), "{err}");
+    assert!(server
+        .requests()
+        .iter()
+        .all(|r| r.path != "/v1/search" && r.path != "/search"));
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/pathfinder/v2/query")
+            .count(),
+        1
+    );
+    assert!(gate.is_hold());
+    let before = server.requests().len();
+    let err = backend
+        .search_page("ratelimit_slow", "artists", 0, 10)
+        .unwrap_err();
+    assert!(err.contains("rate limit"), "{err}");
+    assert_eq!(
+        server.requests().len(),
+        before,
+        "shared gate blocks the second search before HTTP"
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn rejected_cookie_cooldown_prevents_token_spam() {
+    let (server, _state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("cookie-cooldown");
+    let store = Arc::new(MemorySecretStore::default());
+    let client = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    );
+    client.set_web_cookie(Some("sp_dc=badcookie")).unwrap();
+    let err = client.user_token().unwrap_err();
+    assert!(err.to_string().contains("sp_dc"));
+    let token_calls = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/api/token" || r.path == "/get_access_token")
+        .count();
+    assert_eq!(token_calls, 2, "one mint plus one bundle retry");
+    assert!(client.optional_user_token().is_none());
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/api/token" || r.path == "/get_access_token")
+            .count(),
+        token_calls,
+        "failure cooldown prevents another token endpoint call"
+    );
+    assert!(server
+        .requests()
+        .iter()
+        .all(|r| r.path != "/get_access_token"));
     let _ = std::fs::remove_dir_all(&cache_dir);
 }

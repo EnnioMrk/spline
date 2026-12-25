@@ -593,7 +593,7 @@ fn to_chapter(wire: &WireChapter) -> Chapter {
     }
 }
 
-fn search_show_item(show: &Show) -> SearchItem {
+pub(crate) fn search_show_item(show: &Show) -> SearchItem {
     SearchItem {
         id: show.id.clone(),
         uri: show.uri.clone(),
@@ -613,7 +613,7 @@ fn search_show_item(show: &Show) -> SearchItem {
     }
 }
 
-fn search_episode_item(episode: &Episode) -> SearchItem {
+pub(crate) fn search_episode_item(episode: &Episode) -> SearchItem {
     SearchItem {
         id: episode.id.clone(),
         uri: episode.uri.clone(),
@@ -633,7 +633,7 @@ fn search_episode_item(episode: &Episode) -> SearchItem {
     }
 }
 
-fn search_audiobook_item(book: &Audiobook) -> SearchItem {
+pub(crate) fn search_audiobook_item(book: &Audiobook) -> SearchItem {
     SearchItem {
         id: book.id.clone(),
         uri: book.uri.clone(),
@@ -1131,7 +1131,7 @@ pub(crate) fn search_track_item(track: &Track) -> SearchItem {
     }
 }
 
-fn search_artist_item(artist: &Artist) -> SearchItem {
+pub(crate) fn search_artist_item(artist: &Artist) -> SearchItem {
     SearchItem {
         id: artist.id.clone(),
         uri: artist.uri.clone(),
@@ -1147,7 +1147,7 @@ fn search_artist_item(artist: &Artist) -> SearchItem {
     }
 }
 
-fn search_album_item(album: &Album) -> SearchItem {
+pub(crate) fn search_album_item(album: &Album) -> SearchItem {
     SearchItem {
         id: album.id.clone(),
         uri: album.uri.clone(),
@@ -1167,7 +1167,7 @@ fn search_album_item(album: &Album) -> SearchItem {
     }
 }
 
-fn search_playlist_item(playlist: &Playlist) -> SearchItem {
+pub(crate) fn search_playlist_item(playlist: &Playlist) -> SearchItem {
     SearchItem {
         id: playlist.id.clone(),
         uri: playlist.uri.clone(),

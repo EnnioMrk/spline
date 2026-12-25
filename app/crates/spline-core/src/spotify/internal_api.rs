@@ -203,6 +203,21 @@ fn playlist_from_browse(data: &Value, outer_uri: Option<&str>) -> Option<Playlis
     let owner_name = text_at(data, "/ownerV2/data/name")
         .or_else(|| text_at(data, "/owner/name"))
         .unwrap_or_else(|| "Spotify".into());
+    let owner_uri = text_at(data, "/ownerV2/data/uri").unwrap_or_default();
+    let owner_username = text_at(data, "/ownerV2/data/username").unwrap_or_default();
+    let owner_id = if owner_username.is_empty() {
+        if owner_uri.is_empty() {
+            String::new()
+        } else {
+            user_username(&owner_uri)
+        }
+    } else {
+        user_username(&owner_username)
+    };
+    let owner_avatar = data
+        .pointer("/ownerV2/data/avatar/sources")
+        .and_then(Value::as_array)
+        .map_or_default(|s| pick_source(s));
     let description = text(data, "description");
     let track_count = u32_at(data, "/content/totalCount")
         .or_else(|| u32_at(data, "/tracks/totalCount"))
@@ -213,10 +228,10 @@ fn playlist_from_browse(data: &Value, outer_uri: Option<&str>) -> Option<Playlis
         name,
         description,
         owner: UserRef {
-            id: String::new(),
-            uri: String::new(),
+            id: owner_id,
+            uri: owner_uri,
             name: owner_name,
-            avatar: String::new(),
+            avatar: owner_avatar,
         },
         cover,
         track_count,
@@ -866,6 +881,302 @@ pub fn map_search_desktop_tracks(value: &Value) -> Vec<Track> {
             Some(track_from_internal(data))
         })
         .collect()
+}
+
+fn search_section_items<'a>(value: &'a Value, section: &str) -> Vec<&'a Value> {
+    let Some(items) = value
+        .pointer(&format!("/data/searchV2/{section}/items"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|entry| {
+            if entry.is_null() {
+                return None;
+            }
+            let content = entry.get("item").unwrap_or(entry);
+            let data = content.get("data").unwrap_or(content);
+            if text(data, "__typename").as_deref() == Some("NotFound") {
+                return None;
+            }
+            Some(data)
+        })
+        .collect()
+}
+
+/// Map `searchDesktop` artist results.
+#[must_use]
+pub fn map_search_desktop_artists(value: &Value) -> Vec<Artist> {
+    search_section_items(value, "artists")
+        .into_iter()
+        .filter_map(|data| {
+            let uri = text(data, "uri")?;
+            if !uri.starts_with("spotify:artist:") {
+                return None;
+            }
+            Some(artist_from_value(data))
+        })
+        .collect()
+}
+
+/// Map `searchDesktop` album results.
+#[must_use]
+pub fn map_search_desktop_albums(value: &Value) -> Vec<Album> {
+    search_section_items(value, "albumsV2")
+        .into_iter()
+        .filter_map(|data| {
+            let uri = text(data, "uri")?;
+            if !uri.starts_with("spotify:album:") {
+                return None;
+            }
+            let mut album = album_from_browse(data)?;
+            if let Some(kind) = text(data, "type") {
+                album.album_type = kind.to_ascii_lowercase();
+            }
+            Some(album)
+        })
+        .collect()
+}
+
+/// Map `searchDesktop` playlist results.
+#[must_use]
+pub fn map_search_desktop_playlists(value: &Value) -> Vec<Playlist> {
+    search_section_items(value, "playlists")
+        .into_iter()
+        .filter_map(|data| {
+            let uri = text(data, "uri")?;
+            if !uri.starts_with("spotify:playlist:") {
+                return None;
+            }
+            playlist_from_browse(data, None)
+        })
+        .collect()
+}
+
+/// Map `searchDesktop` podcast/show results.
+#[must_use]
+pub fn map_search_desktop_shows(value: &Value) -> Vec<Show> {
+    search_section_items(value, "podcasts")
+        .into_iter()
+        .filter_map(|data| {
+            let uri = text(data, "uri")?;
+            if !uri.starts_with("spotify:show:") {
+                return None;
+            }
+            let id = text(data, "id").unwrap_or_else(|| uri_tail(&uri).to_string());
+            let cover = data
+                .pointer("/coverArt/sources")
+                .and_then(Value::as_array)
+                .map_or_default(|s| pick_source(s));
+            let publisher = text_at(data, "/publisher/name").unwrap_or_default();
+            let explicit = text_at(data, "/contentRating/label")
+                .is_some_and(|label| label.eq_ignore_ascii_case("EXPLICIT"));
+            Some(Show {
+                id,
+                uri,
+                name: text(data, "name").unwrap_or_else(|| "Podcast".into()),
+                publisher,
+                cover,
+                description: text(data, "description"),
+                explicit,
+                total_episodes: u32_at(data, "/episodes/totalCount").unwrap_or(0),
+                languages: Vec::new(),
+                is_saved: None,
+            })
+        })
+        .collect()
+}
+
+/// Map `searchDesktop` episode results.
+#[must_use]
+pub fn map_search_desktop_episodes(value: &Value) -> Vec<Episode> {
+    search_section_items(value, "episodes")
+        .into_iter()
+        .filter_map(|data| {
+            let uri = text(data, "uri")?;
+            if !uri.starts_with("spotify:episode:") {
+                return None;
+            }
+            let id = text(data, "id").unwrap_or_else(|| uri_tail(&uri).to_string());
+            let podcast = data.pointer("/podcastV2/data");
+            let show_uri = podcast.and_then(|p| text(p, "uri")).unwrap_or_default();
+            let show_id = podcast.and_then(|p| text(p, "id")).unwrap_or_else(|| {
+                if show_uri.is_empty() {
+                    String::new()
+                } else {
+                    uri_tail(&show_uri).to_string()
+                }
+            });
+            let show_name = podcast.and_then(|p| text(p, "name")).unwrap_or_default();
+            let publisher = podcast
+                .and_then(|p| text_at(p, "/publisher/name"))
+                .unwrap_or_default();
+            let own_cover = data
+                .pointer("/coverArt/sources")
+                .and_then(Value::as_array)
+                .map_or_default(|s| pick_source(s));
+            let cover = if own_cover.is_empty() {
+                podcast
+                    .and_then(|p| p.pointer("/coverArt/sources"))
+                    .and_then(Value::as_array)
+                    .map_or_default(|s| pick_source(s))
+            } else {
+                own_cover
+            };
+            let played_state = text_at(data, "/playedState/state");
+            let is_played = played_state.as_deref().map(|state| state != "NOT_STARTED");
+            let resume_position_ms = if is_played == Some(true) {
+                u64_at(data, "/playedState/playPositionMilliseconds")
+            } else {
+                None
+            };
+            Some(Episode {
+                id,
+                uri,
+                name: text(data, "name").unwrap_or_default(),
+                description: text(data, "description").unwrap_or_default(),
+                show_id,
+                show_name,
+                publisher,
+                cover,
+                duration_ms: u64_at(data, "/duration/totalMilliseconds").unwrap_or(0),
+                release_date: text_at(data, "/releaseDate/isoString"),
+                release_date_ms: None,
+                explicit: text_at(data, "/contentRating/label")
+                    .is_some_and(|label| label.eq_ignore_ascii_case("EXPLICIT")),
+                is_playable: data
+                    .pointer("/playability/playable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                is_externally_hosted: false,
+                is_played,
+                resume_position_ms,
+                is_saved: None,
+            })
+        })
+        .collect()
+}
+
+/// Map `searchDesktop` audiobook results.
+#[must_use]
+pub fn map_search_desktop_audiobooks(value: &Value) -> Vec<Audiobook> {
+    search_section_items(value, "audiobooks")
+        .into_iter()
+        .filter_map(|data| {
+            let uri = text(data, "uri")?;
+            let id = text(data, "id").unwrap_or_else(|| uri_tail(&uri).to_string());
+            let cover = data
+                .pointer("/coverArt/sources")
+                .and_then(Value::as_array)
+                .map_or_default(|s| pick_source(s));
+            let authors = data
+                .get("authorsV2")
+                .and_then(Value::as_array)
+                .map_or_default(|authors| {
+                    authors
+                        .iter()
+                        .filter_map(|author| text(author, "name"))
+                        .collect()
+                });
+            Some(Audiobook {
+                id,
+                uri,
+                name: text(data, "name").unwrap_or_else(|| "Audiobook".into()),
+                authors,
+                narrators: Vec::new(),
+                publisher: text_at(data, "/publisher/name").unwrap_or_default(),
+                cover,
+                description: text(data, "description"),
+                explicit: text_at(data, "/contentRating/label")
+                    .is_some_and(|label| label.eq_ignore_ascii_case("EXPLICIT")),
+                total_chapters: u32_at(data, "/chapters/totalCount").unwrap_or(0),
+                edition: None,
+                languages: Vec::new(),
+                is_saved: None,
+            })
+        })
+        .collect()
+}
+
+/// Map `searchDesktop` results for any public search filter.
+///
+/// `all` (or an unknown filter) returns tracks, artists, albums, playlists,
+/// shows, episodes, and audiobooks in the same order as the Web API search.
+#[must_use]
+pub fn map_search_desktop_items(value: &Value, filter: &str) -> Vec<SearchItem> {
+    use crate::spotify::api::{
+        search_album_item, search_artist_item, search_audiobook_item, search_episode_item,
+        search_playlist_item, search_show_item, search_track_item,
+    };
+    let mut items = Vec::new();
+    let filter = filter.to_ascii_lowercase();
+    let push_tracks = |items: &mut Vec<SearchItem>| {
+        items.extend(
+            map_search_desktop_tracks(value)
+                .iter()
+                .map(search_track_item),
+        );
+    };
+    let push_artists = |items: &mut Vec<SearchItem>| {
+        items.extend(
+            map_search_desktop_artists(value)
+                .iter()
+                .map(search_artist_item),
+        );
+    };
+    let push_albums = |items: &mut Vec<SearchItem>| {
+        items.extend(
+            map_search_desktop_albums(value)
+                .iter()
+                .map(search_album_item),
+        );
+    };
+    let push_playlists = |items: &mut Vec<SearchItem>| {
+        items.extend(
+            map_search_desktop_playlists(value)
+                .iter()
+                .map(search_playlist_item),
+        );
+    };
+    let push_shows = |items: &mut Vec<SearchItem>| {
+        items.extend(map_search_desktop_shows(value).iter().map(search_show_item));
+    };
+    let push_episodes = |items: &mut Vec<SearchItem>| {
+        items.extend(
+            map_search_desktop_episodes(value)
+                .iter()
+                .map(search_episode_item),
+        );
+    };
+    let push_audiobooks = |items: &mut Vec<SearchItem>| {
+        items.extend(
+            map_search_desktop_audiobooks(value)
+                .iter()
+                .map(search_audiobook_item),
+        );
+    };
+    match filter.as_str() {
+        "songs" | "tracks" => push_tracks(&mut items),
+        "artists" | "artist" => push_artists(&mut items),
+        "albums" | "album" => push_albums(&mut items),
+        "playlists" | "playlist" => push_playlists(&mut items),
+        "shows" | "show" | "podcasts" => push_shows(&mut items),
+        "episodes" | "episode" => push_episodes(&mut items),
+        "audiobooks" | "audiobook" => push_audiobooks(&mut items),
+        "users" | "user" => items.extend(map_search_users(value).iter().map(search_user_item)),
+        _ => {
+            push_tracks(&mut items);
+            push_artists(&mut items);
+            push_albums(&mut items);
+            push_playlists(&mut items);
+            push_shows(&mut items);
+            push_episodes(&mut items);
+            push_audiobooks(&mut items);
+        }
+    }
+    items
 }
 
 /// Convert a `UserRef` into a `SearchItem` for the `"users"` search filter.
@@ -1816,13 +2127,13 @@ pub fn search_desktop_variables(search_term: &str, offset: u32, limit: u32) -> V
         "offset": offset,
         "limit": limit.clamp(1, 50),
         "numberOfTopResults": 5,
-        "includeAudiobooks": false,
+        "includeAudiobooks": true,
         "includeArtistHasConcertsField": false,
         "includePreReleases": true,
-        "includeAlbumPreReleases": true,
+        "includeAlbumPreReleases": false,
         "includeAuthors": false,
         "includeEpisodeContentRatingsV2": true,
-        "isPrefix": false,
+        "isPrefix": null,
         "sectionFilters": ["GENERIC"]
     })
 }
@@ -1882,6 +2193,9 @@ mod tests {
     fn search_desktop_variables_clamp_limit_to_fifty() {
         let vars = search_desktop_variables("radiohead", 0, 99);
         assert_eq!(vars["limit"], 50);
+        assert_eq!(vars["includeAudiobooks"], true);
+        assert_eq!(vars["includeAlbumPreReleases"], false);
+        assert!(vars["isPrefix"].is_null());
         assert_eq!(vars["sectionFilters"][0], "GENERIC");
     }
 }

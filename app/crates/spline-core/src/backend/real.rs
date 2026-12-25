@@ -1112,12 +1112,14 @@ impl RealBackend {
             .insert(key, (Instant::now(), value.clone()));
     }
 
-    fn search_internal_tracks(
+    fn search_internal(
         &self,
         query: &str,
+        filter: &str,
         offset: u32,
         limit: u32,
-    ) -> BackendResult<SearchResultSet> {
+        require_user: bool,
+    ) -> SpotifyResult<SearchResultSet> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(SearchResultSet {
@@ -1127,20 +1129,25 @@ impl RealBackend {
             });
         }
         let variables = internal_api::search_desktop_variables(q, offset, limit);
-        let value = map_err(
-            self.internal
-                .persisted_query("searchDesktop", variables, false),
-        )?;
-        let tracks = internal_api::map_search_desktop_tracks(&value);
-        let items = tracks
-            .iter()
-            .map(crate::spotify::api::search_track_item)
-            .collect();
+        let value = self
+            .internal
+            .persisted_query("searchDesktop", variables, require_user)?;
+        let items = internal_api::map_search_desktop_items(&value, filter);
         Ok(SearchResultSet {
             items,
             partial_warning: None,
             source: Some("spotify-internal".into()),
         })
+    }
+
+    fn search_internal_tracks(
+        &self,
+        query: &str,
+        offset: u32,
+        limit: u32,
+    ) -> BackendResult<SearchResultSet> {
+        let require_user = self.internal.has_web_cookie();
+        map_err(self.search_internal(query, "tracks", offset, limit, require_user))
     }
 
     fn fetch_library_state(&self) -> SpotifyResult<LibraryData> {
@@ -2513,13 +2520,20 @@ impl Backend for RealBackend {
                 source: Some("spotify-internal".into()),
             })
         } else if self.config.prefer_internal_search
-            && matches!(filter_lower.as_str(), "songs" | "tracks")
+            && self.internal.optional_user_token().is_some()
         {
-            match self.search_internal_tracks(q, offset, limit) {
+            match self.search_internal(q, filter, offset, limit, true) {
                 Ok(result) => Ok(result),
+                Err(SpotifyError::RateLimited {
+                    retry_after_secs, ..
+                }) => Err(SpotifyError::RateLimited {
+                    status: 429,
+                    retry_after_secs,
+                }
+                .to_string()),
                 Err(internal_err) => {
                     eprintln!(
-                        "spline: search: internal track search failed ({internal_err}); using Web API"
+                        "spline: search: internal search failed ({internal_err}); using Web API"
                     );
                     map_err(self.api.search_page(q, filter, offset, limit))
                 }

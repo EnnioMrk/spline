@@ -28,9 +28,10 @@ mod imp {
     use std::thread::JoinHandle;
     use std::time::Duration;
 
-    use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink};
+    use rodio::{Decoder, OutputStream, Sink};
 
     use super::LocalStatus;
+    use crate::audio_output::open_default_output;
 
     type PlayReply = (
         Sender<Result<LocalStatus, String>>,
@@ -120,9 +121,8 @@ mod imp {
             let decoder = Decoder::new(BufReader::new(file))
                 .map_err(|err| format!("Unsupported or unreadable local audio file: {err}"))?;
             if self.stream.is_none() {
-                match OutputStreamBuilder::open_default_stream() {
-                    Ok(mut stream) => {
-                        stream.log_on_drop(false);
+                match open_default_output() {
+                    Ok(stream) => {
                         self.stream = Some(stream);
                     }
                     Err(err) => {

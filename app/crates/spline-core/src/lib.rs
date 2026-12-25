@@ -1,6 +1,8 @@
 //! Spline core library: models, backend abstraction, mock fixtures, theme
 //! tokens, and cover rendering. UI-agnostic so both the egui app and tests use it.
 
+#[cfg(any(feature = "streaming", feature = "local-audio"))]
+pub mod audio_output;
 pub mod backend;
 pub mod cover;
 pub mod dsp;

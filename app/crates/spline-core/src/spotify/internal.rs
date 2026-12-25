@@ -39,6 +39,8 @@ pub const WEB_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/53
 const BUNDLE_CACHE_TTL_SECS: u64 = 12 * 60 * 60;
 /// Refresh tokens this long before expiry.
 const TOKEN_EXPIRY_SKEW_MS: u64 = 120_000;
+/// Do not retry a rejected web cookie on every call; wait this long first.
+const USER_TOKEN_FAILURE_COOLDOWN_MS: u64 = 30_000;
 /// Client token refresh skew.
 const CLIENT_TOKEN_SKEW_MS: u64 = 60_000;
 /// HTTP request timeout.
@@ -158,6 +160,7 @@ struct ClientTokenEntry {
 struct InternalState {
     anon_token: Option<WebToken>,
     user_token: Option<WebToken>,
+    user_token_failed_until_ms: u64,
     client_token: Option<ClientTokenEntry>,
     bundle: Option<BundleCacheEntry>,
     user_name: Option<String>,
@@ -277,6 +280,7 @@ impl InternalClient {
                 let mut st = self.state();
                 st.user_token = None;
                 st.user_name = None;
+                st.user_token_failed_until_ms = 0;
                 Ok(())
             }
         }
@@ -290,6 +294,7 @@ impl InternalClient {
         let mut st = self.state();
         st.user_token = None;
         st.user_name = None;
+        st.user_token_failed_until_ms = 0;
         Ok(())
     }
 
@@ -359,6 +364,9 @@ impl InternalClient {
     }
 
     /// Return a valid user web token from the stored `sp_dc` cookie.
+    ///
+    /// A rejected cookie enters a short failure cooldown so search and other
+    /// callers do not mint again on every request.
     pub fn user_token(&self) -> SpotifyResult<WebToken> {
         let cookie = self
             .web_cookie()
@@ -373,15 +381,43 @@ impl InternalClient {
             {
                 return Ok(tok.clone());
             }
+            if now < st.user_token_failed_until_ms {
+                return Err(SpotifyError::Auth(
+                    "Spotify rejected the stored sp_dc cookie recently. Wait a moment or paste a fresh sp_dc cookie in Settings > Account > Advanced account.".into(),
+                ));
+            }
         }
-        let tok = self.mint_with_bundle_retry(Some(&cookie))?;
+        let tok = match self.mint_with_bundle_retry(Some(&cookie)) {
+            Ok(tok) => tok,
+            Err(err) => {
+                if !matches!(err, SpotifyError::RateLimited { .. }) {
+                    self.state().user_token_failed_until_ms =
+                        unix_now_ms().saturating_add(USER_TOKEN_FAILURE_COOLDOWN_MS);
+                }
+                return Err(err);
+            }
+        };
         if tok.is_anonymous {
+            self.state().user_token_failed_until_ms =
+                unix_now_ms().saturating_add(USER_TOKEN_FAILURE_COOLDOWN_MS);
             return Err(SpotifyError::Auth(
                 "Spotify did not accept the stored sp_dc cookie. Copy a fresh sp_dc cookie from open.spotify.com in your browser and save it again in Settings > Account > Advanced account.".into(),
             ));
         }
-        self.state().user_token = Some(tok.clone());
+        let mut st = self.state();
+        st.user_token = Some(tok.clone());
+        st.user_token_failed_until_ms = 0;
         Ok(tok)
+    }
+
+    /// Return the user web token when an `sp_dc` cookie is configured and accepted.
+    /// Returns `None` without minting an anonymous token.
+    #[must_use]
+    pub fn optional_user_token(&self) -> Option<WebToken> {
+        if !self.has_web_cookie() {
+            return None;
+        }
+        self.user_token().ok()
     }
 
     /// Return the anonymous web-player token.
@@ -470,7 +506,7 @@ impl InternalClient {
         let mut result = self.get_token_json(&primary, cookie);
         if let Err(SpotifyError::Api { status, .. }) = &result {
             if let Some(fallback_path) = fallback {
-                if matches!(*status, 400 | 403 | 404) {
+                if *status == 400 {
                     let url = format!("{}{fallback_path}", self.endpoints.open_base);
                     result = self.get_token_json(&url, cookie);
                 }
@@ -1094,7 +1130,7 @@ fn recoverable_token_error(err: &SpotifyError) -> bool {
     matches!(
         err,
         SpotifyError::Api { status, .. } if matches!(*status, 400 | 401 | 403)
-    ) || matches!(err, SpotifyError::Auth(_))
+    )
 }
 
 impl InternalClient {

@@ -1057,3 +1057,26 @@ Strand s18 implemented the engine-side work from §4.12, §4.2, §4.13, and
   queue_revision behaviour; actual overlay-driven playback/auto-advance redirect
   on a real audio device; live autoplay queue-end playback; live encrypted
   prefetch save timing; audible crossfade quality/timing on real hardware.
+
+### Search all filters and safe audio sink (strand s26)
+
+- `search_page(query, filter, offset, limit)` routes every non-user filter to a
+  single `searchDesktop` persisted query when `prefer_internal_search` is true
+  and the `sp_dc` cookie gives a first-party user token. Without that token it
+  uses Web API `/search` with the user OAuth token. The response parser covers
+  `tracksV2`, `artists`, `albumsV2`, `playlists`, `podcasts`, `episodes`,
+  `audiobooks`, and `users`; `map_search_desktop_items` preserves the Web API
+  `all` order: track, artist, album, playlist, show, episode, audiobook.
+- The live probe on Dec 25 2026 returned HTTP 200 for `searchDesktop` with
+  native variables (`includeAudiobooks: true`, `includeAlbumPreReleases:
+  false`, `isPrefix: null`, `sectionFilters: ["GENERIC"]`) and all sections
+  populated. A trimmed live fixture is in
+  `tests/fixtures/internal/search_desktop_all.json`.
+- A rejected `sp_dc` cookie enters a 30 s token failure cooldown to prevent
+  token mint spam. `/get_access_token` fallback runs only after HTTP 400.
+- A 429 from internal search is returned as `RateLimited` without a Web API
+  fallback; the shared gate blocks further requests until the deadline.
+- Audio: the fork rodio backend probe was removed. `audio_output.rs` opens one
+  default-config stream without `supported_output_configs`, and
+  `streaming.rs::SplineSink` holds it for the player lifetime. macOS CoreAudio
+  behavior remains LIVE-UNTESTED.

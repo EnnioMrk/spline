@@ -5486,6 +5486,14 @@ impl SplineApp {
                 screen.width().round() as i32,
                 screen.height().round() as i32
             ))
+        } else if self.settings_open {
+            Some(format!(
+                "settings:{:.2}:{}:{}x{}",
+                self.settings_opened,
+                self.theme_mode == ThemeMode::Light,
+                screen.width().round() as i32,
+                screen.height().round() as i32
+            ))
         } else if self.profile_open {
             Some(format!(
                 "profile:{:.2}:{}:{}x{}",
@@ -5494,7 +5502,7 @@ impl SplineApp {
                 screen.width().round() as i32,
                 screen.height().round() as i32
             ))
-        } else if self.search_open && !self.settings_open {
+        } else if self.search_open {
             Some(search_backdrop_key(
                 self.search_opened_at,
                 self.theme_mode == ThemeMode::Light,
@@ -6387,7 +6395,6 @@ impl eframe::App for SplineApp {
         // Search keeps shell opacity: it sits under a translucent blur and dim,
         // so the app content must stay visible behind the overlay.
         let blocking = self.has_modal() || self.search_open;
-        let search_only = self.search_open && !self.has_modal();
         if self.fullscreen_t < 0.999 {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
@@ -6399,9 +6406,9 @@ impl eframe::App for SplineApp {
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
                     if blocking {
-                        if search_only {
-                            child.visuals_mut().disabled_alpha = 1.0;
-                        }
+                        // The backdrop dim/blur owns the visual change. Keep the
+                        // shell at full opacity so app content stays visible.
+                        child.visuals_mut().disabled_alpha = 1.0;
                         child.disable();
                     }
                     // Paint shell background first.
@@ -6437,17 +6444,15 @@ impl eframe::App for SplineApp {
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
             if blocking {
-                if search_only {
-                    child.visuals_mut().disabled_alpha = 1.0;
-                }
+                child.visuals_mut().disabled_alpha = 1.0;
                 child.disable();
             }
             self.paint_fullscreen(&mut child, &snap, screen, now);
         }
-        if self.search_open && !self.has_modal() {
-            // Search can open from the rail button during shell painting, after
-            // the first blur pass. Request the clean backdrop capture here,
-            // before the overlay paints this frame.
+        if self.search_open || self.has_modal() {
+            // Search or a modal can open during shell painting (rail buttons),
+            // after the first blur pass. Request the clean backdrop capture
+            // here, before the overlay paints this frame.
             self.prepare_blur(&ctx, screen, now);
         }
         let search_blur_waiting =
@@ -6484,7 +6489,9 @@ impl eframe::App for SplineApp {
         if self.search_open && !self.has_modal() {
             // Search overlay sits below modals; nothing extra.
         }
-        if self.has_modal() && !(self.blur_waiting && (self.dialog.is_some() || self.profile_open))
+        if self.has_modal()
+            && !(self.blur_waiting
+                && (self.dialog.is_some() || self.profile_open || self.settings_open))
         {
             self.paint_modals(&mut modal_child, &snap, screen, now);
         }

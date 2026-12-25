@@ -142,9 +142,16 @@ impl SplineApp {
         self.home_scroll.step_inertia(self.dt);
         let hovered = ui.rect_contains_pointer(viewport);
         if hovered && (self.context_menu.is_none()) {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-            if wheel.abs() > 0.05 {
-                self.home_scroll.scroll_by(-wheel, now);
+            let (dx, dy, shift) = ui.input(|i| {
+                (
+                    i.smooth_scroll_delta.x,
+                    i.smooth_scroll_delta.y,
+                    i.modifiers.shift,
+                )
+            });
+            let route = ui::route_wheel(dx, dy, shift, false);
+            if route.vertical.abs() > 0.05 {
+                self.home_scroll.scroll_by(-route.vertical, now);
             }
         }
         let off = self.home_scroll.offset - slide * 2.0;
@@ -787,16 +794,15 @@ impl SplineApp {
         );
         if resp.hovered() && max_off > 0.0 {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
-            let dx = ui.input(|i| i.smooth_scroll_delta.x);
-            let dy = ui.input(|i| i.smooth_scroll_delta.y);
-            let delta = if dx.abs() > 0.01 {
-                dx
-            } else if ui.input(|i| i.modifiers.shift) {
-                dy
-            } else {
-                0.0
-            };
-            if delta.abs() > 0.01 {
+            let (dx, dy, shift) = ui.input(|i| {
+                (
+                    i.smooth_scroll_delta.x,
+                    i.smooth_scroll_delta.y,
+                    i.modifiers.shift,
+                )
+            });
+            let delta = ui::route_wheel(dx, dy, shift, true).horizontal;
+            if delta.abs() > 0.05 {
                 scroll.scroll_by(-delta, now);
             }
         }
@@ -981,48 +987,21 @@ impl SplineApp {
     ) {
         let display = format_error_message(message, rate_limit_hold, remaining_secs);
         let retry_label = retry_button_label("Try again", rate_limit_hold, remaining_secs);
-        let center = page.center();
-        let icon = Rect::from_center_size(pos2(center.x, center.y - 70.0), vec2(62.0, 62.0));
-        painter.circle_filled(icon.center(), 31.0, ui::c(self.theme.elevated));
-        ui::icon_center(
+        let clicked = ui::centered_error_block(
+            ui,
             painter,
-            icon,
+            page,
             egui_phosphor::regular::WARNING_CIRCLE,
-            28.0,
-            ui::c(self.theme.text_2),
-        );
-        painter.text(
-            pos2(center.x, center.y - 15.0),
-            egui::Align2::CENTER_CENTER,
             "Could not load Home",
-            fonts::semibold(22.0),
-            ui::c(self.theme.text),
-        );
-        let desc_rect = Rect::from_center_size(pos2(center.x, center.y + 18.0), vec2(420.0, 40.0));
-        ui::wrap_centered(
-            painter,
-            desc_rect,
             &display,
-            fonts::body(13.5),
-            ui::c(self.theme.text_3),
-        );
-        let btn = Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(132.0, 36.0));
-        let resp = ui
-            .interact(btn, egui::Id::new("home-retry"), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        painter.rect_filled(
-            btn,
-            ui::corner(8.0),
-            ui::c(self.theme.accent).gamma_multiply(if resp.hovered() { 1.0 } else { 0.9 }),
-        );
-        ui::text_center(
-            painter,
-            btn,
             &retry_label,
-            fonts::body(13.0),
-            ui::c(self.theme.btn_text),
+            egui::Id::new("home-retry"),
+            &self.theme,
+            fonts::semibold(22.0),
+            fonts::body(13.5),
+            420.0,
         );
-        if resp.clicked() {
+        if clicked {
             self.apply_action(Action::Retry);
         }
     }
@@ -1075,6 +1054,9 @@ impl SplineApp {
         page: Rect,
         now: f64,
     ) {
+        // Opaque clean loading surface: the ambient home backdrop and old
+        // content stay out of the skeleton.
+        painter.rect_filled(page, egui::CornerRadius::ZERO, ui::c(self.theme.surface));
         let base = ui::c(self.theme.elevated);
         let label_col = ui::c(self.theme.text_2);
         ui::spinner(

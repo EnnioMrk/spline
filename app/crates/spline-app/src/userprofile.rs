@@ -79,47 +79,25 @@ impl SplineApp {
         match cache {
             Some(Ok(profile)) => self.paint_user_profile_body(ui, painter, page, &profile, id, now),
             Some(Err(err)) => {
-                let center = page.center();
-                let icon =
-                    Rect::from_center_size(pos2(center.x, center.y - 60.0), vec2(62.0, 62.0));
-                painter.circle_filled(icon.center(), 31.0, ui::c(self.theme.elevated));
-                ui::icon_center(
-                    painter,
-                    icon,
-                    egui_phosphor::regular::WARNING_CIRCLE,
-                    26.0,
-                    ui::c(self.theme.text_2),
-                );
-                painter.text(
-                    pos2(center.x, center.y - 10.0),
-                    egui::Align2::CENTER_CENTER,
-                    "Could not load this profile",
-                    fonts::semibold(22.0),
-                    ui::c(self.theme.text),
-                );
                 let rate_hold = self.backend.rate_limit_hold();
                 let remaining = self.backend.rate_limit_remaining_secs();
                 let display = format_error_message(&err, rate_hold, remaining);
                 let retry_label = retry_button_label("Try again", rate_hold, remaining);
-                ui::wrap_centered(
+                let clicked = ui::centered_error_block(
+                    ui,
                     painter,
-                    Rect::from_center_size(pos2(center.x, center.y + 20.0), vec2(440.0, 40.0)),
+                    page,
+                    egui_phosphor::regular::WARNING_CIRCLE,
+                    "Could not load this profile",
                     &display,
-                    fonts::body(13.5),
-                    ui::c(self.theme.text_3),
-                );
-                let btn =
-                    Rect::from_center_size(pos2(center.x, center.y + 66.0), vec2(132.0, 36.0));
-                let resp = ui.interact(btn, egui::Id::new("user-retry"), Sense::click());
-                painter.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.accent));
-                ui::text_center(
-                    painter,
-                    btn,
                     &retry_label,
-                    fonts::body(13.0),
-                    ui::c(self.theme.btn_text),
+                    egui::Id::new("user-retry"),
+                    &self.theme,
+                    fonts::semibold(22.0),
+                    fonts::body(13.5),
+                    420.0,
                 );
-                if resp.clicked() {
+                if clicked {
                     if !(self.backend.rate_limit_hold()
                         && self.backend.rate_limit_remaining_secs() > 0)
                     {
@@ -508,6 +486,7 @@ impl SplineApp {
     }
 
     fn paint_user_skeleton(&self, painter: &egui::Painter, page: Rect, now: f64) {
+        painter.rect_filled(page, egui::CornerRadius::ZERO, ui::c(self.theme.surface));
         let base = ui::c(self.theme.elevated);
         let left = page.left() + 24.0;
         let avatar = Rect::from_min_size(pos2(left, page.top() + 64.0), vec2(120.0, 120.0));

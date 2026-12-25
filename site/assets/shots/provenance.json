@@ -4,12 +4,12 @@
   "labelOnSite": "Spline native app, bundled demo library. Real screenshot, not a live Spotify session.",
   "capture": {
     "source": "app/docs/screenshots",
-    "selectedSiteShots": "20 of 158 PNGs; all 20 match their v0.2.7 source hashes",
+    "selectedSiteShots": "20 of 158 PNGs; all 20 match their v0.2.8 source hashes",
     "host": "Xvfb 1440x900x24, Linux",
     "viewport": "1440x900 window",
     "date": "2026-12-24",
-    "binary": "v0.2.7 hotfix release build (About shows Version 0.2.7; local librespot engine playback with no device transfer, local engine controls and crash-hardened startup/shutdown, null-tolerant library parsing with bad-item skip, centered autofocused faster search with latest-wins queue, left-rail playlists on every route with placeholder covers; split Web API NCSPOT OAuth and playback OAuth, one re-login for Web API; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
-    "set": "156 app screenshots recaptured from the v0.2.7 release binary; 2 harness PNGs kept (158 PNGs total). Site uses the 20 selected below; 19 of the 20 site PNGs changed bytes in this recapture and were refreshed, 1 was unchanged.",
+    "binary": "v0.2.8 release build (About shows Version 0.2.8; safe rodio/cpal default-config audio sink fixing macOS playback crash, native-style user-authenticated search via user-token searchDesktop or Web API /search with no anonymous searchDesktop and 429 no fallback, search error/loading/input/scroll/settings-blur UI fixes, macOS Spline.app bundle no Terminal; split Web API NCSPOT OAuth and playback OAuth, one re-login for Web API; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
+    "set": "156 app screenshots recaptured from the v0.2.8 release binary; 2 harness PNGs kept (158 PNGs total). Site uses the 20 selected below; 14 of the 20 site PNGs changed bytes in this recapture and were refreshed, 6 were unchanged.",
     "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
   },
   "files": [

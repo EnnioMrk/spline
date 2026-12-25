@@ -478,3 +478,24 @@ internal `searchDesktop` with a 60 s cache and token reuse;
 `SPLINE_INTERNAL_SEARCH=0` forces Web API search. Left-rail playlists load on
 every route from cached/partial library data with wheel+inertia scrolling and
 placeholder covers. An in-flight search request cannot be cancelled.
+
+## Strand s26: safe audio sink and all-filter search
+
+The streaming engine opens exactly one rodio/cpal output stream through
+`audio_output::open_default_output`. That helper uses only
+`OutputStreamBuilder::from_device` and `open_stream` with the device default
+config. It avoids cpal 0.16's CoreAudio `supported_output_configs` scan and
+the librespot fork rodio backend's `create_sink().unwrap()`. There is no
+preflight probe and no open-then-drop path. The `SplineSink` wrapper owns the
+`OutputStream` on the player thread for the engine lifetime; a sink-open
+failure or panic is reported through a channel and becomes a clear engine
+start error. Local file playback shares the same opener.
+
+`RealBackend::search_page` uses one internal `searchDesktop` request for all
+non-user filters when a first-party user web token is available. Without the
+user token it uses Web API `/search` with the user OAuth token, so normal
+search does not depend on an anonymous shared token. The response maps every
+search section, and users still route to internal `searchUsers`. Results are
+cached for 60 seconds. A 429 stops without Web API fallback and keeps the
+rate-limit gate armed; a rejected cookie has a 30 s cooldown; token fallback
+runs only after HTTP 400.
