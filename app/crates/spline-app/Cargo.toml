@@ -26,6 +26,9 @@ notify-rust = "4"
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 global-hotkey = "0.11"
 discord-rich-presence = "1"
+open = "5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "time"] }
 
 [features]
 default = ["mock"]

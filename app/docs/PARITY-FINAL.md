@@ -389,10 +389,10 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.2.9 suite: 275 passed; see the v0.2.9 hotfix addendum); release
+(current v0.3.0 suite: 293 passed; see the v0.3.0 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.2.9 set: 160 script
-shots, 162 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
+`docs/screenshots/` (2 harness shots kept; current v0.3.0 set: 165 script
+scenes, 167 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
 `settings-shortcuts-*`, `settings-playback-*`, `settings-about-*`.
@@ -792,3 +792,55 @@ Download file names are unchanged; `site/download/` binaries and
 `SHA256SUMS` were not modified. The v0.2.8 size/SHA-256 labels are marked
 stale placeholders to refresh after the v0.2.9 CI artifacts are attached; the
 macOS tar contains `Spline.app`. No Worker deploy, no commit or push.
+
+
+# Strand s31+s32 hotfix addendum — v0.3.0
+
+Date: 2026-12-26. Version bumped 0.2.9 -> 0.3.0 in `Cargo.toml`/`Cargo.lock`.
+s31 core: global tracing subscriber (stderr info, `SPLINE_LOG=debug`) with a
+bridge for librespot log records and librespot WARN/ERROR captured into engine
+status; `PlayerEvent::Unavailable` shows the real librespot load error
+instead of generic text; a failed Spirc `from_context_uri` load gets one retry
+with resolved tracks via `PlayQueue` (playlist/album/artist/show/audiobook/
+liked, single-track fallback) and a 6 s context timeout fallback;
+loading/buffering clears on unavailable/stopped/end/session disconnect;
+`clear_error` runs before loads; explicit streaming client ID; sink parity
+verified by code comparison with the fork `RodioSink`. s32 app: persistent
+log file (`~/Library/Logs/Spline/spline.log` macOS,
+`~/.local/state/Spline/spline.log` Linux, `%LOCALAPPDATA%\Spline\logs\spline.log`
+Windows, 2 MB rotation, mirrors stderr; tracing installed before core);
+Settings > Diagnostics tab with log path, Copy log path/Recent log, Open log
+folder, and playback status; 12 s real-error toast with Copy error; persistent
+error strip above the player bar with Retry/Copy error/dismiss; Connecting/
+Buffering elapsed seconds; app `eprintln!` replaced with tracing. Known gap:
+many core `eprintln!` lines stay on stderr only and do not go to the log
+file. Root cause of the user's `Unavailable` is not yet confirmed live
+(hypothesis: librespot track loader failure — metadata/CDN/audio key/decoder —
+or the Spirc context path versus a reference Web API play).
+
+Honest limits: live macOS playback/CoreAudio, real Connect registration, and
+the macOS notification picker are untested in this sandbox; the root cause of
+the macOS `Unavailable` failure is unconfirmed.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(293 tests passed, 0 failed; core 217, app 76), `cargo build --release -p
+spline-app`, `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `scripts/slow-server-check.sh` PASS (home
+warmup max 202.12 ms, library warmup max 81.65 ms, settled max 54.45 ms,
+0 settled frames over 100 ms), `scripts/rate-limit-check.sh` PASS (persistent
+429 `Retry-After: 59` for 71 s: 1 request, hold sticky at 0 s, settled max
+45.29 ms, 0 over 100 ms), and `bash scripts/screenshots.sh docs/screenshots
+./target/release/spline` (165 ok, 0 ERR, 167 PNGs with 5 new Diagnostics and
+home playback-error scenes; About shows Version 0.3.0).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`,
+`app/docs/PARITY.md` updated to 0.3.0 / 293 tests / 167 screenshots, with the
+v0.2.4 re-login note kept prominent and the v0.3.0 logging/Diagnostics,
+real-error toast + error strip, elapsed Connecting seconds, context-load retry
+and tracing notes plus honest limits added. 14 of 20 site shots whose bytes
+changed were refreshed (6 unchanged); `provenance.json` updated to v0.3.0
+(20 selected of 167 PNGs). Download file names are unchanged;
+`site/download/` binaries and `SHA256SUMS` were not modified. The v0.2.9
+size/SHA-256 labels are marked stale placeholders to refresh after the v0.3.0
+CI artifacts are attached; the macOS tar contains `Spline.app`. No Worker
+deploy, no commit or push.

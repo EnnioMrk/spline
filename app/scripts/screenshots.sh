@@ -103,6 +103,8 @@ qshoot fullscreen-1440-dark fullscreen dark 1440 900
 qshoot fullscreen-none-1440-dark fullscreen-none dark 1440 900
 qshoot fullscreen-error-1440-dark fullscreen-error dark 1440 900
 qshoot settings-account-1440-dark settings dark 1440 900 "SPLINE_SETTINGS_TAB=account"
+qshoot settings-diagnostics-1440-dark settings dark 1440 900 "SPLINE_SETTINGS_TAB=diagnostics"
+qshoot home-play-error-1440-dark home dark 1440 900 "SPLINE_PLAY_ERROR=Librespot%20playback%20error:%20audio%20key%20request%20failed:%20AES%20key%20timeout%20after%2010s"
 qshoot settings-appearance-1440-dark settings dark 1440 900 "SPLINE_SETTINGS_TAB=appearance"
 qshoot settings-playback-1440-dark settings dark 1440 900 "SPLINE_SETTINGS_TAB=playback"
 qshoot settings-playback-scroll-1440-dark settings dark 1440 900 "SPLINE_SETTINGS_TAB=playback SPLINE_SETTINGS_SCROLL=300"
@@ -142,6 +144,7 @@ qshoot local-scan-1440-light local light 1440 900 "SPLINE_LOCAL_FOLDER=${LOCAL_D
 qshoot dialog-edit-1440-light edit light 1440 900
 qshoot dialog-import-1440-light dialog:importtracks light 1440 900
 qshoot settings-desktop-1440-light settings light 1440 900 "SPLINE_SETTINGS_TAB=desktop"
+qshoot settings-diagnostics-1440-light settings light 1440 900 "SPLINE_SETTINGS_TAB=diagnostics"
 qshoot settings-playback-1440-light settings light 1440 900 "SPLINE_SETTINGS_TAB=playback"
 qshoot miniplayer-1440-dark miniplayer dark 1440 900 "SPLINE_WINDOW_SIZE=900x600 SPLINE_MINI_POS=0,0"
 
@@ -156,6 +159,8 @@ qshoot search-1024-dark search dark 1024 700 "SPLINE_QUERY=neon"
 qshoot queue-1024-dark queue dark 1024 700
 qshoot fullscreen-1024-dark fullscreen dark 1024 700
 qshoot settings-1024-dark settings dark 1024 700 "SPLINE_SETTINGS_TAB=appearance"
+qshoot settings-diagnostics-1024-dark settings dark 1024 700 "SPLINE_SETTINGS_TAB=diagnostics"
+qshoot home-play-error-1024-dark home dark 1024 700 "SPLINE_PLAY_ERROR=Librespot%20playback%20error:%20audio%20key%20request%20failed:%20AES%20key%20timeout%20after%2010s"
 qshoot show-1024-dark show dark 1024 700
 qshoot audiobook-1024-dark audiobook dark 1024 700
 qshoot search-shows-1024-dark search dark 1024 700 "SPLINE_QUERY=signal SPLINE_SEARCH_FILTER=shows"

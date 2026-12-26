@@ -4,13 +4,19 @@
 
 use std::any::Any;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc as std_mpsc, Arc, Mutex};
+use std::sync::{mpsc as std_mpsc, Arc, Mutex, Once, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use tracing::field::{Field, Visit};
+use tracing::Level;
+use tracing_subscriber::layer::{Context as TracingContext, Layer, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
 
 use librespot_audio::AudioFile;
 use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
@@ -49,6 +55,263 @@ const ENGINE_START_TIMEOUT_SECS: u64 = 20;
 
 /// Audio cache size limit (5 GiB) for the librespot encrypted audio cache.
 const AUDIO_CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+const LOG_CAPTURE_LIMIT: usize = 64;
+const LOG_MESSAGE_LIMIT: usize = 500;
+const GENERIC_UNAVAILABLE_MESSAGE: &str =
+    "Spotify could not play this track. Check the connection and the audio output device.";
+
+/// One captured librespot/log warning or error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CapturedLog {
+    level: &'static str,
+    target: String,
+    message: String,
+}
+
+impl CapturedLog {
+    fn display(&self) -> String {
+        if self.target.is_empty() || self.target == "log" {
+            format!("{}: {}", self.level, self.message)
+        } else {
+            format!("{} {}: {}", self.level, self.target, self.message)
+        }
+    }
+}
+
+/// Shared buffer of the latest WARN and ERROR log lines from librespot.
+#[derive(Debug, Default)]
+struct LogSink {
+    entries: Mutex<VecDeque<CapturedLog>>,
+}
+
+impl LogSink {
+    fn push(&self, entry: CapturedLog) {
+        let Ok(mut entries) = self.entries.lock() else {
+            return;
+        };
+        entries.push_back(entry);
+        while entries.len() > LOG_CAPTURE_LIMIT {
+            entries.pop_front();
+        }
+    }
+
+    fn snapshot(&self) -> Vec<CapturedLog> {
+        self.entries.lock().map_or_else(
+            |err| err.into_inner().iter().cloned().collect(),
+            |entries| entries.iter().cloned().collect(),
+        )
+    }
+
+    fn latest(&self) -> Option<CapturedLog> {
+        self.entries
+            .lock()
+            .ok()
+            .and_then(|entries| entries.back().cloned())
+    }
+
+    fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
+    }
+
+    /// Pick the most useful error detail: a root ERROR before the player's
+    /// generic skip line, then a WARN, and never the generic skip line alone.
+    fn root_error(&self) -> Option<CapturedLog> {
+        let entries = self.snapshot();
+        let not_skip_wrapper = |entry: &&CapturedLog| {
+            !entry
+                .message
+                .contains("Skipping to next track, unable to load track")
+        };
+        entries
+            .iter()
+            .rev()
+            .find(|entry| entry.level == "ERROR" && not_skip_wrapper(entry))
+            .or_else(|| entries.iter().rev().find(|entry| entry.level == "WARN"))
+            .or_else(|| {
+                entries
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.level == "ERROR" && !entry.message.trim().is_empty())
+            })
+            .cloned()
+    }
+}
+
+/// Subscriber-side registry of active engine log sinks. A global subscriber is
+/// installed once and fans WARN/ERROR events out to every live engine.
+#[derive(Default)]
+struct CaptureState {
+    sinks: Mutex<Vec<Weak<LogSink>>>,
+}
+
+impl CaptureState {
+    fn register(&self, sink: &Arc<LogSink>) {
+        let Ok(mut sinks) = self.sinks.lock() else {
+            return;
+        };
+        sinks.retain(|weak| weak.strong_count() > 0);
+        sinks.push(Arc::downgrade(sink));
+    }
+
+    fn push(&self, entry: CapturedLog) {
+        let Ok(mut sinks) = self.sinks.lock() else {
+            return;
+        };
+        sinks.retain(|weak| {
+            if let Some(sink) = weak.upgrade() {
+                sink.push(entry.clone());
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+static CAPTURE_STATE: OnceLock<Arc<CaptureState>> = OnceLock::new();
+static TRACING_INIT: Once = Once::new();
+
+fn capture_state() -> Arc<CaptureState> {
+    Arc::clone(CAPTURE_STATE.get_or_init(|| Arc::new(CaptureState::default())))
+}
+
+#[derive(Default)]
+struct LogVisitor {
+    message: String,
+    target: String,
+}
+
+impl Visit for LogVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{value:?}");
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        match field.name() {
+            "message" => self.message = value.to_string(),
+            "log.target" => self.target = value.to_string(),
+            _ => {}
+        }
+    }
+}
+
+struct CaptureLayer {
+    state: Arc<CaptureState>,
+}
+
+impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: TracingContext<'_, S>) {
+        let level = match *event.metadata().level() {
+            Level::ERROR => "ERROR",
+            Level::WARN => "WARN",
+            _ => return,
+        };
+        let metadata = event.metadata();
+        let mut visitor = LogVisitor::default();
+        event.record(&mut visitor);
+        let target = if metadata.target() == "log" && !visitor.target.is_empty() {
+            visitor.target
+        } else {
+            metadata.target().to_string()
+        };
+        if !target.starts_with("librespot") {
+            return;
+        }
+        self.state.push(CapturedLog {
+            level,
+            target,
+            message: sanitize_log_message(&visitor.message),
+        });
+    }
+}
+
+fn sanitize_log_message(message: &str) -> String {
+    let single_line: String = message
+        .chars()
+        .map(|ch| match ch {
+            '\n' | '\r' | '\t' => ' ',
+            other => other,
+        })
+        .collect();
+    let trimmed = single_line.trim();
+    if trimmed.chars().count() > LOG_MESSAGE_LIMIT {
+        let mut cut: String = trimmed.chars().take(LOG_MESSAGE_LIMIT).collect();
+        cut.push_str("...");
+        cut
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Install the process-wide tracing subscriber once. `SPLINE_LOG` selects the
+/// level (`info` by default, `debug` for librespot connection/load details).
+/// The subscriber also bridges `log` records, which the librespot fork crates use.
+fn init_engine_tracing() {
+    TRACING_INIT.call_once(|| {
+        let filter = std::env::var("SPLINE_LOG")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "info".to_string());
+        let env_filter = match tracing_subscriber::EnvFilter::try_new(&filter) {
+            Ok(env_filter) => env_filter,
+            Err(err) => {
+                eprintln!("spline: logging: invalid SPLINE_LOG={filter:?}: {err}; using info");
+                tracing_subscriber::EnvFilter::new("info")
+            }
+        };
+        let subscriber = tracing_subscriber::registry()
+            .with(env_filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_ansi(false),
+            )
+            .with(CaptureLayer {
+                state: capture_state(),
+            });
+        if let Err(err) = subscriber.try_init() {
+            eprintln!("spline: logging: could not install tracing subscriber: {err}");
+        }
+    });
+}
+
+fn register_log_sink() -> Arc<LogSink> {
+    let sink = Arc::new(LogSink::default());
+    capture_state().register(&sink);
+    init_engine_tracing();
+    sink
+}
+
+fn unavailable_message(detail: Option<&str>) -> String {
+    match detail.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(detail) => format!("Spotify could not play this track: {detail}"),
+        None => GENERIC_UNAVAILABLE_MESSAGE.to_string(),
+    }
+}
+
+fn mark_player_unavailable(
+    status: &mut EngineStatus,
+    uri: String,
+    shared: &EngineShared,
+) -> String {
+    let detail = shared.root_log_detail();
+    let latest_log = shared.latest_log();
+    let message = unavailable_message(detail.as_deref());
+    eprintln!(
+        "spline: playback: player event unavailable uri={uri} detail={detail:?} log={latest_log:?} message={message}"
+    );
+    status.paused = true;
+    status.last_log = latest_log;
+    status.error = Some(message.clone());
+    status.last_event = Some("unavailable".into());
+    message
+}
 
 /// Sink wrapper that applies the real PCM DSP chain before the audio backend.
 struct DspSink {
@@ -239,13 +502,52 @@ pub struct EngineStatus {
     pub last_queue_push_error: Option<String>,
     /// Error of the last engine command.
     pub last_command_error: Option<String>,
+    /// Last captured librespot WARN/ERROR line, for diagnostics and UI details.
+    pub last_log: Option<String>,
 }
 
 /// Shared state between the worker thread and the backend.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EngineShared {
     pub device_id: String,
     pub status: Mutex<EngineStatus>,
+    log_sink: Arc<LogSink>,
+}
+
+impl Default for EngineShared {
+    fn default() -> Self {
+        Self {
+            device_id: String::new(),
+            status: Mutex::new(EngineStatus::default()),
+            log_sink: Arc::new(LogSink::default()),
+        }
+    }
+}
+
+impl EngineShared {
+    fn new(device_id: String) -> Self {
+        Self {
+            device_id,
+            status: Mutex::new(EngineStatus::default()),
+            log_sink: register_log_sink(),
+        }
+    }
+
+    fn root_log_detail(&self) -> Option<String> {
+        self.log_sink.root_error().map(|entry| entry.display())
+    }
+
+    fn latest_log(&self) -> Option<String> {
+        self.log_sink.latest().map(|entry| entry.display())
+    }
+
+    fn snapshot_status(&self) -> EngineStatus {
+        let mut status = self.status.lock().map_or_default(|status| status.clone());
+        if let Some(log) = self.latest_log() {
+            status.last_log = Some(log);
+        }
+        status
+    }
 }
 
 enum EngineCommand {
@@ -303,8 +605,17 @@ impl StreamingEngine {
     ) -> SpotifyResult<Self> {
         let access_token = auth.streaming_access_token()?;
         let settings = settings.validated();
+        // Match the OAuth client id explicitly, like the reference spotify-player
+        // setup. The fork defaults to the keymaster id on desktop, but an explicit
+        // value stays aligned when the streaming client id is configured.
+        let streaming_client_id = if config.streaming_client_id.trim().is_empty() {
+            crate::spotify::config::STREAMING_CLIENT_ID.to_string()
+        } else {
+            config.streaming_client_id.clone()
+        };
         // Honour Spline's autoplay setting as the librespot session override.
         let session_config = SessionConfig {
+            client_id: streaming_client_id,
             autoplay: Some(settings.autoplay),
             ..SessionConfig::default()
         };
@@ -312,10 +623,7 @@ impl StreamingEngine {
         let device_name = config.device_name.clone();
         let dsp = Arc::new(Mutex::new(DspChain::new(settings.clone(), DSP_SAMPLE_RATE)));
         let dsp_worker = Arc::clone(&dsp);
-        let shared = Arc::new(EngineShared {
-            device_id: device_id.clone(),
-            status: Mutex::new(EngineStatus::default()),
-        });
+        let shared = Arc::new(EngineShared::new(device_id.clone()));
         let shared_worker = Arc::clone(&shared);
         let (commands, mut command_rx) = tokio_mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = std_mpsc::channel::<Result<(), String>>();
@@ -406,8 +714,14 @@ impl StreamingEngine {
                                                 eprintln!("spline: playback: {message}");
                                                 if let Ok(mut status) = shared_worker.status.lock() {
                                                     status.connected = false;
+                                                    status.paused = true;
                                                     status.error = Some(message);
-                                                    status.last_event = Some("unavailable".into());
+                                                    status.last_log =
+                                                        shared_worker.latest_log();
+                                                    status.last_event =
+                                                        Some("unavailable".into());
+                                                    status.seq =
+                                                        status.seq.saturating_add(1);
                                                 }
                                                 spirc_handle = None;
                                                 None
@@ -432,6 +746,7 @@ impl StreamingEngine {
                                             if uris.is_empty() {
                                                 continue;
                                             }
+                                            let track_count = uris.len();
                                             let request = LoadRequest::from_tracks(
                                                 uris,
                                                 LoadRequestOptions {
@@ -447,14 +762,19 @@ impl StreamingEngine {
                                             let load_started = Instant::now();
                                             match spirc.load(request) {
                                                 Ok(()) => eprintln!(
-                                                    "spline: playback: queued track load start_index={start_index} in {} us",
+                                                    "spline: playback: spirc load result kind=tracks start_index={start_index} tracks={track_count} result=ok in {} us",
                                                     load_started.elapsed().as_micros()
                                                 ),
-                                                Err(err) => record_command_error(
-                                                    Err(err),
-                                                    "play_queue",
-                                                    &shared_worker,
-                                                ),
+                                                Err(err) => {
+                                                    eprintln!(
+                                                        "spline: playback: spirc load result kind=tracks start_index={start_index} result=err: {err}"
+                                                    );
+                                                    record_command_error(
+                                                        Err(err),
+                                                        "play_queue",
+                                                        &shared_worker,
+                                                    );
+                                                }
                                             }
                                         }
                                         EngineCommand::PlayContext {
@@ -477,14 +797,19 @@ impl StreamingEngine {
                                             let load_started = Instant::now();
                                             match spirc.load(request) {
                                                 Ok(()) => eprintln!(
-                                                    "spline: playback: queued context load context={context_uri} track={playing_uri:?} in {} us",
+                                                    "spline: playback: spirc load result kind=context context={context_uri} track={playing_uri:?} result=ok in {} us",
                                                     load_started.elapsed().as_micros()
                                                 ),
-                                                Err(err) => record_command_error(
-                                                    Err(err),
-                                                    "play_context",
-                                                    &shared_worker,
-                                                ),
+                                                Err(err) => {
+                                                    eprintln!(
+                                                        "spline: playback: spirc load result kind=context context={context_uri} track={playing_uri:?} result=err: {err}"
+                                                    );
+                                                    record_command_error(
+                                                        Err(err),
+                                                        "play_context",
+                                                        &shared_worker,
+                                                    );
+                                                }
                                             }
                                         }
                                         EngineCommand::Pause => {
@@ -644,13 +969,23 @@ impl StreamingEngine {
 
     #[must_use]
     pub fn status(&self) -> EngineStatus {
-        self.shared.status.lock().map_or_default(|s| s.clone())
+        self.shared.snapshot_status()
     }
 
     /// True when the engine session was started with an encrypted audio cache.
     #[must_use]
     pub fn has_audio_cache(&self) -> bool {
         self.has_audio_cache
+    }
+
+    /// Clear a previous playback error before a retry or a new load.
+    pub fn clear_error(&self) {
+        if let Ok(mut status) = self.shared.status.lock() {
+            status.error = None;
+            status.last_command_error = None;
+            status.last_log = None;
+        }
+        self.shared.log_sink.clear();
     }
 
     /// Replace the librespot playback context with an overlay queue and start
@@ -1142,8 +1477,11 @@ fn spawn_event_task(
                         status.last_event = Some("session_disconnected".into());
                         None
                     }
-                    player::PlayerEvent::Stopped { .. } => {
-                        eprintln!("spline: playback: player event stopped");
+                    player::PlayerEvent::Stopped { track_id, .. } => {
+                        eprintln!(
+                            "spline: playback: player event stopped uri={}",
+                            track_id.to_uri()
+                        );
                         status.paused = true;
                         status.last_event = Some("stopped".into());
                         Some(FadeAction::Stopped)
@@ -1153,15 +1491,8 @@ fn spawn_event_task(
                         status.last_event = Some("end_of_track".into());
                         Some(FadeAction::Stopped)
                     }
-                    player::PlayerEvent::Unavailable { .. } => {
-                        let uri = status.track_uri.clone().unwrap_or_default();
-                        let message = "Spotify could not play this track. Check the connection and the audio output device.";
-                        eprintln!(
-                            "spline: playback: player event unavailable uri={uri}: {message}"
-                        );
-                        status.paused = true;
-                        status.error = Some(message.into());
-                        status.last_event = Some("unavailable".into());
+                    player::PlayerEvent::Unavailable { track_id, .. } => {
+                        let _ = mark_player_unavailable(&mut status, track_id.to_uri(), &shared);
                         Some(FadeAction::Stopped)
                     }
                     player::PlayerEvent::SetQueue {
@@ -1170,6 +1501,11 @@ fn spawn_event_task(
                         next_tracks,
                         prev_tracks,
                     } => {
+                        eprintln!(
+                            "spline: playback: connect queue resolved context={context_uri} current={:?} next={}",
+                            current_track.as_ref().map(|track| track.uri.as_str()),
+                            next_tracks.len()
+                        );
                         let next: Vec<EngineQueueTrack> = next_tracks
                             .into_iter()
                             .map(|t| EngineQueueTrack {
@@ -1408,7 +1744,138 @@ mod tests {
         Arc::new(EngineShared {
             device_id: "test-device".into(),
             status: Mutex::new(EngineStatus::default()),
+            log_sink: Arc::new(LogSink::default()),
         })
+    }
+
+    #[test]
+    fn capture_layer_records_warn_and_error_only() {
+        let state = Arc::new(CaptureState::default());
+        let sink = Arc::new(LogSink::default());
+        state.register(&sink);
+        let subscriber = tracing_subscriber::registry().with(CaptureLayer {
+            state: Arc::clone(&state),
+        });
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "librespot_playback::player", "Ignored info line");
+            tracing::debug!(target: "librespot_playback::player", "Ignored debug line");
+            tracing::warn!(
+                target: "librespot_playback::player",
+                "Unable to load key, continuing without decryption: audio key response timeout"
+            );
+            tracing::error!(
+                target: "librespot_audio::fetch",
+                "Fetching https://cdn failed with error StatusCode(403)"
+            );
+            tracing::error!(
+                target: "librespot_backend",
+                "multi line\nerror\nmessage"
+            );
+        });
+        let entries = sink.snapshot();
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        assert_eq!(entries[0].level, "WARN");
+        assert!(entries[0].message.contains("Unable to load key"));
+        assert_eq!(entries[1].level, "ERROR");
+        assert_eq!(entries[1].target, "librespot_audio::fetch");
+        assert!(entries[1].message.contains("StatusCode(403)"));
+        assert_eq!(entries[2].message, "multi line error message");
+    }
+
+    #[test]
+    fn unavailable_event_uses_captured_librespot_error() {
+        let shared = test_shared();
+        shared.log_sink.push(CapturedLog {
+            level: "WARN",
+            target: "librespot_core::audio_key".into(),
+            message: "Audio key response timeout".into(),
+        });
+        shared.log_sink.push(CapturedLog {
+            level: "ERROR",
+            target: "librespot_audio::fetch".into(),
+            message: "Fetching https://cdn failed with error StatusCode(403)".into(),
+        });
+        shared.log_sink.push(CapturedLog {
+            level: "ERROR",
+            target: "librespot_playback::player".into(),
+            message: "Skipping to next track, unable to load track <Track { id: 1 }>: ()".into(),
+        });
+        let mut status = EngineStatus::default();
+        let message = mark_player_unavailable(
+            &mut status,
+            "spotify:track:4uLU6hMCjMI75M1A2tKUQC".to_string(),
+            &shared,
+        );
+        assert!(
+            message.contains("Spotify could not play this track:"),
+            "{message}"
+        );
+        assert!(
+            message.contains("StatusCode(403)"),
+            "real load error must reach UI: {message}"
+        );
+        assert!(
+            !message.contains("Skipping to next track"),
+            "generic player skip line must not hide the root cause: {message}"
+        );
+        assert_eq!(status.error.as_deref(), Some(message.as_str()));
+        assert_eq!(status.last_event.as_deref(), Some("unavailable"));
+        assert!(status.paused);
+        assert!(status
+            .last_log
+            .as_deref()
+            .unwrap()
+            .contains("Skipping to next track"));
+        let snapshot = shared.snapshot_status();
+        assert!(snapshot
+            .last_log
+            .as_deref()
+            .unwrap()
+            .contains("Skipping to next track"));
+    }
+
+    #[test]
+    fn tracing_bridge_captures_librespot_log_records() {
+        let sink = register_log_sink();
+        log::warn!(
+            target: "librespot_playback::player",
+            "Unable to load key, continuing without decryption: audio key response timeout"
+        );
+        log::error!(
+            target: "librespot_playback::player",
+            "Skipping to next track, unable to load track <Track {{ id: 1 }}>: ()"
+        );
+        log::error!(
+            target: "librespot_audio::fetch",
+            "Fetching https://cdn failed with error StatusCode(403)"
+        );
+        let entries = sink.snapshot();
+        assert!(
+            entries.iter().any(|entry| {
+                entry.level == "WARN"
+                    && entry.target.contains("librespot_playback")
+                    && entry.message.contains("Unable to load key")
+            }),
+            "log bridge must capture librespot warnings: {entries:?}"
+        );
+        assert!(
+            entries.iter().any(|entry| {
+                entry.level == "ERROR"
+                    && entry.target.contains("librespot_audio")
+                    && entry.message.contains("StatusCode(403)")
+            }),
+            "log bridge must capture librespot errors: {entries:?}"
+        );
+        let shared = EngineShared {
+            device_id: "test-device".into(),
+            status: Mutex::new(EngineStatus::default()),
+            log_sink: Arc::clone(&sink),
+        };
+        let detail = shared.root_log_detail().expect("root error detail");
+        assert!(
+            detail.contains("StatusCode(403)"),
+            "root detail must skip the player skip wrapper: {detail}"
+        );
     }
 
     #[test]

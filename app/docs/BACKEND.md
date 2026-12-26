@@ -260,13 +260,23 @@ mutations also use local engine commands while the engine runs. The Web API
 device commands and transfer are used only when streaming is disabled or no
 local engine is available.
 
-Playback diagnostics go to stderr with the prefix `spline: playback:`. The
-engine worker catches panics and sends them as a start error. Before starting
-the player thread it checks the audio output; the librespot rodio backend
-panics when no output device exists, so the check catches that and returns a
-clear error. The sink factory also catches a late output failure and returns a
-failing sink instead of panicking. Shutdown awaits the `Spirc` task, drops the
-player thread, and joins the engine thread.
+Playback diagnostics go to stderr with the prefix `spline: playback:` and, from
+v0.3.0, through the global tracing subscriber to the persistent log file
+(`~/Library/Logs/Spline/spline.log` macOS,
+`~/.local/state/Spline/spline.log` Linux,
+`%LOCALAPPDATA%\Spline\logs\spline.log` Windows; 2 MB rotation; `SPLINE_LOG=debug`
+for debug). A bridge forwards librespot log records and captures librespot
+WARN/ERROR into engine status. Some core `eprintln!` lines still write only to
+stderr. A failed Spirc `from_context_uri` load retries with resolved tracks
+via `PlayQueue` (playlist/album/artist/show/audiobook/liked, single-track
+fallback) and has a 6 s context timeout fallback; loading/buffering clears on
+unavailable/stopped/end/session disconnect; `PlayerEvent::Unavailable` reports
+the real librespot load error. The engine worker catches panics and sends them
+as a start error. Before starting the player thread it checks the audio output;
+the librespot rodio backend panics when no output device exists, so the check
+catches that and returns a clear error. The sink factory also catches a late
+output failure and returns a failing sink instead of panicking. Shutdown
+awaits the `Spirc` task, drops the player thread, and joins the engine thread.
 
 Local engine playback, clean audio-output failure, and queue selection are
 tested with a fake engine command layer on a local HTTP server. Actual audio

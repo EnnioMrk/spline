@@ -31,6 +31,9 @@ librespot-audio = { package = "spotify-player-librespot-audio", version = "0.8.1
 librespot-metadata = { package = "spotify-player-librespot-metadata", version = "0.8.1", optional = true }
 http = { version = "1", optional = true }
 tokio = { version = "1", optional = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+log = { version = "0.4", optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", optional = true, features = ["env-filter"] }
 
 [features]
 default = ["mock", "streaming", "local-audio"]
@@ -47,6 +50,9 @@ streaming = [
     "dep:http",
     "dep:tokio",
     "dep:rodio",
+    "dep:log",
+    "dep:tracing",
+    "dep:tracing-subscriber",
 ]
 # Local file playback (symphonia decode + rodio/cpal output).
 local-audio = ["dep:rodio"]

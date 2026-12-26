@@ -41,11 +41,22 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 > playing-track changes with dedupe), loads contexts through the librespot
 > Spirc context URI (no full track-list fetch first), waits for engine
 > readiness with error propagation, prewarms the engine, and shows immediate
-> Connecting/Buffering feedback plus one real playback error toast. Live
-> macOS/CoreAudio playback, real Connect registration, the macOS notification
-> picker, `Spline.app` Finder launch/Gatekeeper, and real sp_dc search/429
-> behavior are untested in this sandbox; an in-flight search request cannot
-> be cancelled.
+> Connecting/Buffering feedback plus one real playback error toast. v0.3.0 adds
+> a persistent log file (`~/Library/Logs/Spline/spline.log` macOS,
+> `~/.local/state/Spline/spline.log` Linux,
+> `%LOCALAPPDATA%\Spline\logs\spline.log` Windows; 2 MB rotation; mirrors
+> stderr) and Settings > Diagnostics with log path, Copy log path/recent log,
+> Open log folder, and playback status. It shows the full real librespot
+> playback error in a 12 s toast with Copy error plus a persistent error strip
+> with Retry/Copy error/dismiss, shows elapsed Connecting/Buffering seconds,
+> and retries context loads with resolved tracks plus a 6 s timeout fallback so
+> loading never sticks. A tracing bridge captures librespot WARN/ERROR into
+> engine status. The root cause of the macOS `Unavailable` playback failure is
+> not confirmed live; live macOS/CoreAudio playback, real Connect
+> registration, the macOS notification picker, `Spline.app` Finder
+> launch/Gatekeeper, and real sp_dc search/429 behavior are untested in this
+> sandbox; an in-flight search request cannot be cancelled, and some core
+> `eprintln!` lines stay on stderr only.
 >
 > **macOS downloads are now `Spline.app`** (inside `spline-macos-universal.tar.gz`).
 > Extract, drag `Spline.app` to Applications, and open it like a normal app:
@@ -108,9 +119,14 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
   (documented note only); Jam is not implemented.
 - **Playback and lyrics** — native in-app streaming with the librespot fork
   from `spotify-player` (device name default `Spline`). Contexts load through
-  the Spirc context URI (no full track-list fetch first), the engine prewarms
+  the Spirc context URI (no full track-list fetch first), a failed context load
+  retries with resolved tracks and a 6 s timeout fallback, the engine prewarms
   in the background, and playback controls show immediate Connecting/Buffering
-  feedback. Spotify Connect transfer and device list, player bar, queue drawer
+  feedback with elapsed seconds. Errors show the full real librespot text in a
+  12 s toast with Copy error and a persistent error strip with Retry/Copy
+  error/dismiss. Settings > Diagnostics shows the persistent log path, copy
+  and open actions, and playback status. Spotify Connect transfer and device
+  list, player bar, queue drawer
   with remove, reorder, undo, and clear while the integrated engine is active,
   autoplay toggle (queue-end radio fallback; native context with sp_dc),
   fullscreen player with synced and word-timed lyrics from 4 providers (LRCLIB,
@@ -183,6 +199,19 @@ or the website <https://spline.ennio.vip/>.
   after the old token is kept for playback.
 - **v0.2.4 requires re-login because the old client ID is blocked by Spotify.
   Your playback sign-in is kept; sign in once to reconnect Web API.**
+- v0.3.0 adds persistent file logging and Settings > Diagnostics, surfaces the
+  full real librespot playback error (12 s toast with Copy error plus a
+  persistent error strip with Retry/Copy error/dismiss), shows elapsed
+  Connecting/Buffering seconds, and retries context loads with resolved tracks
+  plus a 6 s timeout fallback so loading clears. It installs a tracing
+  subscriber before core starts (`SPLINE_LOG=debug`), bridges librespot log
+  records, captures librespot WARN/ERROR into engine status, and uses the real
+  Unavailable load error instead of generic text. The root cause of the macOS
+  `Unavailable` failure is not confirmed live; live macOS playback and Connect
+  are untested in this sandbox, and some core `eprintln!` lines stay on stderr
+  only. The log file lives at `~/Library/Logs/Spline/spline.log` on macOS,
+  `~/.local/state/Spline/spline.log` on Linux, and
+  `%LOCALAPPDATA%\Spline\logs\spline.log` on Windows (2 MB rotation).
 - v0.2.9 fixes the macOS notification application identity (set once at native
   init with a `__CFBundleIdentifier` fallback; notifications fire only for
   real playing-track changes with dedupe) and play start: contexts load through
@@ -283,7 +312,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 275 tests.
+The test suite has 293 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -303,9 +332,9 @@ cd app
 bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
-The current set has 162 PNGs in
-[`app/docs/screenshots/`](app/docs/screenshots/) (160 recaptured from the
-v0.2.9 release binary plus 2 harness PNGs).
+The current set has 167 PNGs in
+[`app/docs/screenshots/`](app/docs/screenshots/) (165 recaptured from the
+v0.3.0 release binary plus 2 harness PNGs).
 
 ### CI workflows
 
@@ -349,6 +378,7 @@ The app reads these common variables. The full list is in
 | `SPLINE_DISABLE_EFFECTS=1` | Disable the wgpu prism ribbon shader. |
 | `SPLINE_EXIT_AFTER_MS` | Exit after the given milliseconds (smoke tests and screenshots). |
 | `SPLINE_FRAME_LOG=1` | Print frame count, average, max, and over-100 ms stats on exit. |
+| `SPLINE_LOG=debug` | Log level for the tracing subscriber; default is `info` on stderr and the persistent log file. |
 | `SPLINE_MULTI_INSTANCE=1` | Skip the single-instance listener (test harnesses). |
 
 Other `SPLINE_SPOTIFY_*_BASE` variables override API base URLs for tests and
@@ -399,16 +429,23 @@ self-hosted proxies. See [`app/docs/BACKEND.md`](app/docs/BACKEND.md).
   shapes/latency are untested in this sandbox.
 - **Playback:** `play_uri` loads contexts through the Spirc context URI
   (`from_context_uri` + `PlayingTrack::Uri`) without fetching full track lists
-  first; engine readiness waits for Spirc new/spawn/activate with error
-  propagation; `Backend::warm_playback` prewarms the engine; Spirc task exit is
-  monitored. `audio_output.rs` opens one rodio/cpal output stream with the
-  device default config (no preflight probe and no `supported_output_configs`
-  scan); `SplineSink` owns the stream for the engine lifetime and failures
-  show a clear error instead of crashing. Real macOS/CoreAudio audio output,
-  real Connect registration, and the macOS notification permission picker
-  (`set_application` / `use_default`) are untested in this sandbox. The UI
-  shows Connecting/Buffering immediately; notifications fire only on real
-  playing-track changes with dedupe.
+  first, and retries a failed load with resolved tracks via `PlayQueue` plus a
+  6 s timeout fallback; engine readiness waits for Spirc new/spawn/activate
+  with error propagation; `Backend::warm_playback` prewarms the engine; Spirc
+  task exit is monitored. v0.3.0 surfaces the real librespot load error for
+  `PlayerEvent::Unavailable`, captures librespot WARN/ERROR into engine status,
+  and clears loading on unavailable/stopped/end/session disconnect.
+  `audio_output.rs` opens one rodio/cpal output stream with the device default
+  config (no preflight probe and no `supported_output_configs` scan);
+  `SplineSink` owns the stream for the engine lifetime and failures show a
+  clear error instead of crashing. The root cause of the macOS `Unavailable`
+  playback failure is not confirmed live (the hypothesis is a librespot track
+  loader failure or the Spirc context path); live macOS/CoreAudio audio
+  output, real Connect registration, and the macOS notification permission
+  picker (`set_application` / `use_default`) are untested in this sandbox. The
+  UI shows Connecting/Buffering immediately with elapsed seconds; notifications
+  fire only on real playing-track changes with dedupe. Core log lines that
+  still use `eprintln!` stay on stderr only, not in the persistent log file.
 - **Playlist delete:** the public Spotify Web API has no true delete for an
   owned playlist. Delete removes it from your library only.
 - **Covers:** remote HTTP/HTTPS cover and artwork URLs load asynchronously

@@ -3,7 +3,7 @@
 use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense, ViewportCommand, ViewportId};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_time, playback_loading_text, Snapshot, SplineApp};
+use crate::app::{format_time, Snapshot, SplineApp};
 use crate::fonts;
 use crate::ui;
 
@@ -73,10 +73,11 @@ impl SplineApp {
 
                 let player = &snap.player;
                 let Some(track) = &player.track else {
+                    let label = self.current_loading_label(player, now);
                     ui::text_center(
                         &p,
                         Rect::from_center_size(screen.center(), vec2(screen.width() - 32.0, 24.0)),
-                        playback_loading_text(player).unwrap_or("Nothing playing"),
+                        label.as_deref().unwrap_or("Nothing playing"),
                         fonts::body(13.0),
                         ui::c(self.theme.text_3),
                     );
@@ -107,8 +108,8 @@ impl SplineApp {
                     fonts::medium(14.5),
                     ui::c(self.theme.text),
                 );
-                let loading_text = playback_loading_text(player);
-                let artist = loading_text.map_or_else(
+                let loading_text = self.current_loading_label(player, now);
+                let artist = loading_text.as_deref().map_or_else(
                     || {
                         track
                             .artists

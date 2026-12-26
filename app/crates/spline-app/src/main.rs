@@ -79,6 +79,7 @@ mod fullscreen;
 mod home;
 mod i18n;
 mod library;
+mod logging;
 mod mini;
 mod native;
 mod overlays;
@@ -110,8 +111,12 @@ fn load_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    let log_path = logging::init_logging();
     if !native::skip_single_instance() && !native::acquire_single_instance() {
-        eprintln!("spline: another instance is running; requested focus");
+        tracing::info!(
+            log = %log_path.display(),
+            "spline: another instance is running; requested focus"
+        );
         return Ok(());
     }
     let use_mock = backend::use_mock_from_env();
@@ -156,10 +161,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eprintln!(
-        "spline: boot identity=Spline id=vip.ennio.spline backend={}{}",
-        if use_mock { "mock" } else { "real" },
-        if mock_signed_out { " (signed-out)" } else { "" }
+    tracing::info!(
+        identity = "Spline",
+        id = "vip.ennio.spline",
+        backend = if use_mock { "mock" } else { "real" },
+        signed_out = mock_signed_out,
+        log = %log_path.display(),
+        "spline: boot"
     );
 
     eframe::run_native(
@@ -167,7 +175,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let app = app::SplineApp::new(cc, backend, mode);
-            eprintln!("spline: run loop starting (eframe/egui wgpu)");
+            tracing::info!("spline: run loop starting (eframe/egui wgpu)");
             Ok(Box::new(app))
         }),
     )

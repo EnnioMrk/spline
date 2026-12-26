@@ -710,7 +710,7 @@ fn invalidate_playlist(state: &mut Shared, id: &str) {
 }
 
 fn log_mutation_error(label: &str, err: String) {
-    eprintln!("spline: backend command failed ({label}): {err}");
+    tracing::error!(target: "spline::playback", command = label, error = %err, "spline: backend command failed");
 }
 
 impl WorkerBackend {
@@ -761,8 +761,19 @@ impl Backend for WorkerBackend {
         let shared = Arc::clone(&self.shared);
         self.send_command(move |backend| {
             let result = backend.play();
-            if let Err(err) = &result {
-                log_mutation_error("play", err.clone());
+            match &result {
+                Ok(()) => tracing::info!(
+                    target: "spline::playback",
+                    "spline: playback: resume ok"
+                ),
+                Err(err) => {
+                    tracing::error!(
+                        target: "spline::playback",
+                        error = %err,
+                        "spline: playback: resume failed"
+                    );
+                    log_mutation_error("play", err.clone());
+                }
             }
             let mut state = lock(&shared);
             state.pending_play_ops = state.pending_play_ops.saturating_sub(1);
@@ -806,6 +817,7 @@ impl Backend for WorkerBackend {
                 state.play_attempted = true;
                 state.command_error = None;
                 state.engine_error = None;
+                tracing::info!(target: "spline::playback", "spline: playback: resume requested");
             }
             resuming
         };
@@ -986,8 +998,21 @@ impl Backend for WorkerBackend {
         let shared = Arc::clone(&self.shared);
         self.send_command(move |backend| {
             let result = backend.play_uri(&uri, context.as_deref());
-            if let Err(err) = &result {
-                log_mutation_error("play_uri", err.clone());
+            match &result {
+                Ok(()) => tracing::info!(
+                    target: "spline::playback",
+                    uri = %uri,
+                    "spline: playback: play_uri ok"
+                ),
+                Err(err) => {
+                    tracing::error!(
+                        target: "spline::playback",
+                        uri = %uri,
+                        error = %err,
+                        "spline: playback: play_uri failed"
+                    );
+                    log_mutation_error("play_uri", err.clone());
+                }
             }
             let mut state = lock(&shared);
             state.pending_play_ops = state.pending_play_ops.saturating_sub(1);

@@ -39,6 +39,10 @@ const REMOTE_POLL: Duration = Duration::from_millis(1000);
 const REMOTE_IDLE_POLL: Duration = Duration::from_secs(10);
 const STREAM_POLL: Duration = Duration::from_secs(5);
 const QUEUE_POLL: Duration = Duration::from_secs(20);
+/// Wait at most this long for a Connect context load before retrying once with
+/// a Web API resolved track list.
+#[cfg(feature = "streaming")]
+const CONTEXT_FALLBACK_TIMEOUT: Duration = Duration::from_secs(6);
 const AUDIO_SETTINGS_KEY: &str = "spline.audio.settings";
 const AUDIO_CACHE_PATH_KEY: &str = "spline.audio.cache_path";
 const AUDIO_CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -80,6 +84,7 @@ trait EngineBackend: Send {
     fn set_repeat(&self, mode: &str) -> SpotifyResult<()>;
     fn set_audio_settings(&mut self, settings: AudioSettings);
     fn prefetch_tracks(&mut self, uris: Vec<String>) -> SpotifyResult<u32>;
+    fn clear_error(&self) {}
     fn shutdown(&mut self);
 }
 
@@ -160,6 +165,10 @@ impl EngineBackend for StreamingEngine {
         StreamingEngine::prefetch_tracks(self, uris)
     }
 
+    fn clear_error(&self) {
+        StreamingEngine::clear_error(self);
+    }
+
     fn shutdown(&mut self) {
         StreamingEngine::shutdown(self);
     }
@@ -176,6 +185,17 @@ enum LocalPlayLoad {
         context_uri: String,
         playing_uri: Option<String>,
     },
+}
+
+#[cfg(feature = "streaming")]
+#[derive(Clone, Debug)]
+struct PendingContextFallback {
+    context_uri: String,
+    item_uri: Option<String>,
+    armed_seq: u64,
+    started_at: Instant,
+    /// True after the one allowed resolved-track `PlayQueue` retry was sent.
+    retrying: bool,
 }
 
 #[cfg(feature = "streaming")]
@@ -359,6 +379,8 @@ pub struct RealBackend {
     engine_warmer: Option<EngineWarmer>,
     #[cfg(feature = "streaming")]
     prewarm_attempts: u32,
+    #[cfg(feature = "streaming")]
+    context_fallback: Option<PendingContextFallback>,
     local_audio: LocalPlayer,
 }
 
@@ -408,6 +430,8 @@ impl RealBackend {
             engine_warmer: None,
             #[cfg(feature = "streaming")]
             prewarm_attempts: 0,
+            #[cfg(feature = "streaming")]
+            context_fallback: None,
             local_audio: LocalPlayer::new(),
         }
     }
@@ -704,6 +728,7 @@ impl RealBackend {
     fn reset_engine_prewarm(&mut self) {
         self.engine_warmer = None;
         self.prewarm_attempts = 0;
+        self.context_fallback = None;
     }
 
     #[cfg_attr(
@@ -764,6 +789,7 @@ impl RealBackend {
     fn shutdown_engine(&mut self) {
         #[cfg(feature = "streaming")]
         {
+            self.context_fallback = None;
             if let Some(mut engine) = self.engine.take() {
                 eprintln!("spline: playback: shutting down local engine");
                 engine.shutdown();
@@ -880,7 +906,14 @@ impl RealBackend {
                 st.player.loading = false;
                 st.last_playback_error = None;
             }
-            Some("paused" | "stopped") => st.player.loading = false,
+            Some("paused" | "stopped" | "end_of_track") => st.player.loading = false,
+            Some("session_disconnected") => {
+                st.player.loading = false;
+                st.player.paused = true;
+                if st.last_playback_error.is_none() {
+                    st.last_playback_error = Some("Spotify session disconnected.".into());
+                }
+            }
             Some("unavailable") => {
                 st.player.loading = false;
                 if let Some(err) = status.error.clone() {
@@ -1837,6 +1870,175 @@ impl RealBackend {
             }
         }
     }
+
+    #[cfg(feature = "streaming")]
+    fn fail_context_fallback(&mut self, message: String) -> bool {
+        eprintln!("spline: playback: playback failure: {message}");
+        self.context_fallback = None;
+        let mut st = self.lock();
+        st.player.loading = false;
+        st.player.buffering = false;
+        st.player.paused = true;
+        st.last_playback_error = Some(message);
+        true
+    }
+
+    /// Retry once with an explicit Web API track list when a Connect context
+    /// load fails, reports Unavailable, or stalls before loading. The second
+    /// failure clears the loading state and keeps the real error for the UI.
+    #[cfg(feature = "streaming")]
+    fn maybe_retry_context_fallback(&mut self) -> bool {
+        let Some(pending) = self.context_fallback.clone() else {
+            return false;
+        };
+        let Some(engine) = self.engine.as_ref() else {
+            self.context_fallback = None;
+            return false;
+        };
+        let status = engine.status();
+        let event = status.last_event.as_deref();
+        let after_arm = status.seq > pending.armed_seq;
+        if after_arm && event == Some("playing") {
+            eprintln!(
+                "spline: playback: context playback started context={} after_fallback={}",
+                pending.context_uri, pending.retrying
+            );
+            self.context_fallback = None;
+            return false;
+        }
+        let command_failed = status
+            .last_command_error
+            .as_deref()
+            .is_some_and(|err| err.starts_with("engine play_context"));
+        let failure =
+            if after_arm && event == Some("unavailable") {
+                Some(status.error.clone().unwrap_or_else(|| {
+                    "the Spotify player reported the track as unavailable".into()
+                }))
+            } else if command_failed {
+                Some(
+                    status
+                        .last_command_error
+                        .clone()
+                        .unwrap_or_else(|| "the Spotify Connect load command failed".into()),
+                )
+            } else if pending.started_at.elapsed() >= CONTEXT_FALLBACK_TIMEOUT
+                && !(after_arm && event == Some("paused"))
+            {
+                Some(
+                    status
+                        .last_log
+                        .clone()
+                        .unwrap_or_else(|| "timed out loading the Spotify context".into()),
+                )
+            } else {
+                None
+            };
+        let Some(detail) = failure else {
+            return false;
+        };
+        if pending.retrying {
+            eprintln!(
+                "spline: playback: fallback play_queue failed context={} detail={detail}",
+                pending.context_uri
+            );
+            let message = context_failure_message(&detail);
+            return self.fail_context_fallback(message);
+        }
+        eprintln!(
+            "spline: playback: context load failed context={} item={:?} detail={detail}; retrying with resolved tracks",
+            pending.context_uri, pending.item_uri
+        );
+        let item_uri = pending.item_uri.clone();
+        let (tracks, context_name) = match self.resolve_context_tracks(&pending.context_uri) {
+            Ok((tracks, name)) => (tracks, name),
+            Err(err) => {
+                if let Some(item) = item_uri.as_deref() {
+                    eprintln!(
+                        "spline: playback: context resolve failed ({err}); retrying single track {item}"
+                    );
+                    let track = self.single_track_placeholder(item);
+                    (vec![track], self.cached_context_name(&pending.context_uri))
+                } else {
+                    let message =
+                        context_failure_message(&format!("{detail} (context list: {err})"));
+                    eprintln!("spline: playback: context fallback could not resolve tracks: {err}");
+                    return self.fail_context_fallback(message);
+                }
+            }
+        };
+        if tracks.is_empty() {
+            let message = context_failure_message(&format!("{detail} (context list is empty)"));
+            return self.fail_context_fallback(message);
+        }
+        let start_index = item_uri
+            .as_deref()
+            .and_then(|uri| tracks.iter().position(|track| track.uri == uri))
+            .unwrap_or(0);
+        let uris: Vec<String> = tracks.iter().map(|track| track.uri.clone()).collect();
+        let current_track = tracks.get(start_index).cloned();
+        let track_count = tracks.len();
+        let plan = LocalPlayPlan {
+            context_uri: pending.context_uri.clone(),
+            context_name,
+            tracks,
+            start_index,
+            current_track,
+            load: LocalPlayLoad::Tracks {
+                uris: uris.clone(),
+                start_index,
+            },
+        };
+        self.apply_local_play_plan(plan);
+        let result = self
+            .engine
+            .as_ref()
+            .map(|engine| engine.play_queue(uris.clone(), start_index, true));
+        match result {
+            Some(Ok(())) => {
+                let armed_seq = self.engine.as_ref().map_or(0, |engine| {
+                    engine.clear_error();
+                    engine.status().seq
+                });
+                self.lock().last_playback_error = None;
+                eprintln!(
+                    "spline: playback: fallback play_queue queued context={} start_index={start_index} tracks={track_count} item={item_uri:?}",
+                    pending.context_uri
+                );
+                self.context_fallback = Some(PendingContextFallback {
+                    context_uri: pending.context_uri,
+                    item_uri,
+                    armed_seq,
+                    started_at: Instant::now(),
+                    retrying: true,
+                });
+                true
+            }
+            Some(Err(err)) => {
+                let message = context_failure_message(&format!(
+                    "{detail} (fallback play_queue failed: {err})"
+                ));
+                self.fail_context_fallback(message)
+            }
+            None => {
+                let message = context_failure_message(&detail);
+                self.fail_context_fallback(message)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "streaming")]
+fn context_failure_message(detail: &str) -> String {
+    let trimmed = detail.trim();
+    if trimmed.is_empty() {
+        "Spotify could not play this track. Check the connection and the audio output device."
+            .into()
+    } else if trimmed.starts_with("Spotify could not play") {
+        trimmed.to_string()
+    } else {
+        format!("Spotify could not play this track: {trimmed}")
+    }
 }
 
 #[cfg(feature = "streaming")]
@@ -2126,6 +2328,10 @@ impl Backend for RealBackend {
     }
 
     fn next(&mut self) -> BackendResult<()> {
+        #[cfg(feature = "streaming")]
+        {
+            self.context_fallback = None;
+        }
         if self.current_is_local() {
             return Err("Local files play one track at a time".into());
         }
@@ -2161,6 +2367,10 @@ impl Backend for RealBackend {
     }
 
     fn back(&mut self) -> BackendResult<()> {
+        #[cfg(feature = "streaming")]
+        {
+            self.context_fallback = None;
+        }
         if self.current_is_local() {
             self.local_audio.seek(0)?;
             self.lock().player.progress_ms = 0;
@@ -2368,6 +2578,7 @@ impl Backend for RealBackend {
         self.local_audio.stop();
         #[cfg(feature = "streaming")]
         if self.config.enable_streaming {
+            self.context_fallback = None;
             let plan = match self.resolve_local_play_plan(uri, context) {
                 Ok(plan) => plan,
                 Err(err) => {
@@ -2390,6 +2601,9 @@ impl Backend for RealBackend {
                 }
             };
             if device.is_some() && self.engine.is_some() {
+                if let Some(engine) = self.engine.as_ref() {
+                    engine.clear_error();
+                }
                 let result = match &plan.load {
                     LocalPlayLoad::Tracks { uris, start_index } => {
                         let start_index = (*start_index).min(uris.len().saturating_sub(1));
@@ -2409,9 +2623,21 @@ impl Backend for RealBackend {
                         eprintln!(
                             "spline: playback: local play_context context={context_uri} track={playing_uri:?}"
                         );
-                        self.engine.as_ref().map(|engine| {
+                        let result = self.engine.as_ref().map(|engine| {
                             engine.play_context(context_uri.clone(), playing_uri.clone(), true)
-                        })
+                        });
+                        if result.as_ref().is_some_and(Result::is_ok) {
+                            let armed_seq =
+                                self.engine.as_ref().map_or(0, |engine| engine.status().seq);
+                            self.context_fallback = Some(PendingContextFallback {
+                                context_uri: context_uri.clone(),
+                                item_uri: playing_uri.clone(),
+                                armed_seq,
+                                started_at: Instant::now(),
+                                retrying: false,
+                            });
+                        }
+                        result
                     }
                 };
                 if let Some(Err(err)) = result {
@@ -4212,6 +4438,10 @@ impl Backend for RealBackend {
         self.warm_playback();
         let mut player_changed = self.apply_engine_status();
         let mut queue_changed = false;
+        #[cfg(feature = "streaming")]
+        if self.engine_running() && self.maybe_retry_context_fallback() {
+            player_changed = true;
+        }
         if self.engine_running() {
             queue_changed |= self.sync_engine_overlay();
             if self.maybe_autoplay() {
@@ -4517,6 +4747,13 @@ mod playback_tests {
             Ok(0)
         }
 
+        fn clear_error(&self) {
+            if let Ok(mut status) = self.state.status.lock() {
+                status.error = None;
+                status.last_command_error = None;
+            }
+        }
+
         fn shutdown(&mut self) {
             self.record("shutdown");
         }
@@ -4735,6 +4972,258 @@ mod playback_tests {
                 && !path.starts_with("/v1/albums/")),
             "snapshot queue seeding needs no context list fetch: {:?}",
             server.requests()
+        );
+    }
+
+    #[test]
+    fn context_unavailable_falls_back_to_resolved_tracks_once() {
+        let server = MiniServer::start(|path| match path {
+            "/v1/playlists/p1" => (
+                200,
+                json!({
+                    "id": "p1",
+                    "uri": "spotify:playlist:p1",
+                    "name": "Road Trip",
+                    "owner": { "id": "me1", "display_name": "Alex" },
+                    "tracks": {
+                        "total": 3,
+                        "items": [
+                            { "track": wire_track("t1", "One") },
+                            { "track": wire_track("t2", "Two") },
+                            { "track": wire_track("t3", "Three") }
+                        ]
+                    },
+                    "public": false,
+                    "collaborative": false
+                })
+                .to_string(),
+            ),
+            _ => (
+                404,
+                json!({ "error": { "status": 404, "message": "Not Found" } }).to_string(),
+            ),
+        });
+        let state = Arc::new(FakeEngineState::default());
+        let mut backend = backend_with_fake_engine(&server.base, Arc::clone(&state));
+
+        backend.play_uri("spotify:playlist:p1", None).unwrap();
+        assert_eq!(state.context_count(), 1);
+        assert_eq!(state.play_count(), 0);
+        assert!(
+            backend.player_state().loading,
+            "context playback starts loading"
+        );
+
+        {
+            let mut status = state.status.lock().unwrap();
+            status.seq = 1;
+            status.last_event = Some("unavailable".into());
+            status.error = Some(
+                "Spotify could not play this track: Fetching https://cdn failed with error StatusCode(403)"
+                    .into(),
+            );
+        }
+        let _ = backend.tick(0);
+        assert_eq!(state.play_count(), 1, "one fallback PlayQueue retry");
+        let (uris, index, playing) = state.last_play();
+        assert_eq!(
+            uris,
+            vec![
+                "spotify:track:t1".to_string(),
+                "spotify:track:t2".to_string(),
+                "spotify:track:t3".to_string()
+            ]
+        );
+        assert_eq!(index, 0);
+        assert!(playing);
+        assert_eq!(
+            backend.player_state().track.as_ref().unwrap().uri,
+            "spotify:track:t1"
+        );
+        assert!(!backend.player_state().loading);
+        assert!(
+            backend.playback_error().is_none(),
+            "retry hides the old error while it runs"
+        );
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|path| path.as_str() == "/v1/playlists/p1")
+                .count(),
+            1
+        );
+
+        {
+            let mut status = state.status.lock().unwrap();
+            status.seq = 2;
+            status.last_event = Some("unavailable".into());
+            status.error = Some(
+                "Spotify could not play this track: Unable to read audio file: Symphonia decode failed"
+                    .into(),
+            );
+        }
+        let _ = backend.tick(0);
+        assert_eq!(state.play_count(), 1, "fallback retries only once");
+        let player = backend.player_state();
+        assert!(!player.loading);
+        assert!(player.paused);
+        let error = backend.playback_error().expect("final playback error");
+        assert!(error.contains("Symphonia decode failed"), "{error}");
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|path| path.as_str() == "/v1/playlists/p1")
+                .count(),
+            1,
+            "no second context fetch"
+        );
+    }
+
+    #[test]
+    fn context_fallback_uses_single_track_when_context_list_fails() {
+        let server = MiniServer::start(|_| {
+            (
+                404,
+                json!({ "error": { "status": 404, "message": "Not Found" } }).to_string(),
+            )
+        });
+        let state = Arc::new(FakeEngineState::default());
+        let mut backend = backend_with_fake_engine(&server.base, Arc::clone(&state));
+
+        backend
+            .play_uri("spotify:track:t2", Some("spotify:album:a1"))
+            .unwrap();
+        assert_eq!(state.context_count(), 1);
+        assert_eq!(state.play_count(), 0);
+
+        {
+            let mut status = state.status.lock().unwrap();
+            status.seq = 1;
+            status.last_event = Some("unavailable".into());
+            status.error = Some(
+                "Spotify could not play this track: Unable to load encrypted file: Connection refused"
+                    .into(),
+            );
+        }
+        let _ = backend.tick(0);
+        assert_eq!(state.play_count(), 1, "single-track fallback PlayQueue");
+        let (uris, index, playing) = state.last_play();
+        assert_eq!(uris, vec!["spotify:track:t2".to_string()]);
+        assert_eq!(index, 0);
+        assert!(playing);
+        assert!(server.requests().iter().any(|path| path == "/v1/albums/a1"));
+        assert!(backend.playback_error().is_none());
+    }
+
+    #[test]
+    fn context_timeout_falls_back_and_clears_loading_on_failure() {
+        let server = MiniServer::start(|path| match path {
+            "/v1/playlists/p1" => (
+                200,
+                json!({
+                    "id": "p1",
+                    "uri": "spotify:playlist:p1",
+                    "name": "Road Trip",
+                    "tracks": {
+                        "total": 1,
+                        "items": [{ "track": wire_track("t1", "One") }]
+                    }
+                })
+                .to_string(),
+            ),
+            _ => (
+                404,
+                json!({ "error": { "status": 404, "message": "Not Found" } }).to_string(),
+            ),
+        });
+        let state = Arc::new(FakeEngineState::default());
+        let mut backend = backend_with_fake_engine(&server.base, Arc::clone(&state));
+
+        backend.play_uri("spotify:playlist:p1", None).unwrap();
+        {
+            // A stale "playing" event from the previous track must not block timeout.
+            let mut status = state.status.lock().unwrap();
+            status.seq = 0;
+            status.last_event = Some("playing".into());
+        }
+        backend
+            .context_fallback
+            .as_mut()
+            .expect("context fallback armed")
+            .started_at = Instant::now()
+            .checked_sub(CONTEXT_FALLBACK_TIMEOUT + Duration::from_millis(1))
+            .expect("test clock supports subtraction");
+        let _ = backend.tick(0);
+        assert_eq!(state.play_count(), 1, "timeout retries once with tracks");
+        assert_eq!(state.last_play().0, vec!["spotify:track:t1".to_string()]);
+
+        // A context that cannot resolve keeps the clear error and stops loading.
+        let failing_server = MiniServer::start(|_| {
+            (
+                404,
+                json!({ "error": { "status": 404, "message": "Not Found" } }).to_string(),
+            )
+        });
+        let fail_state = Arc::new(FakeEngineState::default());
+        let mut failing = backend_with_fake_engine(&failing_server.base, Arc::clone(&fail_state));
+        failing.play_uri("spotify:playlist:p1", None).unwrap();
+        assert!(failing.player_state().loading);
+        failing
+            .context_fallback
+            .as_mut()
+            .expect("context fallback armed")
+            .started_at = Instant::now()
+            .checked_sub(CONTEXT_FALLBACK_TIMEOUT + Duration::from_millis(1))
+            .expect("test clock supports subtraction");
+        let _ = failing.tick(0);
+        assert_eq!(fail_state.play_count(), 0);
+        let player = failing.player_state();
+        assert!(!player.loading, "loading stops after fallback failure");
+        assert!(player.paused);
+        let error = failing.playback_error().expect("clear error");
+        assert!(
+            error.contains("Spotify could not play this track:"),
+            "{error}"
+        );
+        assert!(
+            error.contains("context list") || error.contains("timed out"),
+            "{error}"
+        );
+        assert!(failing.context_fallback.is_none());
+    }
+
+    #[test]
+    fn engine_unavailable_error_clears_loading_and_reaches_playback_error() {
+        let server = MiniServer::start(|_| {
+            (
+                404,
+                json!({ "error": { "status": 404, "message": "Not Found" } }).to_string(),
+            )
+        });
+        let state = Arc::new(FakeEngineState::default());
+        let mut backend = backend_with_fake_engine(&server.base, Arc::clone(&state));
+        backend.play_uri("spotify:track:t1", None).unwrap();
+        {
+            let mut status = state.status.lock().unwrap();
+            status.seq = 1;
+            status.last_event = Some("unavailable".into());
+            status.error = Some(
+                "Spotify could not play this track: Unable to load encrypted file: 403 Forbidden"
+                    .into(),
+            );
+        }
+        let _ = backend.tick(0);
+        let player = backend.player_state();
+        assert!(!player.loading);
+        assert_eq!(
+            backend.playback_error().as_deref(),
+            Some("Spotify could not play this track: Unable to load encrypted file: 403 Forbidden")
+        );
+        assert_eq!(
+            backend.offline_state().reason.as_deref(),
+            backend.playback_error().as_deref()
         );
     }
 

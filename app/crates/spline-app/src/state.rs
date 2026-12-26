@@ -257,16 +257,18 @@ pub enum SettingsTab {
     Playback,
     Shortcuts,
     Desktop,
+    Diagnostics,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Account,
         Self::Appearance,
         Self::Playback,
         Self::Shortcuts,
         Self::Desktop,
+        Self::Diagnostics,
         Self::About,
     ];
 
@@ -277,6 +279,7 @@ impl SettingsTab {
             Self::Playback => "Playback",
             Self::Shortcuts => "Shortcuts",
             Self::Desktop => "Desktop",
+            Self::Diagnostics => "Diagnostics",
             Self::About => "About",
         }
     }
@@ -288,6 +291,7 @@ impl SettingsTab {
             Self::Playback => egui_phosphor::regular::PLAY,
             Self::Shortcuts => egui_phosphor::regular::KEYBOARD,
             Self::Desktop => egui_phosphor::regular::MONITOR,
+            Self::Diagnostics => egui_phosphor::regular::STETHOSCOPE,
             Self::About => egui_phosphor::regular::INFO,
         }
     }
@@ -305,6 +309,7 @@ impl SettingsTab {
             }
             Self::Shortcuts => "keyboard keys hotkeys recorder reset search queue play pause next previous seek like mute back",
             Self::Desktop => "desktop notifications tray system global shortcuts hotkeys discord rich presence miniplayer window",
+            Self::Diagnostics => "diagnostics logs log file folder path copy recent error playback troubleshoot debug",
             Self::About => "version updates links build spotify spicetify",
         }
     }
@@ -498,6 +503,10 @@ pub enum Action {
     QueueUndo(UndoRemoveItem),
     Share(String, String),
     CopyLink(String),
+    CopyText(String),
+    OpenLogFolder,
+    CopyLogPath,
+    CopyRecentLog,
     OpenDialog(DialogKind),
     Confirm {
         title: String,
@@ -719,11 +728,26 @@ pub struct ToastState {
 
 impl ToastState {
     pub fn lifetime(&self) -> f64 {
-        if self.action.is_some() {
+        if self.kind == "error" {
+            12.0
+        } else if self.action.is_some() {
             8.0
         } else {
             5.0
         }
+    }
+}
+
+/// Error toast with the full text and a Copy error action.
+pub(crate) fn error_toast_state(id: u64, title: &str, desc: &str, created: f64) -> ToastState {
+    ToastState {
+        id,
+        title: title.to_string(),
+        desc: desc.to_string(),
+        action_label: Some("Copy error"),
+        action: Some(Action::CopyText(desc.to_string())),
+        created,
+        kind: "error",
     }
 }
 
@@ -1127,8 +1151,10 @@ mod tests {
         assert!(!s.native_hotkeys);
         assert!(!s.native_discord);
         assert!(s.matches_search("discord"));
-        assert_eq!(SettingsTab::ALL.len(), 6);
+        assert_eq!(SettingsTab::ALL.len(), 7);
         assert_eq!(SettingsTab::Desktop.label(), "Desktop");
+        assert_eq!(SettingsTab::Diagnostics.label(), "Diagnostics");
+        assert!(SettingsTab::Diagnostics.keywords().contains("logs"));
         let dlg = DialogState::new(
             DialogKind::ImportTracks {
                 playlist_id: "p1".into(),
@@ -1138,5 +1164,26 @@ mod tests {
         assert!(dlg.visibility_public);
         assert_eq!(dlg.cover_data.len(), 0);
         assert_eq!(dlg.cover_name.len(), 0);
+    }
+
+    #[test]
+    fn error_toast_keeps_full_text_copy_action_and_long_lifetime() {
+        let full = "Librespot playback failed: audio key request timed out after 10s while starting the Connect device";
+        let toast = error_toast_state(7, "Could not play", full, 12.5);
+        assert_eq!(toast.kind, "error");
+        assert_eq!(toast.desc, full);
+        assert_eq!(toast.action_label, Some("Copy error"));
+        assert_eq!(toast.action, Some(Action::CopyText(full.to_string())));
+        assert_eq!(toast.lifetime(), 12.0);
+        let normal = ToastState {
+            id: 1,
+            title: "Saved".into(),
+            desc: String::new(),
+            action_label: None,
+            action: None,
+            created: 0.0,
+            kind: "info",
+        };
+        assert_eq!(normal.lifetime(), 5.0);
     }
 }

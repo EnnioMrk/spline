@@ -220,7 +220,11 @@ pub fn notification_application_bundle() -> String {
 fn configure_macos_notifications() {
     let bundle = notification_application_bundle();
     if let Err(err) = notify_rust::set_application(&bundle) {
-        eprintln!("spline: macOS notification application setup failed for bundle {bundle}: {err}");
+        tracing::warn!(
+            bundle = %bundle,
+            error = %err,
+            "spline: macOS notification application setup failed"
+        );
     }
 }
 

@@ -4,7 +4,7 @@
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_time, next_repeat, playback_loading_text, Snapshot, SplineApp};
+use crate::app::{format_time, next_repeat, Snapshot, SplineApp};
 use crate::effects;
 use crate::fonts;
 use crate::state::*;
@@ -208,7 +208,7 @@ impl SplineApp {
             );
             // Artist row: Montserrat 500 14px, white 70%, 18px avatar, 18px explicit badge.
             let artist_top = info_top + 28.0;
-            let loading_text = playback_loading_text(&snap.player);
+            let loading_text = self.current_loading_label(&snap.player, now);
             let mut ax = text_x;
             if loading_text.is_none() && track.explicit {
                 let badge = Rect::from_min_size(pos2(ax, artist_top + 0.6), vec2(18.0, 18.0));
@@ -234,7 +234,7 @@ impl SplineApp {
                     }
                 }
             }
-            let names = loading_text.map_or_else(
+            let names = loading_text.as_deref().map_or_else(
                 || {
                     track
                         .artists

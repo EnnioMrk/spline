@@ -63,7 +63,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 275 tests.
+The test suite has 293 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -81,19 +81,24 @@ Headless screenshots:
 bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
-The current set has 162 PNGs in `docs/screenshots/` (160 recaptured from the
-v0.2.9 release binary plus 2 harness PNGs).
+The current set has 167 PNGs in `docs/screenshots/` (165 recaptured from the
+v0.3.0 release binary plus 2 harness PNGs).
 
 **v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your
-playback sign-in is kept; sign in once to reconnect Web API.** v0.2.9 fixes
-the macOS notification application identity (`set_application` once at native
-init with a `__CFBundleIdentifier` fallback; notifications only for real
-playing-track changes with dedupe) and play start: contexts load through the
-Spirc context URI without fetching full track lists first, engine readiness
-waits for Spirc new/spawn/activate with error propagation, background prewarm
-and optimistic state are in place, and the UI shows immediate
-Connecting/Buffering feedback plus one real playback error toast. Live macOS
-playback/Connect and the notification picker are untested in this sandbox.
+playback sign-in is kept; sign in once to reconnect Web API.** v0.3.0 adds a
+persistent log file and Settings > Diagnostics (log path, Copy log path/recent
+log, Open log folder, playback status), surfaces the full real librespot
+playback error in a 12 s toast with Copy error plus a persistent error strip
+above the player bar with Retry/Copy error/dismiss, shows elapsed
+Connecting/Buffering seconds, and retries context loads with resolved tracks
+plus a 6 s timeout fallback so loading never sticks. It installs a tracing
+subscriber before core starts (`SPLINE_LOG=debug`), bridges librespot log
+records, and captures librespot WARN/ERROR into engine status. The root cause
+of the macOS `Unavailable` failure is not confirmed live; live macOS playback
+and Connect are untested in this sandbox, and some core `eprintln!` lines stay
+on stderr only. Log paths: `~/Library/Logs/Spline/spline.log` macOS,
+`~/.local/state/Spline/spline.log` Linux,
+`%LOCALAPPDATA%\Spline\logs\spline.log` Windows (2 MB rotation).
 
 **macOS release packages are `Spline.app` inside
 `spline-macos-universal.tar.gz`.** Extract, drag `Spline.app` to Applications,
@@ -126,7 +131,18 @@ Finder opens Terminal for it.
   errors instead of crashes. v0.2.9 loads contexts through the Spirc context
   URI (no full track-list fetch first), waits for Spirc new/spawn/activate
   with error propagation, prewarms the engine, monitors Spirc task exit, and
-  shows Connecting/Buffering feedback plus a one-time real error toast.
+  shows Connecting/Buffering feedback plus a one-time real error toast. v0.3.0
+  retries a failed context load with resolved tracks via `PlayQueue` and a 6 s
+  timeout fallback, clears loading on unavailable/stopped/end/session
+  disconnect, shows the real librespot load error for `PlayerEvent::Unavailable`
+  and librespot WARN/ERROR in engine status, and shows Connecting/Buffering
+  elapsed seconds.
+- Settings > Diagnostics tab shows the persistent log file path
+  (`spline.log`, 2 MB rotation, mirrors stderr), Open log folder, Copy log
+  path, Copy recent log, and playback status (state, engine, last playback
+  error). Playback errors show the full real error in a 12 s toast with Copy
+  error and a persistent error strip above the player bar with Retry, Copy
+  error, and dismiss.
 - Single-line inputs are vertically centered; vertical wheel scrolls the page,
   shelves scroll horizontally with shift+wheel, horizontal trackpad, or drag;
   settings and overlays use a blurred dimmed backdrop while the shell stays
@@ -225,7 +241,8 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 - `SPLINE_MOCK_SIGNED_OUT=1` (start the mock backend at the sign-in gate)
 - `SPLINE_GATE_ERROR`, `SPLINE_GATE_WAITING=1` (gate states)
 - `SPLINE_THEME=dark|light`, `SPLINE_THEME_PATH=/path/to/color.ini`
-- `SPLINE_STATE=loading|error|empty` (mock surface states)
+- `SPLINE_STATE=loading|error|empty|play-loading` (mock surface states)
+- `SPLINE_PLAY_ERROR=<text>` (mock playback error toast/strip state for screenshots)
 - `SPLINE_SCENE=...` (scene selector; see `state.rs::parse_scene`)
 - `SPLINE_QUERY`, `SPLINE_SEARCH_FILTER`, `SPLINE_LIBRARY_TAB`,
   `SPLINE_LIBRARY_VIEW`, `SPLINE_SETTINGS_TAB`, `SPLINE_SETTINGS_QUERY`,
@@ -240,6 +257,8 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 - `SPLINE_DISCORD_CLIENT_ID` (Discord application id for Rich Presence)
 - `SPLINE_MULTI_INSTANCE=1`, `SPLINE_EXIT_AFTER_MS=12000`, `SPLINE_FRAME_LOG=1`
   (test harnesses and frame timing log)
+- `SPLINE_LOG=debug` (tracing subscriber log level; default `info` on stderr
+  and the persistent log file)
 - `SPLINE_COVER_CACHE=/path/to/covers` (cover disk cache folder; default
   `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers`, bounded to 128
   files and 32 MiB; failed covers stay placeholders until restart)
@@ -305,6 +324,11 @@ The full `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
 - Settings language is a preference; UI labels translate only in part. Live
   Spotify login, Web API writes, and librespot audio remain untested without
   Premium credentials and an audio device. See `docs/BACKEND.md`.
+- v0.3.0 playback diagnostics: the persistent log and real librespot error
+  text are tested with local/fake engines, not on a live macOS session. The
+  root cause of the macOS `Unavailable` failure is still unconfirmed (likely a
+  librespot track loader failure or the Spirc context path). Some core
+  `eprintln!` lines stay on stderr only and are not written to the log file.
 - Android files are unverified. See `docs/ANDROID.md`.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),

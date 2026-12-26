@@ -167,6 +167,40 @@ pub(crate) fn playback_loading_text(player: &PlaybackState) -> Option<&'static s
     }
 }
 
+/// Loading label with elapsed seconds so a long connect never looks frozen.
+#[must_use]
+pub(crate) fn playback_loading_label(player: &PlaybackState, elapsed_secs: u64) -> Option<String> {
+    playback_loading_text(player).map(|label| format!("{label} {elapsed_secs}s"))
+}
+
+/// Full real playback error text for the error toast (rate-limit countdown
+/// applied when needed; normal errors stay verbatim).
+#[must_use]
+pub(crate) fn playback_error_toast_text(
+    error: &str,
+    rate_limit_hold: bool,
+    remaining_secs: u64,
+) -> String {
+    format_error_message(error, rate_limit_hold, remaining_secs)
+}
+
+/// Add captured librespot/core root error detail when the backend error is
+/// generic or lacks the captured reason.
+#[must_use]
+pub(crate) fn enrich_playback_error_message(base: &str, detail: Option<&str>) -> String {
+    let Some(detail) = detail.map(str::trim).filter(|value| !value.is_empty()) else {
+        return base.to_string();
+    };
+    if base.contains(detail) {
+        return base.to_string();
+    }
+    if base.contains("Check the connection and the audio output device") {
+        format!("Spotify could not play this track: {detail}")
+    } else {
+        format!("{base} ({detail})")
+    }
+}
+
 /// True only for a real playing state: a current track, not paused, and not
 /// loading or buffering. Optimistic or failed placeholders return false.
 #[must_use]
@@ -343,8 +377,24 @@ pub struct SplineApp {
     pub blend_applying_until: Option<f64>,
     pub blend_status: Option<String>,
     pub state_override: Option<String>,
-    /// Last playback error already shown as a toast.
+    /// Last raw playback error already shown as a toast.
     pub last_playback_error: Option<String>,
+    /// Persistent playback error shown in the player strip until retry/dismiss.
+    pub playback_error: Option<String>,
+    /// True when the persistent error came from the backend status API.
+    pub playback_error_tracks_backend: bool,
+    /// Last requested track/context so Retry can replay it.
+    pub last_play_request: Option<(String, Option<String>)>,
+    /// When the current connecting/buffering state began.
+    pub play_loading_since: Option<f64>,
+    /// Copy request queued from a toast or diagnostics action.
+    pub pending_clipboard: Option<String>,
+    /// Capture marker when the current play attempt starts.
+    pub play_log_seq: u64,
+    /// True on the previous frame when playback was connecting/buffering.
+    pub play_was_loading: bool,
+    /// Time of the last play/retry request for capture marker timing.
+    pub last_play_request_at: f64,
 
     // Feature caches for browse, radio, profiles, credits, panels and friends.
     pub browse_cache: Option<Result<BrowseAll, String>>,
@@ -458,22 +508,86 @@ pub struct SplineApp {
 }
 
 impl SplineApp {
+    pub(crate) fn current_loading_label(&self, player: &PlaybackState, now: f64) -> Option<String> {
+        let elapsed = self
+            .play_loading_since
+            .map_or(0, |started| (now - started).max(0.0).floor() as u64);
+        playback_loading_label(player, elapsed)
+    }
+
+    fn report_playback_error(&mut self, title: &'static str, message: String, from_backend: bool) {
+        let raw_error = message;
+        let detail = crate::logging::engine_error_detail_since(self.play_log_seq);
+        let message = enrich_playback_error_message(&raw_error, detail.as_deref());
+        let hold = self.backend.rate_limit_hold();
+        let remaining = self.backend.rate_limit_remaining_secs();
+        let shown = playback_error_toast_text(&message, hold, remaining);
+        self.last_playback_error = Some(raw_error);
+        self.playback_error = Some(shown.clone());
+        self.playback_error_tracks_backend = from_backend;
+        tracing::error!(target: "spline::playback", error = %shown, "playback failed");
+        self.push_error_toast(title, &shown);
+    }
+
     fn poll_playback_feedback(&mut self) {
+        let player = self.backend.player_state();
+        if player.loading || player.buffering {
+            // A new play attempt replaces the old failed state.
+            self.playback_error = None;
+            self.playback_error_tracks_backend = false;
+        }
         match self.backend.playback_error() {
             Some(error) => {
                 if self.last_playback_error.as_deref() == Some(error.as_str()) {
                     return;
                 }
-                let hold = self.backend.rate_limit_hold();
-                let remaining = self.backend.rate_limit_remaining_secs();
-                let display = format_error_message(&error, hold, remaining);
-                self.last_playback_error = Some(error);
-                self.push_toast("Could not play", display, None, None);
+                self.report_playback_error("Could not play", error, true);
             }
             None => {
                 // Let a later failure with the same message show again.
                 self.last_playback_error = None;
+                if self.playback_error_tracks_backend {
+                    self.playback_error = None;
+                    self.playback_error_tracks_backend = false;
+                }
             }
+        }
+    }
+
+    /// Retry the last requested playback after a failure.
+    pub fn retry_playback(&mut self) {
+        self.playback_error = None;
+        self.playback_error_tracks_backend = false;
+        self.last_playback_error = None;
+        self.backend.retry_failed();
+        if let Some((uri, context)) = self.last_play_request.clone() {
+            tracing::info!(target: "spline::playback", uri = %uri, "retry playback");
+            self.play_context(&uri, context.as_deref());
+            return;
+        }
+        let player = self.backend.player_state();
+        if player.track.is_some() {
+            self.last_play_request_at = self.now;
+            self.play_log_seq = crate::logging::log_mark();
+            if let Err(err) = self.backend.play() {
+                self.report_playback_error("Could not play", err, false);
+            }
+        } else {
+            self.push_toast(
+                "Nothing to retry",
+                "Pick a track or album to start playback.",
+                None,
+                None,
+            );
+        }
+    }
+
+    fn push_error_toast(&mut self, title: &str, shown: &str) {
+        self.toast_seq += 1;
+        let toast = error_toast_state(self.toast_seq, title, shown, self.now);
+        self.toasts.push(toast);
+        while self.toasts.len() > 4 {
+            self.toasts.remove(0);
         }
     }
 
@@ -496,8 +610,12 @@ impl SplineApp {
             .ok()
             .and_then(|v| v.parse::<f64>().ok());
         let backend_name = std::env::var("SPLINE_BACKEND").unwrap_or_else(|_| "real".into());
-        eprintln!(
-            "spline: app created backend={backend_name} theme={theme_source} mode={theme_mode:?} wgpu_effects={effects_ready}"
+        tracing::info!(
+            backend = %backend_name,
+            theme = %theme_source,
+            mode = ?theme_mode,
+            wgpu_effects = effects_ready,
+            "spline: app created"
         );
 
         let player = backend.player_state();
@@ -672,6 +790,14 @@ impl SplineApp {
             blend_status: None,
             state_override: std::env::var("SPLINE_STATE").ok(),
             last_playback_error: None,
+            playback_error: None,
+            playback_error_tracks_backend: false,
+            last_play_request: None,
+            play_loading_since: None,
+            pending_clipboard: None,
+            play_log_seq: 0,
+            play_was_loading: false,
+            last_play_request_at: -100.0,
             browse_cache: None,
             browse_page_cache: None,
             browse_page_key: String::new(),
@@ -782,6 +908,14 @@ impl SplineApp {
             saved_audiobooks_cache: None,
             snapshot_cache_at: -100.0,
         };
+        if let Ok(error) = std::env::var("SPLINE_PLAY_ERROR") {
+            let error = error.replace("%20", " ");
+            let error = error.trim().to_string();
+            if !error.is_empty() {
+                app.playback_error = Some(error.clone());
+                app.push_error_toast("Could not play", &error);
+            }
+        }
         if std::env::var("SPLINE_MOCK_SIGNED_OUT").is_ok_and(|v| v == "1") {
             if let Ok(err) = std::env::var("SPLINE_GATE_ERROR") {
                 app.auth_gate.error = Some(err);
@@ -922,6 +1056,7 @@ impl SplineApp {
                 "playback" => SettingsTab::Playback,
                 "shortcuts" => SettingsTab::Shortcuts,
                 "desktop" => SettingsTab::Desktop,
+                "diagnostics" => SettingsTab::Diagnostics,
                 "about" => SettingsTab::About,
                 _ => SettingsTab::Account,
             };
@@ -2503,9 +2638,21 @@ impl SplineApp {
     }
 
     pub fn play_context(&mut self, uri: &str, context: Option<&str>) {
+        self.last_play_request = Some((uri.to_string(), context.map(str::to_string)));
+        self.playback_error = None;
+        self.playback_error_tracks_backend = false;
+        self.last_playback_error = None;
+        self.last_play_request_at = self.now;
+        self.play_log_seq = crate::logging::log_mark();
+        tracing::info!(
+            target: "spline::playback",
+            uri = %uri,
+            context = %context.unwrap_or(""),
+            "play requested"
+        );
         let res = self.backend.play_uri(uri, context);
         if let Err(err) = res {
-            self.push_toast("Could not play", err, None, None);
+            self.report_playback_error("Could not play", err, false);
         }
     }
 
@@ -2787,6 +2934,56 @@ impl SplineApp {
             Action::CopyLink(uri) => {
                 let link = spotify_link(&uri);
                 self.push_toast("Link copied", link, None, None);
+            }
+            Action::CopyText(text) => {
+                if text.trim().is_empty() {
+                    self.push_toast("Nothing to copy", "", None, None);
+                } else {
+                    self.pending_clipboard = Some(text);
+                    self.push_toast(
+                        "Error copied",
+                        "Full playback error is on the clipboard.",
+                        None,
+                        None,
+                    );
+                }
+            }
+            Action::OpenLogFolder => {
+                let dir = crate::logging::log_dir_path();
+                if let Err(err) = std::fs::create_dir_all(&dir) {
+                    self.push_toast("Could not open log folder", err.to_string(), None, None);
+                } else if open::that_detached(&dir).is_err() {
+                    self.push_toast(
+                        "Could not open log folder",
+                        dir.display().to_string(),
+                        None,
+                        None,
+                    );
+                }
+            }
+            Action::CopyLogPath => {
+                let path = crate::logging::log_file_path();
+                self.pending_clipboard = Some(path.to_string_lossy().into_owned());
+                self.push_toast("Log path copied", "Path copied to clipboard.", None, None);
+            }
+            Action::CopyRecentLog => {
+                let text = crate::logging::recent_log_text();
+                if text.trim().is_empty() {
+                    self.push_toast(
+                        "No log entries yet",
+                        "Play a track, then copy the log again.",
+                        None,
+                        None,
+                    );
+                } else {
+                    self.pending_clipboard = Some(text);
+                    self.push_toast(
+                        "Recent log copied",
+                        "Last 64 KB of the Spline log is on the clipboard.",
+                        None,
+                        None,
+                    );
+                }
             }
             Action::OpenDialog(kind) => self.open_dialog(kind, now),
             Action::Confirm {
@@ -4303,6 +4500,148 @@ impl SplineApp {
         }
     }
 
+    /// Persistent playback error line above the player bar with Copy, Retry,
+    /// and Dismiss. The full text also lives in the error toast and log.
+    fn paint_playback_error_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        bar: Rect,
+    ) {
+        let Some(error) = self.playback_error.clone() else {
+            return;
+        };
+        let strip_h = 46.0;
+        let strip = Rect::from_min_max(
+            pos2(bar.left() + 8.0, bar.top() - strip_h - 6.0),
+            pos2(bar.right() - 8.0, bar.top() - 6.0),
+        );
+        painter.rect_filled(strip, corner(10.0), c(self.theme.elevated));
+        ui::outline_rect(painter, strip, 10.0, c(self.theme.border));
+        let warning = Color32::from_rgb(0xf8, 0x90, 0x90);
+        ui::icon_center(
+            painter,
+            Rect::from_center_size(
+                pos2(strip.left() + 22.0, strip.center().y),
+                vec2(24.0, 24.0),
+            ),
+            egui_phosphor::regular::WARNING_CIRCLE,
+            18.0,
+            warning,
+        );
+        let copy_label = "Copy error";
+        let retry_label = "Retry";
+        let copy_w = ui::text_width(ui, copy_label, fonts::body(12.5)) + 24.0;
+        let retry_w = ui::text_width(ui, retry_label, fonts::semibold(12.5)) + 28.0;
+        let close_w = 26.0;
+        let gap = 8.0;
+        let close_rect = Rect::from_center_size(
+            pos2(strip.right() - 12.0 - close_w / 2.0, strip.center().y),
+            vec2(close_w, 26.0),
+        );
+        let copy_rect = Rect::from_center_size(
+            pos2(close_rect.left() - gap - copy_w / 2.0, strip.center().y),
+            vec2(copy_w, 30.0),
+        );
+        let retry_rect = Rect::from_center_size(
+            pos2(copy_rect.left() - gap - retry_w / 2.0, strip.center().y),
+            vec2(retry_w, 30.0),
+        );
+        let text_x = strip.left() + 42.0;
+        let text_w = (retry_rect.left() - 10.0 - text_x).max(120.0);
+        ui::text_left(
+            painter,
+            Rect::from_min_size(pos2(text_x, strip.top() + 6.0), vec2(text_w, 15.0)),
+            "Playback failed",
+            fonts::semibold(11.5),
+            c(self.theme.text),
+        );
+        let err_job = ui::single_line_job(&error, fonts::body(12.5), c(self.theme.text_2), text_w);
+        let galley = painter.layout_job(err_job);
+        painter.galley(
+            pos2(text_x, strip.top() + 23.0),
+            galley,
+            c(self.theme.text_2),
+        );
+
+        let copy_resp = ui
+            .interact(
+                copy_rect,
+                egui::Id::new("player-error-copy"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        painter.rect_filled(
+            copy_rect,
+            corner(8.0),
+            if copy_resp.hovered() {
+                c(self.theme.border_strong)
+            } else {
+                c(self.theme.border)
+            },
+        );
+        ui::text_center(
+            painter,
+            copy_rect,
+            copy_label,
+            fonts::body(12.5),
+            c(self.theme.text),
+        );
+        if copy_resp.clicked() {
+            self.apply_action(Action::CopyText(error.clone()));
+        }
+
+        let retry_resp = ui
+            .interact(
+                retry_rect,
+                egui::Id::new("player-error-retry"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let retry_col = if retry_resp.hovered() {
+            c(self.theme.accent).gamma_multiply(0.92)
+        } else {
+            c(self.theme.accent)
+        };
+        painter.rect_filled(retry_rect, corner(8.0), retry_col);
+        ui::text_center(
+            painter,
+            retry_rect,
+            retry_label,
+            fonts::semibold(12.5),
+            c(self.theme.btn_text),
+        );
+        if retry_resp.clicked() {
+            self.retry_playback();
+        }
+
+        let close_resp = ui
+            .interact(
+                close_rect,
+                egui::Id::new("player-error-dismiss"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if close_resp.hovered() {
+            painter.rect_filled(close_rect, corner(7.0), c(self.theme.hover));
+        }
+        ui::icon_center(
+            painter,
+            close_rect,
+            egui_phosphor::regular::X,
+            15.0,
+            if close_resp.hovered() {
+                c(self.theme.text)
+            } else {
+                c(self.theme.text_3)
+            },
+        );
+        if close_resp.clicked() {
+            self.playback_error = None;
+            self.playback_error_tracks_backend = false;
+        }
+    }
+
     fn paint_player(
         &mut self,
         ui: &mut egui::Ui,
@@ -4318,10 +4657,12 @@ impl SplineApp {
             shell.min + vec2(mx - self.layout.inset, my - self.layout.inset),
             vec2(mw, mh),
         );
+        self.paint_playback_error_strip(ui, painter, bar);
         let p = &snap.player;
+        let loading_label = self.current_loading_label(p, now);
         let Some(track) = &p.track else {
             painter.rect_filled(bar, corner(self.layout.panel_radius), c(self.theme.primary));
-            if let Some(label) = playback_loading_text(p) {
+            if let Some(label) = &loading_label {
                 let spin_x = bar.left() + 28.0;
                 ui::spinner(
                     painter,
@@ -4337,7 +4678,7 @@ impl SplineApp {
                         pos2(spin_x + 20.0, bar.center().y - 9.0),
                         vec2((bar.width() - 76.0).max(40.0), 18.0),
                     ),
-                    label,
+                    label.as_str(),
                     fonts::body(13.0),
                     c(self.theme.text_2),
                 );
@@ -4449,8 +4790,8 @@ impl SplineApp {
             fonts::body(15.0),
             ui::scale_alpha(c(self.theme.text), 0.12 + 0.88 * title_swap),
         );
-        let loading_text = playback_loading_text(p);
-        let byline = loading_text.map_or_else(
+        let loading_text = loading_label;
+        let byline = loading_text.as_deref().map_or_else(
             || {
                 track
                     .artists
@@ -5231,7 +5572,8 @@ impl SplineApp {
         self.toasts
             .retain(|t| self.toast_exiting.contains_key(&t.id) || now - t.created < t.lifetime());
         if !self.toasts.is_empty() {
-            let width = 440.0_f32.min(screen.width() - 32.0);
+            let normal_w = 440.0_f32.min(screen.width() - 32.0);
+            let error_w = 620.0_f32.min(screen.width() - 32.0);
             let cx = screen.center().x;
             let top = screen.top() + 44.0;
             let mut dismiss: Option<u64> = None;
@@ -5242,8 +5584,25 @@ impl SplineApp {
             for depth in (0..n.min(3)).rev() {
                 let t = &self.toasts[n - 1 - depth];
                 let (stack_scale, stack_dy, stack_alpha) = toast_stack_style(depth);
+                let is_error = t.kind == "error";
+                let width = if is_error { error_w } else { normal_w };
                 let has_desc = !t.desc.is_empty();
-                let card_h = if has_desc { 41.6 } else { 38.0 };
+                let action_reserve = t.action_label.map_or(0.0, |label| {
+                    ui::text_width(ui, label, fonts::semibold(12.5)) + 28.0
+                });
+                let text_w = (width - 60.0 - action_reserve).max(140.0);
+                let desc_h = if is_error && has_desc {
+                    ui::wrapped_height(&painter, &t.desc, fonts::body(12.5), text_w, 10).max(15.0)
+                } else {
+                    15.0
+                };
+                let card_h = if is_error && has_desc {
+                    (12.0 + 15.6 + 4.0 + desc_h + 12.0).max(38.0)
+                } else if has_desc {
+                    41.6
+                } else {
+                    38.0
+                };
                 let w = width * stack_scale;
                 let h = card_h * stack_scale;
                 let enter = if self.reduced() {
@@ -5378,7 +5737,33 @@ impl SplineApp {
                         pos2(full.left() + 12.0, full.top()),
                         pos2(right_x, full.bottom()),
                     );
-                    if has_desc {
+                    if is_error && has_desc {
+                        let text_top = full.top() + 12.0;
+                        ui::text_left(
+                            &painter,
+                            Rect::from_min_size(
+                                pos2(text_rect.left(), text_top),
+                                vec2(text_rect.width().max(10.0), 15.6),
+                            ),
+                            &t.title,
+                            fonts::medium(13.0),
+                            c(self.theme.text),
+                        );
+                        let desc_top = text_top + 15.6 + 4.0;
+                        let job = ui::wrap_job(
+                            &t.desc,
+                            fonts::body(12.5),
+                            c(self.theme.text_2),
+                            text_rect.width().max(10.0),
+                            10,
+                        );
+                        let galley = painter.layout_job(job);
+                        painter.galley(
+                            pos2(text_rect.left(), desc_top),
+                            galley,
+                            c(self.theme.text_2),
+                        );
+                    } else if has_desc {
                         let text_top = (card_h - (15.6 + 1.0 + 15.0)) / 2.0 + full.top();
                         ui::text_left(
                             &painter,
@@ -6167,6 +6552,9 @@ pub(crate) fn spotify_link(uri: &str) -> String {
 impl eframe::App for SplineApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(text) = self.pending_clipboard.take() {
+            ctx.copy_text(text);
+        }
         let now = ctx.input(|i| i.time);
         if self.frame_log {
             let instant = std::time::Instant::now();
@@ -6230,10 +6618,11 @@ impl eframe::App for SplineApp {
                 }
             }
             if !self.logged_first_frame {
-                eprintln!(
-                    "spline: first frame auth-gate viewport={}x{} backend_authenticated=false",
-                    screen.width().round() as u32,
-                    screen.height().round() as u32
+                tracing::info!(
+                    width = screen.width().round() as u32,
+                    height = screen.height().round() as u32,
+                    backend_authenticated = false,
+                    "spline: first frame auth-gate"
                 );
                 self.logged_first_frame = true;
             }
@@ -6413,6 +6802,18 @@ impl eframe::App for SplineApp {
         }
 
         let snap = self.snapshot(now);
+        let now_loading = snap.player.loading || snap.player.buffering;
+        if now_loading {
+            if self.play_loading_since.is_none() {
+                self.play_loading_since = Some(now);
+            }
+            if !self.play_was_loading && now - self.last_play_request_at > 1.0 {
+                self.play_log_seq = crate::logging::log_mark();
+            }
+        } else {
+            self.play_loading_since = None;
+        }
+        self.play_was_loading = now_loading;
         self.native.publish_media(&snap.player);
         self.native.publish_discord(&snap.player);
         if self.settings.pause_on_device && now >= self.device_check_at {
@@ -6603,19 +7004,15 @@ impl eframe::App for SplineApp {
 
         if !self.logged_first_frame {
             let playing = !snap.player.paused;
-            eprintln!(
-                "spline: first frame rendered viewport={}x{} backend_tracks={} theme={} mode={:?} wgpu_effects={} playing={} track={}",
-                screen.width().round() as u32,
-                screen.height().round() as u32,
-                51,
-                self.theme_source,
-                self.theme_mode,
-                self.effects_ready,
+            tracing::info!(
+                width = screen.width().round() as u32,
+                height = screen.height().round() as u32,
+                theme = %self.theme_source,
+                mode = ?self.theme_mode,
+                wgpu_effects = self.effects_ready,
                 playing,
-                snap.player
-                    .track
-                    .as_ref()
-                    .map_or("-", |t| t.name.as_str())
+                track = %snap.player.track.as_ref().map_or("-", |t| t.name.as_str()),
+                "spline: first frame rendered"
             );
             self.logged_first_frame = true;
         }
@@ -6636,16 +7033,16 @@ impl eframe::App for SplineApp {
             } else {
                 0.0
             };
-            eprintln!(
-                "spline: frame stats frames={} avg_ms={:.2} max_ms={:.2} warmup_max_ms={:.2} settled_frames={} settled_avg_ms={:.2} settled_max_ms={:.2} settled_over_100ms={}",
-                self.frame_count,
-                avg,
-                self.frame_max_ms,
-                self.frame_warmup_max_ms,
-                self.frame_settled_count,
-                settled_avg,
-                self.frame_settled_max_ms,
-                self.frame_settled_over_100
+            tracing::info!(
+                frames = self.frame_count,
+                avg_ms = avg,
+                max_ms = self.frame_max_ms,
+                warmup_max_ms = self.frame_warmup_max_ms,
+                settled_frames = self.frame_settled_count,
+                settled_avg_ms = settled_avg,
+                settled_max_ms = self.frame_settled_max_ms,
+                settled_over_100ms = self.frame_settled_over_100,
+                "spline: frame stats"
             );
         }
         self.native.shutdown();
@@ -6897,6 +7294,60 @@ mod tests {
         // Even without a track, the connecting state is visible.
         let empty = test_playback_state(None, true, true, false);
         assert_eq!(playback_loading_text(&empty), Some("Connecting…"));
+    }
+
+    #[test]
+    fn playback_loading_label_adds_elapsed_seconds() {
+        let ready = test_playback_state(Some("spotify:track:t1"), false, false, false);
+        assert_eq!(playback_loading_label(&ready, 12), None);
+        let connecting = test_playback_state(Some("spotify:track:t1"), true, true, false);
+        assert_eq!(
+            playback_loading_label(&connecting, 12).as_deref(),
+            Some("Connecting… 12s")
+        );
+        let buffering = test_playback_state(Some("spotify:track:t1"), false, false, true);
+        assert_eq!(
+            playback_loading_label(&buffering, 3).as_deref(),
+            Some("Buffering… 3s")
+        );
+    }
+
+    #[test]
+    fn enrich_playback_error_adds_captured_root_detail() {
+        let generic =
+            "Spotify could not play this track. Check the connection and the audio output device.";
+        let detail = "ERROR librespot_audio::fetch: fetch failed StatusCode(403)";
+        assert_eq!(
+            enrich_playback_error_message(generic, Some(detail)),
+            format!("Spotify could not play this track: {detail}")
+        );
+        assert_eq!(
+            enrich_playback_error_message("Engine failed to start", Some(detail)),
+            format!("Engine failed to start ({detail})")
+        );
+        let already = format!("Spotify could not play this track: {detail}");
+        assert_eq!(
+            enrich_playback_error_message(&already, Some(detail)),
+            already
+        );
+        assert_eq!(
+            enrich_playback_error_message("plain error", None),
+            "plain error"
+        );
+        assert_eq!(
+            enrich_playback_error_message("plain error", Some("   ")),
+            "plain error"
+        );
+    }
+
+    #[test]
+    fn playback_error_toast_text_keeps_full_real_error() {
+        let full = "Librespot playback error: audio key request failed: the request timed out after 10s while starting the Connect device";
+        assert_eq!(playback_error_toast_text(full, false, 0), full);
+        assert_eq!(
+            playback_error_toast_text("rate limit reached", true, 59),
+            "Spotify rate limit — retry in 59s"
+        );
     }
 
     #[test]

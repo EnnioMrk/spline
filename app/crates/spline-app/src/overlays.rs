@@ -1959,7 +1959,10 @@ impl SplineApp {
                                 | SettingsTab::Playback
                                 | SettingsTab::Desktop
                         ),
-                        _ => matches!(t, SettingsTab::Shortcuts | SettingsTab::About),
+                        _ => matches!(
+                            t,
+                            SettingsTab::Shortcuts | SettingsTab::Diagnostics | SettingsTab::About
+                        ),
                     })
                     .collect();
                 if group_tabs.is_empty() {
@@ -2207,6 +2210,7 @@ impl SplineApp {
             SettingsTab::Playback => 950.0_f32,
             SettingsTab::Account => 220.0_f32,
             SettingsTab::Shortcuts => 360.0_f32,
+            SettingsTab::Diagnostics => 180.0_f32,
             _ => 0.0,
         };
         if ui.rect_contains_pointer(tab_area) {
@@ -2252,6 +2256,7 @@ impl SplineApp {
             SettingsTab::Playback => "Audio settings save to the backend and apply to the integrated player.",
             SettingsTab::Shortcuts => "These shortcuts work while the Spotify window is focused. Changes save instantly.",
             SettingsTab::Desktop => "Desktop integrations work when the system supports them.",
+            SettingsTab::Diagnostics => "Logs, paths, and playback status for bug reports.",
             SettingsTab::About => "",
         };
         ui::text_left(
@@ -2305,6 +2310,7 @@ impl SplineApp {
             SettingsTab::Playback => self.paint_settings_playback(ui, p, inner),
             SettingsTab::Shortcuts => self.paint_settings_shortcuts(ui, p, inner),
             SettingsTab::Desktop => self.paint_settings_desktop(ui, p, inner),
+            SettingsTab::Diagnostics => self.paint_settings_diagnostics(ui, p, inner, snap),
             SettingsTab::About => {}
         }
     }
@@ -4243,6 +4249,172 @@ impl SplineApp {
             }
             y = ny;
         }
+    }
+
+    fn paint_settings_diagnostics(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &egui::Painter,
+        area: Rect,
+        snap: &Snapshot,
+    ) {
+        let mut y = area.top();
+        let log_path = crate::logging::log_file_path();
+        let log_text = log_path.to_string_lossy().into_owned();
+
+        // Log file card: path, rotation note, and log actions.
+        let log_card = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 166.0));
+        p.rect_filled(log_card, ui::corner(12.0), ui::c(self.theme.fill_subtle));
+        ui::outline_rect(p, log_card, 12.0, ui::c(self.theme.border));
+        ui::icon_center(
+            p,
+            Rect::from_min_size(
+                pos2(log_card.left() + 14.0, log_card.top() + 12.0),
+                vec2(20.0, 20.0),
+            ),
+            egui_phosphor::regular::FILE_TEXT,
+            16.0,
+            ui::c(self.theme.accent_text),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(log_card.left() + 40.0, log_card.top() + 11.0),
+                vec2(log_card.width() - 54.0, 22.0),
+            ),
+            "Playback log file",
+            fonts::semibold(14.5),
+            ui::c(self.theme.text),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(log_card.left() + 40.0, log_card.top() + 32.0),
+                vec2(log_card.width() - 54.0, 17.0),
+            ),
+            "Persistent app and playback log. Rotates at 2 MB.",
+            fonts::body(12.0),
+            ui::c(self.theme.text_3),
+        );
+        let path_box = Rect::from_min_size(
+            pos2(log_card.left() + 14.0, log_card.top() + 58.0),
+            vec2(log_card.width() - 28.0, 42.0),
+        );
+        p.rect_filled(path_box, ui::corner(8.0), ui::c(self.theme.fill));
+        let path_font = fonts::body(12.0);
+        let path_w = path_box.width() - 20.0;
+        let path_h = ui::wrapped_height(p, &log_text, path_font.clone(), path_w, 2);
+        let path_y = path_box.center().y - path_h / 2.0;
+        let path_job = ui::wrap_job(&log_text, path_font, ui::c(self.theme.text_2), path_w, 2);
+        p.galley(
+            pos2(path_box.left() + 10.0, path_y),
+            p.layout_job(path_job),
+            ui::c(self.theme.text_2),
+        );
+
+        let btn_h = 34.0;
+        let btn_y = log_card.bottom() - 14.0 - btn_h;
+        let mut bx = log_card.left() + 14.0;
+        for (label, action) in [
+            ("Open log folder", Action::OpenLogFolder),
+            ("Copy log path", Action::CopyLogPath),
+            ("Copy recent log", Action::CopyRecentLog),
+        ] {
+            let bw = ui::text_width(ui, label, fonts::body(12.5)) + 34.0;
+            let rect = Rect::from_min_size(pos2(bx, btn_y), vec2(bw, btn_h));
+            if self.dialog_button(ui, p, rect, label, false, false) {
+                self.apply_action(action);
+            }
+            bx += bw + 8.0;
+        }
+        y = log_card.bottom() + 12.0;
+
+        // Playback state card: current state, engine connection, last error.
+        let offline = self.backend.offline_state();
+        let last_error = self
+            .playback_error
+            .clone()
+            .or_else(|| self.backend.playback_error());
+        let has_error = last_error.is_some();
+        let error_text = last_error.unwrap_or_else(|| "None".into());
+        let state_text = if snap.player.loading {
+            "Connecting"
+        } else if snap.player.buffering {
+            "Buffering"
+        } else if snap.player.track.is_none() {
+            "Idle"
+        } else if snap.player.paused {
+            "Paused"
+        } else {
+            "Playing"
+        };
+        let engine_text = match offline.engine_connected {
+            Some(true) => "Connected",
+            Some(false) => "Not connected",
+            None => "Not started",
+        };
+        let inner_w = area.width() - 28.0;
+        let err_h = ui::wrapped_height(p, &error_text, fonts::body(12.0), inner_w, 4).max(15.0);
+        let status_h = 104.0 + err_h;
+        let status = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), status_h));
+        p.rect_filled(status, ui::corner(12.0), ui::c(self.theme.fill_subtle));
+        ui::outline_rect(p, status, 12.0, ui::c(self.theme.border));
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(status.left() + 14.0, status.top() + 12.0),
+                vec2(inner_w, 20.0),
+            ),
+            "Playback status",
+            fonts::semibold(14.5),
+            ui::c(self.theme.text),
+        );
+        for (row_i, (label, value)) in [("State", state_text), ("Engine", engine_text)]
+            .into_iter()
+            .enumerate()
+        {
+            let row_y = status.top() + 40.0 + row_i as f32 * 22.0;
+            ui::text_left(
+                p,
+                Rect::from_min_size(
+                    pos2(status.left() + 14.0, row_y),
+                    vec2(inner_w * 0.55, 18.0),
+                ),
+                label,
+                fonts::body(12.0),
+                ui::c(self.theme.text_3),
+            );
+            ui::text_right(
+                p,
+                Rect::from_min_size(
+                    pos2(status.left() + 14.0 + inner_w * 0.45, row_y),
+                    vec2(inner_w * 0.55, 18.0),
+                ),
+                value,
+                fonts::body(12.0),
+                ui::c(self.theme.text_2),
+            );
+        }
+        let err_label_y = status.top() + 84.0;
+        ui::text_left(
+            p,
+            Rect::from_min_size(pos2(status.left() + 14.0, err_label_y), vec2(inner_w, 16.0)),
+            "Last playback error",
+            fonts::body(11.5),
+            ui::c(self.theme.text_3),
+        );
+        let err_y = err_label_y + 18.0;
+        let err_color = if has_error {
+            Color32::from_rgb(0xf8, 0x90, 0x90)
+        } else {
+            ui::c(self.theme.text_2)
+        };
+        let err_job = ui::wrap_job(&error_text, fonts::body(12.0), err_color, inner_w, 4);
+        p.galley(
+            pos2(status.left() + 14.0, err_y),
+            p.layout_job(err_job),
+            err_color,
+        );
     }
 
     fn paint_settings_about(
