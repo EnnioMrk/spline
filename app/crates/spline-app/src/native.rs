@@ -822,7 +822,7 @@ mod tests {
             MACOS_NOTIFICATION_FALLBACK_BUNDLE
         );
         let resolved = notification_application_bundle();
-        assert!(!resolved.trim().is_empty());
+        assert_ne!(resolved.trim().len(), 0);
         assert_ne!(resolved, "use_default");
     }
 
