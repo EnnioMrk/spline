@@ -6,8 +6,8 @@ use spline_core::models::HomeData;
 use spline_core::theme::ThemeMode;
 
 use crate::app::{
-    format_error_message, home_screen_state, retry_button_label, HomeScreenState, Snapshot,
-    SplineApp,
+    format_error_message, home_screen_state, retry_button_enabled, retry_button_label,
+    HomeScreenState, Snapshot, SplineApp,
 };
 use crate::effects::{RibbonCallback, RibbonPalette};
 use crate::fonts;
@@ -987,6 +987,7 @@ impl SplineApp {
     ) {
         let display = format_error_message(message, rate_limit_hold, remaining_secs);
         let retry_label = retry_button_label("Try again", rate_limit_hold, remaining_secs);
+        let retry_enabled = retry_button_enabled(rate_limit_hold, remaining_secs);
         let clicked = ui::centered_error_block(
             ui,
             painter,
@@ -995,6 +996,7 @@ impl SplineApp {
             "Could not load Home",
             &display,
             &retry_label,
+            retry_enabled,
             egui::Id::new("home-retry"),
             &self.theme,
             fonts::semibold(22.0),

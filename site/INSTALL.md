@@ -60,7 +60,22 @@ error plus a persistent error strip above the player bar with Retry, Copy
 error, and dismiss), shows elapsed Connecting/Buffering seconds, and retries
 a failed Spirc context load with resolved tracks via `PlayQueue` plus a 6 s
 timeout fallback so loading clears on unavailable, stopped, end, or session
-disconnect. Version 0.2.4 fixed the permanent 429 root cause. Version 0.2.3 fixed
+disconnect. v0.4.0 reduces Spotify rate limits: profile, Home, library (liked
+tracks, playlists, albums, artists), playlist/track details, and search use
+internal-first routing when internal access exists, with internal OAuth
+bearer fallback wired from OAuth login and the sp_dc web cookie as the
+first-party web token. Per-host rate-limit gates (Web API, internal, accounts,
+lyrics) stop one host 429 from blocking other hosts. HTTP request logging
+(host/status, 429 always warn, `SPLINE_LOG=debug` verbose), a GET response
+cache with TTL, single-flight coalescing, mutation invalidation, a global
+concurrency cap of 3 with 15 ms spacing, short `Retry-After` (<=1 s)
+auto-retry, and context-only Spirc playback with zero Web API calls at play
+start reduce request storms. The UI shows a live "Spotify rate limit — retry
+in Ns" countdown, auto-retries once when the hold ends, disables Retry until
+0, shows a one-time `web_cookie_hint` toast and Settings > Account > Advanced
+account steps, and Settings > Diagnostics shows Web API token, internal API
+status, rate-limit remaining, and last error source/host. Version 0.2.4 fixed
+the permanent 429 root cause. Version 0.2.3 fixed
 the 429 retry loop with a sticky hold and manual Retry. Version 0.2.2 fixed
 the 429 retry stalls and blank loading screens and added loading skeletons.
 Version 0.2.1 fixed the real backend worker prefetch-starvation bug. Version
@@ -89,21 +104,28 @@ secondary **Release notes** link.
 - Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
   `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
   `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- File sizes for v0.3.0 are listed below; the page also reads `Content-Length`
-  on load. SHA-256 checksums are published at
-  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
-  `sha256sum -c SHA256SUMS` on macOS/Linux or
-  `Get-FileHash <file> -Algorithm SHA256` on Windows. The macOS archive
-  contains `Spline.app`, not the raw `spline` binary.
+- v0.4.0 keeps the same direct file names as v0.3.0. Until the v0.4.0 CI
+  artifacts replace the v0.3.0 files in `site/download/` and `SHA256SUMS` is
+  refreshed, the files currently served and the sizes/SHA-256 values in the
+  table below are **v0.3.0 placeholders**. Do not treat the old `SHA256SUMS`
+  as v0.4.0; refresh and verify after the v0.4.0 artifacts are attached.
+  The macOS tar contains `Spline.app`, not the raw `spline` binary.
+- File sizes: the page reads `Content-Length` on load and also shows the
+  refreshed static values after the v0.4.0 files are attached. SHA-256
+  checksums are published at `https://spline.ennio.vip/download/SHA256SUMS`.
+  Verify a download with `sha256sum -c SHA256SUMS` on macOS/Linux or
+  `Get-FileHash <file> -Algorithm SHA256` on Windows.
 
-v0.3.0 sizes and SHA-256 checksums:
+The table below records the v0.3.0 placeholder values. Replace it (and the
+site size labels) with the v0.4.0 sizes and hashes after the new artifacts and
+`SHA256SUMS` are attached.
 
 | File | Bytes | Display size | SHA-256 |
 | --- | ---: | --- | --- |
 | `spline-macos-universal.tar.gz` | 23,680,775 | 22.6 MB | `362124cd095b69b6df2a1a91adb27724e328f19a903116b3fdffa82aaab527a5` |
 | `spline-windows-x64.zip` | 12,321,021 | 11.8 MB | `99460533f0949e521214ad7b8fdb46b99934f39c47cfaf3ff0dcf1afdddab213` |
 | `spline-linux-x64.tar.gz` | 14,199,703 | 13.5 MB | `af55355eaf25d6b399cafb783ac7d1bf2fbc725b48f0e7efc628168ce76bfc19` |
-| `SHA256SUMS` | 275 | — | file SHA-256 `ab2fcda4bbe14332bcba08573ec6ebc5bab547125282870490809227fb233eae` (contains the three file hashes above) |
+| `SHA256SUMS` | 275 | — | v0.3.0 hashes above (refresh for v0.4.0) |
 
 - The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
 - Release notes: https://github.com/EnnioMrk/spline/releases/latest.
@@ -370,6 +392,25 @@ the mock backend at the sign-in gate.
   the streaming client ID explicitly, and sink parity was verified by code
   comparison with the fork `RodioSink` (live macOS behavior is still
   untested).
+- v0.4.0 routes profile, Home, library (liked tracks, playlists, albums,
+  artists), playlist/track details, and search through internal endpoints
+  first when internal access exists (`searchDesktop` whenever internal access
+  exists). Internal OAuth bearer fallback comes from OAuth login; the sp_dc
+  web cookie stays the first-party web token. Per-host rate-limit gates (Web
+  API, internal, accounts, lyrics) keep a 429 on one host from blocking other
+  hosts. HTTP request logs include host/status, always warn on 429, show
+  verbose output with `SPLINE_LOG=debug`, and report requests/sec. A GET
+  response cache uses TTL, single-flight coalescing, and mutation
+  invalidation; global concurrency is capped at 3 with 15 ms spacing; short
+  `Retry-After` (<=1 s) auto-retries; playback stays context-only through
+  Spirc with zero Web API calls at play start, and a 429 during playback
+  defers while keeping the real librespot error.
+- v0.4.0 rate-limit UX shows a live "Spotify rate limit — retry in Ns"
+  countdown, auto-retries once when the hold ends, disables Retry until 0,
+  and makes no request spam during the hold. A `web_cookie_hint` shows a
+  one-time toast plus Open settings and an Advanced account notice with sp_dc
+  paste steps. Diagnostics rows show Web API token, internal API status, rate
+  limit remaining, and last error source/host.
 - Remote cover and artwork URLs (album, track, playlist, artist, user, show,
   episode, audiobook, and chapter art) load asynchronously through four
   workers, follow redirects, decode PNG/JPEG/WebP, resize to 512 px, and use a
@@ -516,7 +557,7 @@ For full details and limits, see https://github.com/EnnioMrk/spline and
 | `SPLINE_SPOTIFY_STREAMING_REDIRECT_URI` | Playback OAuth redirect URI. Default `http://127.0.0.1:8989/login`. |
 | `SPLINE_SPOTIFY_STORE` | Secret store file path. |
 | `SPLINE_COVER_CACHE` | Cover disk cache folder. Default `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers` (128 files, 32 MiB cap). |
-| `SPLINE_INTERNAL_SEARCH=0` | Disable internal search and force Web API `/search` with the user OAuth token. Default uses user-token `searchDesktop` when an sp_dc token exists (60 s cache). |
+| `SPLINE_INTERNAL_SEARCH=0` | Disable internal search and force Web API `/search` with the user OAuth token. Default uses user-token `searchDesktop` whenever internal access exists (sp_dc token or internal OAuth bearer; 60 s cache). |
 | `SPLINE_SPOTIFY_STREAMING=0` | Disable the integrated librespot player. |
 | `SPLINE_SPOTIFY_MARKET` | Market code. Default `US`. |
 | `SPLINE_SPOTIFY_DEVICE_NAME` | Connect device name. Default `Spline`. |
@@ -534,32 +575,37 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (293 tests pass), and
+  `cargo test --workspace` (302 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
-- `scripts/slow-server-check.sh` passes against the v0.3.0 binary: with every
+- `scripts/slow-server-check.sh` passes against the v0.4.0 binary: with every
   local Web API response delayed by 2 s, settled UI frames stayed under 100 ms
-  (settled max 54.45 ms; 0 settled frames over 100 ms; home warmup max
-  202.12 ms, library warmup max 81.65 ms), and Home+Search and Library fetch
+  (settled max 59.69 ms; 0 settled frames over 100 ms; home warmup max
+  177.90 ms, library warmup max 92.67 ms), and Home+Search and Library fetch
   only their route data.
-- `scripts/rate-limit-check.sh` passes against the v0.3.0 binary: with a
-  persistent 429 server (`Retry-After: 59` for 71 s), the app sent 1 request,
-  the sticky hold stayed at 0 s without auto-retry or secondary requests, and
-  frames stayed under 100 ms (settled max 45.29 ms, 0 over 100 ms).
-- All 167 screenshots were regenerated from the v0.3.0 release binary on the
+- `scripts/rate-limit-check.sh` passes against the v0.4.0 binary: with a
+  persistent 429 server (`Retry-After: 59` for 71 s), the app sent 1 initial
+  request and 1 auto retry after the countdown ended, re-armed the hold, made
+  no secondary requests, and frames stayed under 100 ms (settled max 44.78 ms,
+  0 over 100 ms).
+- All 167 screenshots were regenerated from the v0.4.0 release binary on the
   mock demo library across scenes, themes, and window sizes (165 script scenes
-  plus 2 harness PNGs). The About dialog shows Version 0.3.0. New v0.3.0
-  scenes: `settings-diagnostics-1440-dark.png`,
-  `settings-diagnostics-1440-light.png`, `settings-diagnostics-1024-dark.png`,
-  `home-play-error-1440-dark.png`, and `home-play-error-1024-dark.png`. Key
-  scenes checked: `settings-diagnostics-1440-dark.png` (log path, Copy log
-  path/recent log/Open log folder, playback status),
-  `home-play-error-1440-dark.png` (full real error toast with Copy error plus
-  persistent error strip with Retry/Copy error/dismiss),
-  `home-play-loading-1440-dark.png` (Connecting... elapsed seconds),
-  `settings-about-1440-dark.png` (Version 0.3.0), and the earlier search,
-  library, and settings scenes.
+  plus 2 harness PNGs). The About dialog shows Version 0.4.0. The scene set is
+  the same as v0.3.0; updated v0.4.0 states are
+  `settings-diagnostics-1440-dark.png`,
+  `settings-diagnostics-1440-light.png`, `settings-diagnostics-1024-dark.png`
+  (log path, Web API token, internal API status, rate limit, error source/host
+  rows), `settings-account-advanced-*` (sp_dc paste notice),
+  `settings-about-1440-dark.png` (Version 0.4.0), and the earlier play-error,
+  play-loading, search, library, and settings scenes.
+- v0.4.0 tests cover internal-first routing for profile, home, library,
+  playlist/track details and search, internal OAuth bearer fallback, sp_dc
+  first-party web token, per-host rate-limit gates, GET response cache TTL and
+  single-flight coalescing, mutation invalidation, concurrency cap and spacing,
+  short Retry-After auto-retry, zero Web API calls at play start, long 429
+  fast-fail for non-playback reads, live countdown text, Retry disabled until
+  0, one auto retry when the hold ends, and `web_cookie_hint` handling.
 - v0.3.0 tests cover the tracing/log bridge and librespot log capture into
   engine status, Unavailable real error text, context-load retry with resolved
   tracks and timeout fallback, loading clear paths, log file path/rotation and
@@ -605,15 +651,22 @@ Not tested in the build sandbox:
   Spotify credentials and no audio device were available).
 - Real macOS/CoreAudio playback and audible device output, real Connect
   device registration, the macOS notification picker/`use_default` identity
-  path, and live track search latency/shapes. The root cause of the macOS
-  `Unavailable` playback failure that v0.3.0 targets is not confirmed live
-  (the hypothesis is a librespot track loader failure — metadata/CDN/audio
-  key/decoder — or the Spirc context path versus a reference Web API play);
-  the new log and real error text are needed to confirm it. Some core
-  `eprintln!` lines remain on stderr only and do not go to the log file. Real
-  sp_dc user-token `searchDesktop` responses and real 429/cookie-cooldown
-  behavior are also untested. Search uses a latest-wins queue, but an
-  in-flight request cannot be cancelled.
+  path, and live track search latency/shapes. Live internal endpoint shapes
+  and whether Spotify accepts the OAuth streaming bearer on internal endpoints
+  are untested in this sandbox; if rejected, a one-time sp_dc cookie paste in
+  Settings > Account > Advanced account is needed (the hint shows the steps).
+  Mutations (save/unsave, playlist edit/create) and remote Connect player
+  state/commands still use Web API; album/artist/show/episode/audiobook
+  details also still use Web API; holds longer than 1 s still fast-fail for
+  non-playback reads. The root cause of the macOS `Unavailable` playback
+  failure that v0.3.0 targets is not confirmed live (the hypothesis is a
+  librespot track loader failure — metadata/CDN/audio key/decoder — or the
+  Spirc context path versus a reference Web API play); the new log and real
+  error text are needed to confirm it. Some core `eprintln!` lines remain on
+  stderr only and do not go to the log file. Real sp_dc user-token
+  `searchDesktop` responses and real 429/cookie-cooldown behavior are also
+  untested. Search uses a latest-wins queue, but an in-flight request cannot
+  be cancelled.
 - Live Spotify image CDN cover fetch (redirects and real response headers);
   only the local HTTP test server path was exercised. A failed cover stays a
   placeholder until restart.
@@ -906,7 +959,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.3.0.
+- Spline version: 0.4.0.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

@@ -577,6 +577,126 @@ fn auth_token_refresh_respects_shared_rate_limit_gate() {
 }
 
 #[test]
+fn api_get_requests_are_cached_and_coalesce_duplicate_in_flight_calls() {
+    let server = TestServer::start(|req| {
+        if req.path == "/v1/me" {
+            std::thread::sleep(Duration::from_millis(120));
+            Response::json(
+                200,
+                json!({"id": "me1", "display_name": "Cache User", "product": "premium"}),
+            )
+        } else {
+            Response::json(404, json!({"error": "not_found"}))
+        }
+    });
+    let cfg = test_config(&server.base_url());
+    let store = memory_store_with_token(&valid_token("tok", None));
+    let auth = Arc::new(AuthManager::new(cfg.clone(), store));
+    let client = Arc::new(ApiClient::new(cfg, auth).with_rate_limit_gate(RateLimitGate::new()));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let c = Arc::clone(&client);
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            c.get("/me", &[]).unwrap()
+        }));
+    }
+    for handle in handles {
+        let value = handle.join().unwrap();
+        assert_eq!(value["display_name"], "Cache User");
+    }
+    let me_calls = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/v1/me")
+        .count();
+    assert_eq!(me_calls, 1, "two in-flight GETs share one request");
+    let again = client.get("/me", &[]).unwrap();
+    assert_eq!(again["id"], "me1");
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/v1/me")
+            .count(),
+        1,
+        "cached GET sends no second request"
+    );
+}
+
+#[test]
+fn api_mutation_invalidates_cached_get_responses() {
+    let server = TestServer::start(|req| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/v1/me") => Response::json(
+            200,
+            json!({"id": "me1", "display_name": "Cache User", "product": "premium"}),
+        ),
+        ("DELETE", "/v1/me/tracks/t1") => Response::empty(204),
+        _ => Response::json(404, json!({"error": "not_found"})),
+    });
+    let cfg = test_config(&server.base_url());
+    let store = memory_store_with_token(&valid_token("tok", None));
+    let auth = Arc::new(AuthManager::new(cfg.clone(), store));
+    let client = ApiClient::new(cfg, auth).with_rate_limit_gate(RateLimitGate::new());
+    let _ = client.get("/me", &[]).unwrap();
+    let _ = client.get("/me", &[]).unwrap();
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/v1/me")
+            .count(),
+        1
+    );
+    let _ = client.delete("/me/tracks/t1", &[], None).unwrap();
+    let _ = client.get("/me", &[]).unwrap();
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == "/v1/me")
+            .count(),
+        2,
+        "mutation clears the GET cache"
+    );
+}
+
+#[test]
+fn api_429_auto_retries_once_after_short_retry_after_hold() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_handler = Arc::clone(&calls);
+    let server = TestServer::start(move |req| {
+        if req.path == "/v1/me" {
+            let call = calls_handler.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                Response::json(429, json!({"error": {"status": 429, "message": "slow"}}))
+                    .with_header("Retry-After", "1")
+            } else {
+                Response::json(
+                    200,
+                    json!({"id": "me1", "display_name": "After Hold", "product": "premium"}),
+                )
+            }
+        } else {
+            Response::json(404, json!({"error": "not_found"}))
+        }
+    });
+    let cfg = test_config(&server.base_url());
+    let store = memory_store_with_token(&valid_token("tok", None));
+    let auth = Arc::new(AuthManager::new(cfg.clone(), store));
+    let client = ApiClient::new(cfg, auth)
+        .with_rate_limit_gate(RateLimitGate::new())
+        .with_max_retries(1);
+    let value = client
+        .get("/me", &[])
+        .expect("retry after Retry-After succeeds");
+    assert_eq!(value["display_name"], "After Hold");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn idle_polling_backs_off_and_queue_polls_only_when_visible() {
     let server = TestServer::start(|req| match req.path.as_str() {
         "/v1/me/player" => Response::json(

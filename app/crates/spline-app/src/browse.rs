@@ -5,7 +5,9 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense};
 use spline_core::models::{BrowseAll, BrowseCard, BrowsePage, BrowseSection};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, retry_button_enabled, retry_button_label, Snapshot, SplineApp,
+};
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -26,11 +28,7 @@ impl SplineApp {
                 self.paint_browse_all_scroll(ui, painter, page, &all, now);
             }
             Some(Err(err)) => {
-                let mut retry = false;
-                self.paint_browse_error(ui, painter, page, &err, &mut retry);
-                if retry {
-                    self.browse_cache = None;
-                }
+                self.paint_browse_error(ui, painter, page, &err);
             }
             None => self.paint_browse_skeleton(painter, page, now),
         }
@@ -218,11 +216,7 @@ impl SplineApp {
                 self.paint_browse_page_body(ui, painter, page, &page_data, uri, now);
             }
             Some(Err(err)) => {
-                let mut retry = false;
-                self.paint_browse_error(ui, painter, page, &err, &mut retry);
-                if retry {
-                    self.browse_page_cache = None;
-                }
+                self.paint_browse_error(ui, painter, page, &err);
             }
             None => self.paint_browse_skeleton(painter, page, now),
         }
@@ -693,24 +687,29 @@ impl SplineApp {
         painter: &egui::Painter,
         page: Rect,
         message: &str,
-        retry: &mut bool,
     ) {
+        let rate_hold = self.backend.rate_limit_hold();
+        let remaining = self.backend.rate_limit_remaining_secs();
+        let display = format_error_message(message, rate_hold, remaining);
+        let retry_label = retry_button_label("Try again", rate_hold, remaining);
+        let retry_enabled = retry_button_enabled(rate_hold, remaining);
         let clicked = ui::centered_error_block(
             ui,
             painter,
             page,
             egui_phosphor::regular::WARNING_CIRCLE,
             "Could not load Browse",
-            message,
-            "Try again",
+            &display,
+            &retry_label,
+            retry_enabled,
             egui::Id::new("browse-retry"),
             &self.theme,
             fonts::semibold(22.0),
             fonts::body(13.5),
             420.0,
         );
-        if clicked {
-            *retry = true;
+        if clicked && retry_enabled {
+            self.apply_action(Action::Retry);
         }
     }
 

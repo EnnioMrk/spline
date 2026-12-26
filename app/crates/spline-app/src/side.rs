@@ -5,7 +5,10 @@ use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense};
 use spline_core::models::{Concert, FriendActivity, MerchItem, NpvPanel};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_count, format_time, spotify_link, Snapshot, SplineApp};
+use crate::app::{
+    format_count, format_error_message, format_time, retry_button_enabled, retry_button_label,
+    spotify_link, Snapshot, SplineApp,
+};
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -294,6 +297,11 @@ impl SplineApp {
                 return y + 96.0 - list.top() + sc.offset;
             }
             Some(Err(err)) => {
+                let rate_hold = self.backend.rate_limit_hold();
+                let remaining = self.backend.rate_limit_remaining_secs();
+                let display = format_error_message(&err, rate_hold, remaining);
+                let retry_label = retry_button_label("Try again", rate_hold, remaining);
+                let retry_enabled = retry_button_enabled(rate_hold, remaining);
                 ui::icon_center(
                     p,
                     Rect::from_min_size(pos2(list.left() + 8.0, y + 14.0), vec2(18.0, 18.0)),
@@ -316,23 +324,38 @@ impl SplineApp {
                     pos2(list.left() + 8.0, y + 40.0),
                     list.width() - 16.0,
                     4,
-                    &err,
+                    &display,
                     fonts::body(12.0),
                     ui::c(self.theme.text_3),
                 );
+                let bw = (ui::text_width(ui, &retry_label, fonts::body(12.5)) + 32.0)
+                    .max(100.0)
+                    .min(list.width() - 16.0);
                 let btn =
-                    Rect::from_min_size(pos2(list.left() + 8.0, y + 48.0 + h), vec2(100.0, 30.0));
-                let resp = ui.interact(btn, egui::Id::new("npv-retry"), Sense::click());
+                    Rect::from_min_size(pos2(list.left() + 8.0, y + 48.0 + h), vec2(bw, 30.0));
+                let resp = ui.interact(
+                    btn,
+                    egui::Id::new("npv-retry"),
+                    if retry_enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
                 p.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.fill));
                 ui::text_center(
                     p,
                     btn,
-                    "Try again",
+                    &retry_label,
                     fonts::body(12.5),
-                    ui::c(self.theme.text),
+                    if retry_enabled {
+                        ui::c(self.theme.text)
+                    } else {
+                        ui::c(self.theme.text_3)
+                    },
                 );
-                if resp.clicked() {
-                    self.npv_cache = None;
+                if resp.clicked() && retry_enabled {
+                    self.apply_action(Action::Retry);
                 }
                 return y + 98.0 + h - list.top() + sc.offset;
             }
@@ -1057,6 +1080,11 @@ impl SplineApp {
                 list.height()
             }
             Some(Err(err)) => {
+                let rate_hold = self.backend.rate_limit_hold();
+                let remaining = self.backend.rate_limit_remaining_secs();
+                let display = format_error_message(&err, rate_hold, remaining);
+                let retry_label = retry_button_label("Try again", rate_hold, remaining);
+                let retry_enabled = retry_button_enabled(rate_hold, remaining);
                 ui::icon_center(
                     p,
                     Rect::from_min_size(
@@ -1083,22 +1111,37 @@ impl SplineApp {
                     pos2(list.left() + 10.0, y),
                     list.width() - 20.0,
                     5,
-                    &err,
+                    &display,
                     fonts::body(12.0),
                     ui::c(self.theme.text_3),
                 );
                 y += h + 12.0;
-                let retry = Rect::from_min_size(pos2(list.left() + 10.0, y), vec2(96.0, 30.0));
-                let resp = ui.interact(retry, egui::Id::new("friends-retry"), Sense::click());
+                let bw = (ui::text_width(ui, &retry_label, fonts::body(12.5)) + 32.0)
+                    .max(96.0)
+                    .min(list.width() - 20.0);
+                let retry = Rect::from_min_size(pos2(list.left() + 10.0, y), vec2(bw, 30.0));
+                let resp = ui.interact(
+                    retry,
+                    egui::Id::new("friends-retry"),
+                    if retry_enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
                 p.rect_filled(retry, ui::corner(8.0), ui::c(self.theme.fill));
                 ui::text_center(
                     p,
                     retry,
-                    "Try again",
+                    &retry_label,
                     fonts::body(12.5),
-                    ui::c(self.theme.text),
+                    if retry_enabled {
+                        ui::c(self.theme.text)
+                    } else {
+                        ui::c(self.theme.text_3)
+                    },
                 );
-                if resp.clicked() {
+                if resp.clicked() && retry_enabled {
                     self.apply_action(Action::RefreshFriends);
                 }
                 y += 42.0;

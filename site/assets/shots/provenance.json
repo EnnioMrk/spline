@@ -4,12 +4,12 @@
   "labelOnSite": "Spline native app, bundled demo library. Real screenshot, not a live Spotify session.",
   "capture": {
     "source": "app/docs/screenshots",
-    "selectedSiteShots": "20 of 167 PNGs; all 20 match their v0.3.0 source hashes",
+    "selectedSiteShots": "20 of 167 PNGs; all 20 match their v0.4.0 source hashes",
     "host": "Xvfb 1440x900x24, Linux",
     "viewport": "1440x900 window",
     "date": "2026-12-26",
-    "binary": "v0.3.0 release build (About shows Version 0.3.0; tracing/log bridge with file logging and Settings > Diagnostics, real librespot playback error text with Copy error/Retry/error strip, elapsed Connecting/Buffering seconds, Spirc context-load fallback retry with resolved tracks and 6 s timeout so loading never sticks, librespot WARN/ERROR capture in engine status; v0.2.9 Spirc context-URI playback, engine prewarm, notifications, Connecting states, safe rodio/cpal audio sink, native-style user-authenticated search, UI fixes, macOS Spline.app bundle; split Web API NCSPOT OAuth and playback OAuth, one re-login for Web API; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
-    "set": "165 app screenshots recaptured from the v0.3.0 release binary; 2 harness PNGs kept (167 PNGs total; 5 new Settings Diagnostics and home playback-error scenes). Site uses the 20 selected below; 14 of the 20 site PNGs changed bytes in this recapture and were refreshed, 6 were unchanged.",
+    "binary": "v0.4.0 release build (About shows Version 0.4.0; internal-first routing for profile/home/library/playlist details/track details/search with per-host rate-limit gates, HTTP request logging, GET response cache with TTL + single-flight coalescing + mutation invalidation, global concurrency cap + spacing, context-only Spirc playback with zero Web API calls at play start, short Retry-After auto-retry, web_cookie_hint, live rate-limit countdown with auto-retry, one-time sp_dc hint/Advanced account notice, Diagnostics rate-limit/Web API/internal API/error-source rows; v0.3.0 file logging + Diagnostics + real playback errors + context retry; v0.2.x history and Spline.app bundle).",
+    "set": "165 app screenshots recaptured from the v0.4.0 release binary; 2 harness PNGs kept (167 PNGs total; same scene set as v0.3.0, with updated Diagnostics and Advanced account rows). Site uses the 20 selected below; 14 of the 20 site PNGs changed bytes in this recapture and were refreshed, 6 were unchanged.",
     "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
   },
   "files": [

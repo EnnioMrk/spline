@@ -4,7 +4,10 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense};
 
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_error_message, format_time, retry_button_label, Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, format_time, retry_button_enabled, retry_button_label, Snapshot,
+    SplineApp,
+};
 use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
@@ -1386,6 +1389,7 @@ impl SplineApp {
         let remaining = self.backend.rate_limit_remaining_secs();
         let display = format_error_message(message, rate_hold, remaining);
         let retry_label = retry_button_label("Try again", rate_hold, remaining);
+        let retry_enabled = retry_button_enabled(rate_hold, remaining);
         let clicked = ui::centered_error_block(
             ui,
             painter,
@@ -1394,6 +1398,7 @@ impl SplineApp {
             title,
             &display,
             &retry_label,
+            retry_enabled,
             egui::Id::new("page-error-retry"),
             &self.theme,
             fonts::semibold(22.0),

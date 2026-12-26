@@ -5,7 +5,10 @@ use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense};
 use spline_core::models::UserProfile;
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_error_message, retry_button_label, spotify_link, Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, retry_button_enabled, retry_button_label, spotify_link, Snapshot,
+    SplineApp,
+};
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -83,6 +86,7 @@ impl SplineApp {
                 let remaining = self.backend.rate_limit_remaining_secs();
                 let display = format_error_message(&err, rate_hold, remaining);
                 let retry_label = retry_button_label("Try again", rate_hold, remaining);
+                let retry_enabled = retry_button_enabled(rate_hold, remaining);
                 let clicked = ui::centered_error_block(
                     ui,
                     painter,
@@ -91,19 +95,16 @@ impl SplineApp {
                     "Could not load this profile",
                     &display,
                     &retry_label,
+                    retry_enabled,
                     egui::Id::new("user-retry"),
                     &self.theme,
                     fonts::semibold(22.0),
                     fonts::body(13.5),
                     420.0,
                 );
-                if clicked {
-                    if !(self.backend.rate_limit_hold()
-                        && self.backend.rate_limit_remaining_secs() > 0)
-                    {
-                        self.apply_action(Action::Retry);
-                        self.user_profile_cache = None;
-                    }
+                if clicked && retry_enabled {
+                    self.apply_action(Action::Retry);
+                    self.user_profile_cache = None;
                 }
             }
             None => self.paint_user_skeleton(painter, page, now),

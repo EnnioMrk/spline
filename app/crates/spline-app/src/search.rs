@@ -3,7 +3,10 @@
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense};
 use spline_core::models::SearchItem;
 
-use crate::app::{format_error_message, format_time, retry_button_label, Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, format_time, retry_button_enabled, retry_button_label, Snapshot,
+    SplineApp,
+};
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -1144,6 +1147,7 @@ impl SplineApp {
         let rate_hold = self.backend.rate_limit_hold();
         let remaining = self.backend.rate_limit_remaining_secs();
         let retry_label = retry_button_label("Try again", rate_hold, remaining);
+        let retry_enabled = retry_button_enabled(rate_hold, remaining);
         let center_x = body.center().x;
         let mut y = body.top() + 14.0;
         ui::icon_center(
@@ -1180,13 +1184,29 @@ impl SplineApp {
         let btn_w = (ui::text_width(ui, &retry_label, fonts::body(13.0)) + 52.0).min(max_btn_w);
         let btn_top = y.min((body.bottom() - 36.0 - 14.0).max(body.top() + 14.0));
         let btn = Rect::from_min_size(pos2(center_x - btn_w / 2.0, btn_top), vec2(btn_w, 36.0));
-        let resp = ui
-            .interact(btn, egui::Id::new("search-retry"), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
+        let resp = ui.interact(
+            btn,
+            egui::Id::new("search-retry"),
+            if retry_enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let resp = if retry_enabled {
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            resp
+        };
+        let label_col = if retry_enabled {
+            ui::c(self.theme.text)
+        } else {
+            ui::c(self.theme.text_3)
+        };
         painter.rect_filled(
             btn,
             ui::corner(9.0),
-            if resp.hovered() {
+            if retry_enabled && resp.hovered() {
                 ui::c(self.theme.fill_hover)
             } else {
                 ui::c(self.theme.fill)
@@ -1197,7 +1217,7 @@ impl SplineApp {
             Rect::from_min_size(pos2(btn.left() + 14.0, btn.top()), vec2(14.0, 36.0)),
             egui_phosphor::regular::ARROW_CLOCKWISE,
             14.0,
-            ui::c(self.theme.text),
+            label_col,
         );
         ui::text_left(
             painter,
@@ -1207,18 +1227,11 @@ impl SplineApp {
             ),
             &retry_label,
             fonts::body(13.0),
-            ui::c(self.theme.text),
+            label_col,
         );
-        if resp.clicked() {
+        if resp.clicked() && retry_enabled {
             self.state_override = None;
-            if self.backend.rate_limit_hold() && self.backend.rate_limit_remaining_secs() > 0 {
-                return;
-            }
-            self.backend.retry_failed();
-            self.search_error = None;
-            self.search_executed_query.clear();
-            self.search_executed_filter = None;
-            self.search_debounce_at = 0.0;
+            self.apply_action(Action::Retry);
         }
     }
 

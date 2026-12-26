@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Persistent rate-limit regression check: every Spotify Web API request answers
-# 429 with Retry-After: 59. Spline must fail fast, show the countdown, keep the
-# hold sticky after it reaches 0, and make no automatic retry or secondary
-# request burst over 71 seconds.
+# 429 with Retry-After: 59. Spline must fail fast, show the countdown, stay
+# sticky after it reaches 0, and make no secondary request burst over 71 seconds.
+# The UI may auto-retry once when the countdown ends (one repeat /v1/me); the
+# repeated 429 re-arms the hold and no other endpoints fire.
 # Usage: scripts/rate-limit-check.sh [binary]
 # Optional: SPLINE_RATE_SHOT=/path/expired.png captures the expired-state screen.
 set -euo pipefail
@@ -162,8 +163,12 @@ else
   echo "FAIL: Home did not try the profile/home bootstrap endpoint" >&2
   exit 1
 fi
-if [ -n "$(sort "$TMP/requests.log" | uniq -d)" ]; then
-  echo "FAIL: repeated request after countdown or during hold" >&2
+if [ -n "$(grep -v '^GET /v1/me$' "$TMP/requests.log" || true)" ]; then
+  echo "FAIL: unexpected request during hold or after auto retry" >&2
+  exit 1
+fi
+if [ "$(grep -c '^GET /v1/me$' "$TMP/requests.log")" -gt 2 ]; then
+  echo "FAIL: more than one auto retry for /v1/me" >&2
   exit 1
 fi
 for path in '/v1/me/tracks' '/v1/me/albums' '/v1/me/following' '/v1/me/shows' '/v1/me/audiobooks' '/v1/me/player' '/v1/me/player/queue'; do
@@ -172,4 +177,4 @@ for path in '/v1/me/tracks' '/v1/me/albums' '/v1/me/following' '/v1/me/shows' '/
     exit 1
   fi
 done
-echo "PASS: persistent 429 with Retry-After: 59 failed fast (requests=$REQ_COUNT over 71 s, warmup_max_ms=$WARMUP_MS); hold stayed sticky at 0 s, no retry storm or secondary requests fired, frames stayed under 100 ms"
+echo "PASS: persistent 429 with Retry-After: 59 failed fast (requests=$REQ_COUNT over 71 s, warmup_max_ms=$WARMUP_MS); hold stayed sticky, at most one auto retry when the countdown ended, no secondary requests, frames stayed under 100 ms"

@@ -154,19 +154,22 @@ Environment overrides (`SpotifyConfig::from_env`):
 
 `ApiClient` (`spotify/http.rs`, `spotify/api.rs`) uses blocking `reqwest` with
 rustls. It adds bearer auth, handles 401 by refreshing once and retrying, and
-handles 429 with a shared `RateLimitGate` used by the Web API client, internal
-web-player client, OAuth token refresh, and lyrics. A short `Retry-After`
-(1 s or less) is retried a bounded number of times. A longer `Retry-After`
-arms the shared deadline and returns `SpotifyError::RateLimited` immediately
-without sleeping. The hold is sticky: after the countdown reaches 0 s, requests
-still fail fast until a manual Retry. Manual Retry allows one probe. If that
-probe gets 429, the backoff doubles. Backoff starts at 60 s, doubles, caps at
-900 s, and adds a 5 s margin and 0–4 s jitter. A successful request clears the
-hold and resets the backoff. Later requests fail fast with the remaining
-seconds instead of stacking sleeps. Set `SPLINE_RATE_LOG=1` to log each 429
-source without token data. `RateLimited` displays as
-`Spotify rate limit — retry in Ns`, or `Spotify rate limit — retry now` at
-0 s. Errors are typed:
+handles 429 with a per-host `RateLimitGate` shared across clients for the same
+host (Web API, internal, accounts, lyrics). A short `Retry-After` (1 s or less)
+is retried a bounded number of times. A longer `Retry-After` arms the host's
+deadline and returns `SpotifyError::RateLimited` immediately without sleeping.
+The hold is sticky: after the countdown reaches 0 s, background calls still
+fail fast until a manual Retry or the UI one-time auto retry at countdown end.
+One probe is allowed; if it gets 429, the backoff doubles. Backoff starts at
+60 s, doubles, caps at 900 s, and adds a 5 s margin and 0–4 s jitter. A
+successful request clears the hold and resets the backoff. Later requests fail
+fast with the remaining seconds instead of stacking sleeps. HTTP request logs
+show host/status and requests/sec (429 always warns; `SPLINE_LOG=debug` is
+verbose). GET responses use a TTL cache with single-flight coalescing and
+mutation invalidation; global concurrency is capped at 3 with 15 ms spacing.
+Set `SPLINE_RATE_LOG=1` to log each 429 source without token data.
+`RateLimited` displays as `Spotify rate limit — retry in Ns`, or `Spotify rate
+limit — retry now` at 0 s. Errors are typed:
 `NotConfigured`, `Auth`, `Api { status, message }`, `RateLimited`,
 `Transport`, `Parse`, `Unsupported`, `Playback`. `NotConfigured` displays as
 `not configured: ...` so the unauthenticated UI message is unchanged.
@@ -1272,3 +1275,35 @@ tracks-only, items-only, both-present, and all library tab result endpoints.
 - The search cache lasts 60 seconds. Tests assert one pathfinder request per
   new query/filter, zero requests for cached repeats, one user token mint, no
   anonymous `searchDesktop` fallback, and no 429 request spam.
+
+
+## Strand s33/s34/s35 notes — v0.4.0
+
+- Internal-first routing: profile, home, library (liked tracks, playlists,
+  albums, artists), playlist details, track details, and search try internal
+  endpoints first when internal access exists (`searchDesktop` whenever
+  internal access exists). Internal OAuth bearer fallback is wired from OAuth
+  login; the sp_dc cookie remains the first-party web token. `SPLINE_INTERNAL_SEARCH=0`
+  still forces Web API `/search`.
+- Rate-limit gates are per host (`api.spotify.com`, internal, accounts,
+  lyrics), so a Web API 429 does not block internal calls. Long `Retry-After`
+  holds (>1 s) fail fast for non-playback reads. Short `Retry-After` (<=1 s)
+  auto-retries once. The UI shows a live countdown, disables Retry until 0,
+  and auto-retries once when the hold ends.
+- GET responses use a TTL cache with single-flight coalescing and mutation
+  invalidation. Global concurrency is capped at 3 with 15 ms spacing. HTTP
+  logs show host/status and requests/sec (429 always warns;
+  `SPLINE_LOG=debug` verbose).
+- Playback stays context-only through Spirc with zero Web API calls at play
+  start; on a 429 it defers and keeps the real librespot error. A
+  `web_cookie_hint` auth event fires when no cookie is present; the app shows a
+  one-time toast with Open settings and an Advanced account notice with sp_dc
+  paste steps. Diagnostics shows Web API token, internal API status,
+  rate-limit remaining, and last error source/host.
+- Known limits: live internal endpoint shapes and whether Spotify accepts the
+  OAuth streaming bearer on internal endpoints are untested in the sandbox; if
+  rejected, the user pastes the sp_dc cookie once in Settings > Account >
+  Advanced account. Mutations (save/unsave, playlist edit/create), remote
+  Connect player state/commands, and album/artist/show/episode/audiobook
+  details still use Web API. Holds longer than 1 s still fast-fail for
+  non-playback reads.

@@ -2138,6 +2138,423 @@ pub fn search_desktop_variables(search_term: &str, offset: u32, limit: u32) -> V
     })
 }
 
+// ---------------------------------------------------------------------------
+// Internal-first core read mappers (home, playlist/track details, library)
+// ---------------------------------------------------------------------------
+
+fn candidate_array<'a>(value: &'a Value, pointers: &[&str]) -> Vec<&'a Value> {
+    for pointer in pointers {
+        if let Some(items) = value.pointer(pointer).and_then(Value::as_array) {
+            return items.iter().collect();
+        }
+    }
+    if let Some(items) = value.as_array() {
+        return items.iter().collect();
+    }
+    Vec::new()
+}
+
+fn unwrap_item_data(item: &Value) -> &Value {
+    let node = item
+        .get("itemV2")
+        .or_else(|| item.get("item"))
+        .or_else(|| item.get("track"))
+        .unwrap_or(item);
+    node.get("data").unwrap_or(node)
+}
+
+fn search_item_from_card(card: &BrowseCard) -> SearchItem {
+    if let Some(playlist) = &card.playlist {
+        return crate::spotify::api::search_playlist_item(playlist);
+    }
+    if let Some(album) = &card.album {
+        return crate::spotify::api::search_album_item(album);
+    }
+    if let Some(artist) = &card.artist {
+        return crate::spotify::api::search_artist_item(artist);
+    }
+    if let Some(track) = &card.track {
+        return crate::spotify::api::search_track_item(track);
+    }
+    SearchItem {
+        id: card.id.clone(),
+        uri: card.uri.clone(),
+        kind: card.kind.clone(),
+        title: card.title.clone(),
+        subtitle: card.subtitle.clone(),
+        cover: card.cover.clone(),
+        round: card.round,
+        duration_ms: None,
+        explicit: None,
+        meta: None,
+        track: None,
+    }
+}
+
+/// Map the internal `home` persisted query to `HomeData`.
+#[must_use]
+pub fn map_home(value: &Value) -> HomeData {
+    let root = value.pointer("/data/home").unwrap_or(&Value::Null);
+    let sections = candidate_array(
+        root,
+        &[
+            "/sectionContainer/sections/items",
+            "/sections/items",
+            "/body/sections/items",
+            "/sections",
+        ],
+    );
+    let mut shelves = Vec::new();
+    let mut mixes: Vec<Playlist> = Vec::new();
+    for (index, raw) in sections.iter().enumerate() {
+        let raw = raw
+            .get("data")
+            .filter(|_| raw.get("title").is_none())
+            .unwrap_or(raw);
+        let title = section_title(raw);
+        let items = {
+            let direct = candidate_array(
+                raw,
+                &[
+                    "/items",
+                    "/sectionItems/items",
+                    "/sectionItems",
+                    "/content/items",
+                ],
+            );
+            if direct.is_empty() {
+                candidate_array(raw, &["/sections/items"])
+            } else {
+                direct
+            }
+        };
+        let mut mapped = Vec::new();
+        for item in items {
+            if let Some(card) = card_from_item(item) {
+                if let Some(playlist) = card.playlist.clone() {
+                    if mixes.len() < 3 && !mixes.iter().any(|p| p.uri == playlist.uri) {
+                        mixes.push(playlist);
+                    }
+                }
+                mapped.push(search_item_from_card(&card));
+            } else {
+                let data = unwrap_item_data(item);
+                let uri = text(data, "uri").unwrap_or_default();
+                if uri.starts_with("spotify:track:") && text(data, "name").is_some() {
+                    mapped.push(crate::spotify::api::search_track_item(
+                        &track_from_internal(data),
+                    ));
+                }
+            }
+        }
+        if !mapped.is_empty() {
+            shelves.push(Shelf {
+                id: format!("home-section-{index}"),
+                title,
+                items: mapped,
+            });
+        }
+    }
+    HomeData {
+        mixes,
+        shelves,
+        source_choices: crate::spotify::lyrics::providers(),
+        blend_title: None,
+        blend_subtitle: None,
+        hint_seen: None,
+    }
+}
+
+/// Map `fetchPlaylist` (internal playlist details) to `PlaylistDetails`.
+#[must_use]
+pub fn map_playlist_details(
+    value: &Value,
+    playlist_id: &str,
+    me_id: &str,
+) -> Option<PlaylistDetails> {
+    let root = value
+        .pointer("/data/playlistV2")
+        .or_else(|| value.pointer("/data/playlist"))
+        .or_else(|| value.pointer("/playlistV2"))
+        .unwrap_or(&Value::Null);
+    if root.is_null() {
+        return None;
+    }
+    let uri = text(root, "uri")
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| format!("spotify:playlist:{playlist_id}"));
+    let mut playlist = playlist_from_browse(root, Some(&uri))?;
+    playlist.uri.clone_from(&uri);
+    playlist.id = uri
+        .split(":playlist:")
+        .nth(1)
+        .map_or_else(|| playlist_id.to_string(), str::to_string);
+    let owner_id = playlist.owner.id.clone();
+    let me_tail = user_username(me_id);
+    playlist.is_owned = !me_tail.is_empty() && (owner_id == me_tail || owner_id == me_id);
+    playlist.is_public = text_at(root, "/attributes/public")
+        .or_else(|| text_at(root, "/public"))
+        .and_then(|v| v.parse::<bool>().ok())
+        .or_else(|| root.pointer("/attributes/public").and_then(Value::as_bool));
+    let items = candidate_array(
+        root,
+        &[
+            "/content/items",
+            "/tracks/items",
+            "/items",
+            "/content/items/items",
+        ],
+    );
+    let track_list: Vec<Track> = items
+        .into_iter()
+        .filter_map(|item| {
+            let data = unwrap_item_data(item);
+            if text(data, "__typename").as_deref() == Some("NotFound") {
+                return None;
+            }
+            if let Some(track) = data.get("track") {
+                let inner = track.get("data").unwrap_or(track);
+                let mapped = track_from_internal(inner);
+                return (!mapped.uri.is_empty()).then_some(mapped);
+            }
+            let uri = text(data, "uri").unwrap_or_default();
+            if uri.starts_with("spotify:track:") {
+                let mapped = track_from_internal(data);
+                return (!mapped.uri.is_empty()).then_some(mapped);
+            }
+            None
+        })
+        .collect();
+    if playlist.track_count == 0 {
+        playlist.track_count = u32::try_from(track_list.len()).unwrap_or(u32::MAX);
+    }
+    let duration: u64 = track_list.iter().map(|t| t.duration_ms).sum();
+    if duration > 0 {
+        playlist.duration_ms = Some(duration);
+    }
+    Some(PlaylistDetails {
+        playlist,
+        track_list,
+        editable: true,
+    })
+}
+
+/// Map the internal `getTrack` persisted query to one `Track`.
+#[must_use]
+pub fn map_track_details(value: &Value) -> Option<Track> {
+    let root = value
+        .pointer("/data/trackUnion")
+        .or_else(|| value.pointer("/data/track"))
+        .or_else(|| value.pointer("/trackUnion"))?;
+    if root.is_null() {
+        return None;
+    }
+    if text(root, "__typename").as_deref() == Some("NotFound") {
+        return None;
+    }
+    let track = track_from_internal(root);
+    (!track.uri.is_empty()).then_some(track)
+}
+
+fn map_generic_track(data: &Value) -> Option<Track> {
+    let uri =
+        text(data, "uri").or_else(|| text(data, "id").map(|id| format!("spotify:track:{id}")))?;
+    if !uri.starts_with("spotify:track:") {
+        return None;
+    }
+    let mut track = track_from_internal(data);
+    if track.name.is_empty() {
+        track.name = text(data, "name").unwrap_or_default();
+    }
+    if track.artists.is_empty() {
+        if let Some(items) = data.get("artists").and_then(Value::as_array) {
+            track.artists = items
+                .iter()
+                .filter_map(|artist| {
+                    let node = artist.get("data").unwrap_or(artist);
+                    let uri = text(node, "uri")
+                        .or_else(|| text(node, "id").map(|id| format!("spotify:artist:{id}")))?;
+                    let id = text(node, "id").unwrap_or_else(|| uri_tail(&uri).to_string());
+                    Some(ArtistRef {
+                        id,
+                        uri,
+                        name: text_at(node, "/profile/name")
+                            .or_else(|| text(node, "name"))
+                            .unwrap_or_default(),
+                        avatar: None,
+                    })
+                })
+                .collect();
+        }
+    }
+    if track.duration_ms == 0 {
+        track.duration_ms = u64_at(data, "/durationMs")
+            .or_else(|| u64_at(data, "/duration_ms"))
+            .or_else(|| u64_at(data, "/duration/totalMilliseconds"))
+            .unwrap_or(0);
+    }
+    if track.album.uri.is_empty() {
+        if let Some(album) = data.get("album").or_else(|| data.get("albumOfTrack")) {
+            let album = album.get("data").unwrap_or(album);
+            let album_uri = text(album, "uri")
+                .or_else(|| text(album, "id").map(|id| format!("spotify:album:{id}")))
+                .unwrap_or_default();
+            track.album = TrackAlbum {
+                id: text(album, "id").unwrap_or_else(|| uri_tail(&album_uri).to_string()),
+                uri: album_uri,
+                name: text(album, "name").unwrap_or_default(),
+                cover: album
+                    .pointer("/images/items/0/sources")
+                    .or_else(|| album.pointer("/images/0"))
+                    .map(|v| {
+                        v.as_array()
+                            .map_or_else(String::new, |sources| pick_source(sources))
+                    })
+                    .or_else(|| text(album, "/images/0/url"))
+                    .or_else(|| {
+                        album
+                            .pointer("/coverArt/sources")
+                            .and_then(Value::as_array)
+                            .map(|s| pick_source(s))
+                    })
+                    .unwrap_or_default(),
+            };
+            if track.cover.is_empty() {
+                track.cover = track.album.cover.clone();
+            }
+        }
+    }
+    Some(track)
+}
+
+/// Map an internal collection tracks response to tracks.
+#[must_use]
+pub fn map_collection_tracks(value: &Value) -> Vec<Track> {
+    let items = candidate_array(
+        value,
+        &[
+            "/items",
+            "/tracks/items",
+            "/data/items",
+            "/collection/items",
+            "/data/collection/items",
+        ],
+    );
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let data = unwrap_item_data(item);
+            if data.is_null() {
+                return None;
+            }
+            map_generic_track(data)
+        })
+        .collect()
+}
+
+/// Map an internal rootlist response to playlists.
+#[must_use]
+pub fn map_rootlist_playlists(value: &Value, me_id: &str) -> Vec<Playlist> {
+    let items = candidate_array(
+        value,
+        &[
+            "/playlists/items",
+            "/playlists",
+            "/items",
+            "/rootlist/items",
+            "/uri/items",
+            "/data/playlists",
+        ],
+    );
+    let me = user_username(me_id);
+    items
+        .into_iter()
+        .filter_map(|item| {
+            if let Some(uri) = item.as_str() {
+                if !uri.starts_with("spotify:playlist:") {
+                    return None;
+                }
+                let id = uri_tail(uri).to_string();
+                return Some(Playlist {
+                    id,
+                    uri: uri.to_string(),
+                    name: "Playlist".into(),
+                    description: None,
+                    owner: UserRef {
+                        id: me.clone(),
+                        uri: format!("spotify:user:{me}"),
+                        name: me.clone(),
+                        avatar: String::new(),
+                    },
+                    cover: String::new(),
+                    track_count: 0,
+                    duration_ms: None,
+                    is_owned: true,
+                    is_public: None,
+                    is_external: None,
+                    is_liked: None,
+                    is_local_files: None,
+                });
+            }
+            let node = item.get("playlist").unwrap_or(item);
+            let data = node.get("data").unwrap_or(node);
+            let mut playlist = playlist_from_browse(data, text(data, "uri").as_deref())?;
+            if !playlist.uri.starts_with("spotify:playlist:") {
+                return None;
+            }
+            playlist.is_owned = !me.is_empty() && playlist.owner.id == me;
+            Some(playlist)
+        })
+        .collect()
+}
+
+/// Map an internal collection albums response to albums.
+#[must_use]
+pub fn map_collection_albums(value: &Value) -> Vec<Album> {
+    let items = candidate_array(
+        value,
+        &[
+            "/items",
+            "/albums/items",
+            "/data/items",
+            "/data/albums/items",
+        ],
+    );
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let data = unwrap_item_data(item);
+            let node = data.get("album").unwrap_or(data);
+            album_from_browse(node)
+        })
+        .collect()
+}
+
+/// Map an internal collection artists response to artists.
+#[must_use]
+pub fn map_collection_artists(value: &Value) -> Vec<Artist> {
+    let items = candidate_array(
+        value,
+        &[
+            "/items",
+            "/artists/items",
+            "/data/items",
+            "/data/artists/items",
+        ],
+    );
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let data = unwrap_item_data(item);
+            let uri = text(data, "uri").unwrap_or_default();
+            if !uri.starts_with("spotify:artist:") {
+                return None;
+            }
+            Some(artist_from_value(data))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

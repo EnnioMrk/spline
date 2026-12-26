@@ -192,6 +192,7 @@ pub struct InternalClient {
     store: Arc<dyn SecretStore>,
     state: Mutex<InternalState>,
     rate_limit: RateLimitGate,
+    oauth_bearer: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
 }
 
 impl std::fmt::Debug for InternalClient {
@@ -224,8 +225,36 @@ impl InternalClient {
             http,
             store,
             state: Mutex::new(InternalState::default()),
-            rate_limit: RateLimitGate::global(),
+            rate_limit: RateLimitGate::for_host("internal.spotify.com"),
+            oauth_bearer: None,
         }
+    }
+
+    /// Use the OAuth streaming token as a fallback first-party bearer when no
+    /// `sp_dc` web cookie is configured. Normal sign-in can then reach the
+    /// internal endpoints without a manual cookie step.
+    #[must_use]
+    pub fn with_oauth_bearer(
+        mut self,
+        provider: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    ) -> Self {
+        self.oauth_bearer = Some(provider);
+        self
+    }
+
+    /// True when user-scoped internal calls can use a user web token or an
+    /// OAuth bearer fallback.
+    #[must_use]
+    pub fn has_user_access(&self) -> bool {
+        self.has_web_cookie() || self.oauth_bearer.is_some()
+    }
+
+    fn oauth_fallback_token(&self) -> Option<String> {
+        self.oauth_bearer
+            .as_ref()
+            .and_then(|provider| provider())
+            .map(|token| token.trim().to_string())
+            .filter(|token| !token.is_empty())
     }
 
     /// Use an explicit rate-limit gate (for tests or shared backend clients).
@@ -238,6 +267,12 @@ impl InternalClient {
     #[must_use]
     pub fn endpoints(&self) -> &InternalEndpoints {
         &self.endpoints
+    }
+
+    /// Shared rate-limit gate for this client.
+    #[must_use]
+    pub fn rate_limit_gate(&self) -> RateLimitGate {
+        self.rate_limit.clone()
     }
 
     fn state(&self) -> MutexGuard<'_, InternalState> {
@@ -368,9 +403,18 @@ impl InternalClient {
     /// A rejected cookie enters a short failure cooldown so search and other
     /// callers do not mint again on every request.
     pub fn user_token(&self) -> SpotifyResult<WebToken> {
-        let cookie = self
-            .web_cookie()
-            .ok_or_else(|| SpotifyError::Auth(user_token_hint()))?;
+        let Some(cookie) = self.web_cookie() else {
+            if let Some(access_token) = self.oauth_fallback_token() {
+                let now = unix_now_ms();
+                return Ok(WebToken {
+                    access_token,
+                    client_id: "oauth-fallback".into(),
+                    expires_at_ms: now.saturating_add(300_000),
+                    is_anonymous: false,
+                });
+            }
+            return Err(SpotifyError::Auth(user_token_hint()));
+        };
         let now = unix_now_ms();
         {
             let st = self.state();
@@ -537,6 +581,13 @@ impl InternalClient {
 
     fn get_token_json(&self, url: &str, cookie: Option<&str>) -> SpotifyResult<Value> {
         self.rate_limit.wait_or_rate_limited()?;
+        let host = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "open.spotify.com".into());
+        let log_path = Url::parse(url)
+            .ok()
+            .map_or_else(|| "/api/token".into(), |u| u.path().to_string());
         let mut builder = self
             .http
             .get(url)
@@ -560,6 +611,7 @@ impl InternalClient {
         if status != 429 {
             self.rate_limit.record_success();
         }
+        crate::spotify::http::log_http_request(&host, "GET", &log_path, status, retry_after_header);
         if !(200..300).contains(&status) {
             if status == 429 {
                 let retry_after = retry_after_header.unwrap_or(5);
@@ -696,6 +748,13 @@ impl InternalClient {
         if let Err(err) = self.rate_limit.wait_or_rate_limited() {
             return Err(err.to_string());
         }
+        let host = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_else(|| "open.spotify.com".into());
+        let log_path = Url::parse(url)
+            .ok()
+            .map_or_else(|| "/".into(), |u| u.path().to_string());
         let response = self
             .http
             .get(url)
@@ -707,8 +766,16 @@ impl InternalClient {
             .send()
             .map_err(|e| short_error(&e))?;
         let status = response.status();
+        let retry_after_hdr = retry_after_secs(response.headers().get("retry-after"));
+        crate::spotify::http::log_http_request(
+            &host,
+            "GET",
+            &log_path,
+            status.as_u16(),
+            retry_after_hdr,
+        );
         if status.as_u16() == 429 {
-            let retry_after = retry_after_secs(response.headers().get("retry-after")).unwrap_or(5);
+            let retry_after = retry_after_hdr.unwrap_or(5);
             let wait_secs = self.rate_limit.arm(retry_after);
             crate::spotify::http::log_rate_limit("internal bundle", retry_after, wait_secs);
             return Err(format!("Spotify rate limit — retry in {wait_secs}s"));
@@ -733,8 +800,16 @@ impl InternalClient {
             .header("referer", "https://open.spotify.com/")
             .send()
             .ok()?;
+        let server_time_retry = retry_after_secs(response.headers().get("retry-after"));
+        crate::spotify::http::log_http_request(
+            "open.spotify.com",
+            "GET",
+            "/api/server-time",
+            response.status().as_u16(),
+            server_time_retry,
+        );
         if response.status().as_u16() == 429 {
-            let retry_after = retry_after_secs(response.headers().get("retry-after")).unwrap_or(5);
+            let retry_after = server_time_retry.unwrap_or(5);
             let wait_secs = self.rate_limit.arm(retry_after);
             crate::spotify::http::log_rate_limit("internal server-time", retry_after, wait_secs);
             return None;
@@ -789,8 +864,16 @@ impl InternalClient {
             .json(&body)
             .send()
             .ok()?;
+        let ct_retry = retry_after_secs(response.headers().get("retry-after"));
+        crate::spotify::http::log_http_request(
+            "clienttoken.spotify.com",
+            "POST",
+            "/v1/clienttoken",
+            response.status().as_u16(),
+            ct_retry,
+        );
         if response.status().as_u16() == 429 {
-            let retry_after = retry_after_secs(response.headers().get("retry-after")).unwrap_or(5);
+            let retry_after = ct_retry.unwrap_or(5);
             let wait_secs = self.rate_limit.arm(retry_after);
             crate::spotify::http::log_rate_limit("internal client-token", retry_after, wait_secs);
             return None;
@@ -880,10 +963,29 @@ impl InternalClient {
             if let Some(bytes) = body.clone() {
                 builder = builder.body(bytes);
             }
-            let response = builder.send().map_err(|e| {
-                SpotifyError::Transport(format!("internal request failed: {}", short_error(&e)))
-            })?;
+            let response = {
+                let _permit = crate::spotify::http::RequestPermit::acquire();
+                builder.send().map_err(|e| {
+                    SpotifyError::Transport(format!("internal request failed: {}", short_error(&e)))
+                })?
+            };
             let status = response.status().as_u16();
+            let retry_hdr = retry_after_secs(response.headers().get("retry-after"));
+            let parsed = Url::parse(url).ok();
+            let host = parsed
+                .as_ref()
+                .and_then(|u| u.host_str())
+                .unwrap_or("internal.spotify.com");
+            let log_path = parsed
+                .as_ref()
+                .map_or_else(|| "/".to_string(), |u| u.path().to_string());
+            crate::spotify::http::log_http_request(
+                host,
+                method.as_str(),
+                &log_path,
+                status,
+                retry_hdr,
+            );
             if status != 429 {
                 self.rate_limit.record_success();
             }
@@ -893,7 +995,7 @@ impl InternalClient {
                 continue;
             }
             if status == 429 {
-                let wait = retry_after_secs(response.headers().get("retry-after")).unwrap_or(1);
+                let wait = retry_hdr.unwrap_or(1);
                 if !rate_retried && wait <= 1 {
                     rate_retried = true;
                     if wait > 0 {

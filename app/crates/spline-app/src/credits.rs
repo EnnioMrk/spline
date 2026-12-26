@@ -2,7 +2,9 @@
 
 use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense};
 
-use crate::app::{Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, retry_button_enabled, retry_button_label, Snapshot, SplineApp,
+};
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -45,6 +47,11 @@ impl SplineApp {
                 );
             }
             Some(Err(err)) => {
+                let rate_hold = self.backend.rate_limit_hold();
+                let remaining = self.backend.rate_limit_remaining_secs();
+                let display = format_error_message(&err, rate_hold, remaining);
+                let retry_label = retry_button_label("Try again", rate_hold, remaining);
+                let retry_enabled = retry_button_enabled(rate_hold, remaining);
                 ui::icon_center(
                     p,
                     Rect::from_min_size(pos2(inner.left(), y + 16.0), vec2(20.0, 20.0)),
@@ -67,23 +74,38 @@ impl SplineApp {
                     pos2(inner.left(), y + 44.0),
                     inner.width(),
                     4,
-                    &err,
+                    &display,
                     fonts::body(12.5),
                     ui::c(self.theme.text_3),
                 );
                 y += 44.0 + msg_h + 10.0;
-                let retry = Rect::from_min_size(pos2(inner.left(), y), vec2(104.0, 32.0));
-                let resp = ui.interact(retry, egui::Id::new("credits-retry"), Sense::click());
+                let bw = (ui::text_width(ui, &retry_label, fonts::body(13.0)) + 32.0)
+                    .max(104.0)
+                    .min(inner.width());
+                let retry = Rect::from_min_size(pos2(inner.left(), y), vec2(bw, 32.0));
+                let resp = ui.interact(
+                    retry,
+                    egui::Id::new("credits-retry"),
+                    if retry_enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
                 p.rect_filled(retry, ui::corner(8.0), ui::c(self.theme.fill));
                 ui::text_center(
                     p,
                     retry,
-                    "Try again",
+                    &retry_label,
                     fonts::body(13.0),
-                    ui::c(self.theme.text),
+                    if retry_enabled {
+                        ui::c(self.theme.text)
+                    } else {
+                        ui::c(self.theme.text_3)
+                    },
                 );
-                if resp.clicked() {
-                    self.credits_cache = None;
+                if resp.clicked() && retry_enabled {
+                    self.apply_action(Action::Retry);
                 }
             }
             Some(Ok(credits)) => {

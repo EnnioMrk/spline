@@ -1,7 +1,9 @@
 //! Blocking Spotify Web API HTTP client with token refresh, 429 retry, and typed errors.
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::blocking::{Client, Response};
 use reqwest::Method;
@@ -14,6 +16,13 @@ use crate::spotify::error::{SpotifyError, SpotifyResult};
 const MAX_RETRIES: u32 = 3;
 const MAX_BLOCKING_RETRY_AFTER_SECS: u64 = 1;
 const REQUEST_TIMEOUT_SECS: u64 = 20;
+/// Maximum concurrent Spotify requests across clients.
+const MAX_CONCURRENT_REQUESTS: usize = 3;
+/// Minimum spacing between Spotify request starts to avoid burst 429s.
+const MIN_REQUEST_GAP: Duration = Duration::from_millis(15);
+const GET_CACHE_TTL: Duration = Duration::from_mins(5);
+const PLAYER_POLL_CACHE_TTL: Duration = Duration::from_secs(0);
+const RECENT_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// Backoff policy for rate-limited requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,8 +117,17 @@ impl RateLimitGate {
     /// Return the process-wide gate shared by all HTTP clients.
     #[must_use]
     pub fn global() -> Self {
-        static GLOBAL: OnceLock<RateLimitGate> = OnceLock::new();
-        GLOBAL.get_or_init(Self::new).clone()
+        Self::for_host("shared")
+    }
+
+    /// Return the process-wide gate for one endpoint host. A 429 from one host
+    /// must not block requests to another host.
+    #[must_use]
+    pub fn for_host(host: &str) -> Self {
+        static GATES: OnceLock<Mutex<HashMap<String, RateLimitGate>>> = OnceLock::new();
+        let map = GATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.entry(host.to_string()).or_default().clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, GateState> {
@@ -252,6 +270,194 @@ pub fn log_rate_limit(source: &str, retry_after_secs: u64, wait_secs: u64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Request metrics and logging (no tokens, no query strings)
+// ---------------------------------------------------------------------------
+
+static HTTP_REQUEST_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn debug_http_logging() -> bool {
+    std::env::var("SPLINE_LOG").is_ok_and(|value| {
+        let level = value.trim().to_ascii_lowercase();
+        level == "debug" || level == "trace" || level.contains("spline_core=debug")
+    })
+}
+
+struct RateWindow {
+    second: u64,
+    count: u64,
+    hosts: HashMap<String, u64>,
+}
+
+static RATE_WINDOW: OnceLock<Mutex<RateWindow>> = OnceLock::new();
+
+fn rate_window() -> &'static Mutex<RateWindow> {
+    RATE_WINDOW.get_or_init(|| {
+        Mutex::new(RateWindow {
+            second: 0,
+            count: 0,
+            hosts: HashMap::new(),
+        })
+    })
+}
+
+/// Total HTTP requests sent by Spotify clients since process start.
+#[must_use]
+pub fn http_request_total() -> u64 {
+    HTTP_REQUEST_TOTAL.load(Ordering::Relaxed)
+}
+
+/// Log one HTTP request result. Never logs tokens or query data.
+pub fn log_http_request(
+    host: &str,
+    method: &str,
+    path: &str,
+    status: u16,
+    retry_after_secs: Option<u64>,
+) {
+    HTTP_REQUEST_TOTAL.fetch_add(1, Ordering::Relaxed);
+    let now_sec = unix_secs();
+    let mut window = rate_window().lock().unwrap_or_else(PoisonError::into_inner);
+    if window.second != now_sec {
+        if window.count > 0 {
+            let hosts = window
+                .hosts
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            eprintln!("spline: http: {} requests/s hosts={hosts}", window.count);
+        }
+        window.second = now_sec;
+        window.count = 0;
+        window.hosts.clear();
+    }
+    window.count += 1;
+    *window.hosts.entry(host.to_string()).or_insert(0) += 1;
+    drop(window);
+    if status == 429 {
+        eprintln!(
+            "spline: warn: http 429 {method} {host}{path} retry_after={}s",
+            retry_after_secs.unwrap_or(0)
+        );
+    } else if debug_http_logging() {
+        eprintln!("spline: http: {method} {host}{path} -> {status}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Concurrency cap and request spacing
+// ---------------------------------------------------------------------------
+
+struct LimiterState {
+    active: usize,
+    next_start_ms: u64,
+}
+
+static LIMITER: OnceLock<(Mutex<LimiterState>, Condvar)> = OnceLock::new();
+
+fn limiter() -> &'static (Mutex<LimiterState>, Condvar) {
+    LIMITER.get_or_init(|| {
+        (
+            Mutex::new(LimiterState {
+                active: 0,
+                next_start_ms: 0,
+            }),
+            Condvar::new(),
+        )
+    })
+}
+
+fn monotonic_ms() -> u64 {
+    real_now_ms()
+}
+
+pub(crate) struct RequestPermit;
+
+impl RequestPermit {
+    pub(crate) fn acquire() -> Self {
+        let (lock, cond) = limiter();
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if state.active < MAX_CONCURRENT_REQUESTS {
+                let now = monotonic_ms();
+                if now >= state.next_start_ms {
+                    state.active += 1;
+                    state.next_start_ms =
+                        now.saturating_add(u64::try_from(MIN_REQUEST_GAP.as_millis()).unwrap_or(0));
+                    return Self;
+                }
+                let wait = Duration::from_millis(state.next_start_ms.saturating_sub(now));
+                let (guard, _) = cond
+                    .wait_timeout(state, wait)
+                    .unwrap_or_else(PoisonError::into_inner);
+                state = guard;
+            } else {
+                state = cond.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+    }
+}
+
+impl Drop for RequestPermit {
+    fn drop(&mut self) {
+        let (lock, cond) = limiter();
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.active = state.active.saturating_sub(1);
+        cond.notify_all();
+    }
+}
+
+/// Cache TTL for one Web API GET URL. `None` disables caching.
+fn get_cache_ttl(path: &str) -> Option<Duration> {
+    let path = path.trim();
+    let path = path.strip_prefix("/v1").unwrap_or(path);
+    if path == "/me" || path.starts_with("/me/") {
+        if path.starts_with("/me/player") && !path.starts_with("/me/player/recently-played") {
+            return None;
+        }
+        if path.starts_with("/me/player/recently-played") {
+            return Some(RECENT_CACHE_TTL);
+        }
+        return Some(GET_CACHE_TTL);
+    }
+    for prefix in [
+        "/playlists/",
+        "/albums/",
+        "/artists/",
+        "/tracks/",
+        "/shows/",
+        "/episodes/",
+        "/audiobooks/",
+        "/browse/",
+    ] {
+        if path.starts_with(prefix) {
+            return Some(GET_CACHE_TTL);
+        }
+    }
+    let _ = PLAYER_POLL_CACHE_TTL;
+    None
+}
+
+struct CachedResponse {
+    expires: Instant,
+    value: Value,
+}
+
+type FlightSlot = Arc<(Mutex<Option<Result<Value, SpotifyError>>>, Condvar)>;
+
+#[derive(Default)]
+struct GetCache {
+    entries: HashMap<String, CachedResponse>,
+    flights: HashMap<String, FlightSlot>,
+}
+
 /// Blocking HTTP client for Spotify Web API calls.
 pub struct ApiClient {
     config: SpotifyConfig,
@@ -259,6 +465,7 @@ pub struct ApiClient {
     http: Client,
     max_retries: u32,
     rate_limit: RateLimitGate,
+    cache: Mutex<GetCache>,
 }
 
 impl ApiClient {
@@ -275,8 +482,15 @@ impl ApiClient {
             auth,
             http,
             max_retries: MAX_RETRIES,
-            rate_limit: RateLimitGate::global(),
+            rate_limit: RateLimitGate::for_host("api.spotify.com"),
+            cache: Mutex::new(GetCache::default()),
         }
+    }
+
+    /// Drop all cached Web API GET responses.
+    pub fn clear_cache(&self) {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.entries.clear();
     }
 
     /// Use an explicit rate-limit gate (for tests or shared backend clients).
@@ -399,6 +613,72 @@ impl ApiClient {
         body: Option<&Value>,
     ) -> SpotifyResult<Value> {
         let url = self.resolve_url(path, query)?;
+        let cache_ttl = if method == Method::GET {
+            get_cache_ttl(url.path())
+        } else {
+            None
+        };
+        if let Some(ttl) = cache_ttl {
+            let key = url.as_str().to_string();
+            let flight = {
+                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(entry) = cache.entries.get(&key) {
+                    if Instant::now() < entry.expires {
+                        return Ok(entry.value.clone());
+                    }
+                    cache.entries.remove(&key);
+                }
+                if let Some(slot) = cache.flights.get(&key) {
+                    Arc::clone(slot)
+                } else {
+                    let slot: FlightSlot = Arc::new((Mutex::new(None), Condvar::new()));
+                    cache.flights.insert(key.clone(), Arc::clone(&slot));
+                    drop(cache);
+                    let result = self.request_uncached(method.clone(), &url, body, path, query);
+                    let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                    cache.flights.remove(&key);
+                    if let Ok(value) = &result {
+                        cache.entries.insert(
+                            key,
+                            CachedResponse {
+                                expires: Instant::now() + ttl,
+                                value: value.clone(),
+                            },
+                        );
+                    }
+                    let (lock, cond) = &*slot;
+                    *lock.lock().unwrap_or_else(PoisonError::into_inner) = Some(result.clone());
+                    cond.notify_all();
+                    return result;
+                }
+            };
+            // Another request for the same URL is in flight: wait for it.
+            let (lock, cond) = &*flight;
+            let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if let Some(result) = guard.clone() {
+                    return result;
+                }
+                guard = cond.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        let result = self.request_uncached(method.clone(), &url, body, path, query);
+        if method != Method::GET && result.is_ok() {
+            self.clear_cache();
+        }
+        result
+    }
+
+    fn request_uncached(
+        &self,
+        method: Method,
+        url: &reqwest::Url,
+        body: Option<&Value>,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> SpotifyResult<Value> {
+        let _ = (path, query);
+        let host = url.host_str().unwrap_or("api.spotify.com").to_string();
         let mut auth_retried = false;
         let mut rate_retries = 0u32;
         loop {
@@ -413,21 +693,27 @@ impl ApiClient {
             if let Some(body) = body {
                 builder = builder.json(body);
             }
-            let response = builder
-                .send()
-                .map_err(|e| SpotifyError::Transport(format!("{method} {url}: {e}")))?;
+            let response = {
+                let _permit = RequestPermit::acquire();
+                builder
+                    .send()
+                    .map_err(|e| SpotifyError::Transport(format!("{method} {url}: {e}")))?
+            };
             let status = response.status();
-            if status.as_u16() != 429 {
+            let status_code = status.as_u16();
+            if status_code != 429 {
                 self.rate_limit.record_success();
             }
-            if status.as_u16() == 401 && !auth_retried {
-                auth_retried = true;
-                self.auth.refresh_token()?;
-                continue;
-            }
-            if status.as_u16() == 429 {
+            if status_code == 429 {
                 let retry_after =
                     parse_retry_after(response.headers().get("retry-after")).unwrap_or(1);
+                log_http_request(
+                    &host,
+                    method.as_str(),
+                    url.path(),
+                    status_code,
+                    Some(retry_after),
+                );
                 if retry_after <= MAX_BLOCKING_RETRY_AFTER_SECS && rate_retries < self.max_retries {
                     rate_retries += 1;
                     if retry_after > 0 {
@@ -439,7 +725,7 @@ impl ApiClient {
                 let source = format!("{} {}", method, url.path());
                 log_rate_limit(&source, retry_after, wait_secs);
                 return Err(SpotifyError::RateLimited {
-                    status: status.as_u16(),
+                    status: status_code,
                     retry_after_secs: if wait_secs > 0 {
                         wait_secs
                     } else {
@@ -447,7 +733,13 @@ impl ApiClient {
                     },
                 });
             }
-            return handle_response(response, &method, &url);
+            log_http_request(&host, method.as_str(), url.path(), status_code, None);
+            if status_code == 401 && !auth_retried {
+                auth_retried = true;
+                self.auth.refresh_token()?;
+                continue;
+            }
+            return handle_response(response, &method, url);
         }
     }
 }
@@ -611,6 +903,22 @@ mod tests {
         gate.record_success();
         assert!(!gate.is_hold());
         assert_eq!(gate.backoff_secs(), 0);
+    }
+
+    #[test]
+    fn rate_limit_gates_are_separate_per_host() {
+        let a = RateLimitGate::for_host("s33-test-a.example");
+        let b = RateLimitGate::for_host("s33-test-b.example");
+        a.clear();
+        b.clear();
+        let _ = a.arm(30);
+        assert!(a.wait_or_rate_limited().is_err());
+        assert!(
+            b.wait_or_rate_limited().is_ok(),
+            "a 429 on one host must not block another host"
+        );
+        a.clear();
+        b.clear();
     }
 
     #[test]

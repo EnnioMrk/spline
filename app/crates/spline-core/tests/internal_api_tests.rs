@@ -752,8 +752,25 @@ fn internal_test_server() -> (TestServer, ServerState) {
                     "accountAttributes" => {
                         Response::json(200, fixture("account_attributes_ok.json"))
                     }
+                    "home" => Response::json(200, fixture("home.json")),
+                    "fetchPlaylist" => Response::json(200, fixture("fetch_playlist.json")),
+                    "getTrack" => Response::json(200, fixture("get_track.json")),
                     _ => Response::json(200, json!({"data": {}})),
                 }
+            }
+            ("GET", "/collection/v1/tracks") => {
+                Response::json(200, fixture("collection_tracks.json"))
+            }
+            ("GET", "/collection/v1/albums") => {
+                Response::json(200, fixture("collection_albums.json"))
+            }
+            ("GET", "/collection/v1/artists") => {
+                Response::json(200, fixture("collection_artists.json"))
+            }
+            ("GET", path)
+                if path.starts_with("/playlist/v2/user/") && path.ends_with("/rootlist") =>
+            {
+                Response::json(200, fixture("rootlist.json"))
             }
             ("GET", path) if path.starts_with("/user-profile-view/v3/profile/") => {
                 if path.ends_with("/following") {
@@ -1772,6 +1789,126 @@ fn internal_search_429_does_not_fall_back_to_web_api_and_gates_followup() {
         before,
         "shared gate blocks the second search before HTTP"
     );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn internal_web_token_routes_core_reads_without_web_api() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("internal-core-reads");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    )
+    .with_rate_limit_gate(RateLimitGate::new());
+    internal
+        .set_web_cookie(Some("sp_dc=cookie123"))
+        .expect("set web cookie");
+    let mut cfg = test_config(&base);
+    cfg.prefer_internal_search = true;
+    let backend = RealBackend::with_config(cfg, Some(store.clone())).with_internal(internal);
+
+    let profile = backend.profile().expect("internal profile");
+    assert_eq!(profile.name, "Alex Rivera");
+    assert_eq!(profile.id, "alex");
+
+    let home = backend.home().expect("internal home");
+    assert!(!home.mixes.is_empty(), "home mixes: {home:?}");
+    assert_eq!(home.mixes[0].name, "Road Trip");
+    assert!(home.shelves.iter().any(|s| s.title == "Your playlists"));
+    let total_after_home = server.requests().len();
+    let home_again = backend.home().expect("cached home");
+    assert_eq!(home_again, home);
+    assert_eq!(
+        server.requests().len(),
+        total_after_home,
+        "second home snapshot is cached"
+    );
+
+    let library = backend.library_result().expect("internal library");
+    assert_eq!(library.liked.track_count, 2);
+    assert_eq!(library.playlists.len(), 1);
+    assert_eq!(library.playlists[0].name, "Road Trip");
+    assert_eq!(library.albums.len(), 1);
+    assert_eq!(library.albums[0].name, "Glass Hours");
+    assert_eq!(library.artists.len(), 1);
+    assert_eq!(library.artists[0].name, "Nova Hart");
+    let total_after_library = server.requests().len();
+    let library_again = backend.library_result().expect("cached library");
+    assert_eq!(library_again, library);
+    assert_eq!(
+        server.requests().len(),
+        total_after_library,
+        "second library snapshot is cached"
+    );
+
+    let details = backend.playlist_get("p1").expect("internal playlist");
+    assert_eq!(details.playlist.name, "Road Trip");
+    assert_eq!(details.track_list.len(), 2);
+    assert_eq!(details.track_list[0].name, "One");
+    let total_after_playlist = server.requests().len();
+    let details_again = backend.playlist_get("p1").expect("cached playlist");
+    assert_eq!(details_again, details);
+    assert_eq!(server.requests().len(), total_after_playlist);
+
+    let track = backend
+        .get_track("t2")
+        .expect("internal track")
+        .expect("track exists");
+    assert_eq!(track.name, "Two");
+    assert!(track.explicit);
+    assert_eq!(track.album.name, "Glass Hours");
+
+    let search = backend.search_page("creep", "songs", 0, 10).unwrap();
+    assert_eq!(search.source.as_deref(), Some("spotify-internal"));
+
+    let requests = server.requests();
+    let web_api: Vec<_> = requests
+        .iter()
+        .filter(|r| r.path.starts_with("/v1/") && r.path != "/v1/clienttoken")
+        .map(|r| r.path.clone())
+        .collect();
+    assert!(
+        web_api.is_empty(),
+        "internal mode must not touch api.spotify.com/v1: {web_api:?}"
+    );
+    let pathfinder_ops: Vec<String> = requests
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query")
+        .filter_map(|r| r.json()["operationName"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        pathfinder_ops
+            .iter()
+            .filter(|op| *op == "profileAttributes")
+            .count(),
+        1,
+        "profile once and cached: {pathfinder_ops:?}"
+    );
+    assert_eq!(
+        pathfinder_ops.iter().filter(|op| *op == "home").count(),
+        1,
+        "home once and cached: {pathfinder_ops:?}"
+    );
+    assert_eq!(
+        pathfinder_ops
+            .iter()
+            .filter(|op| *op == "fetchPlaylist")
+            .count(),
+        1,
+        "playlist once and cached: {pathfinder_ops:?}"
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.path == "/collection/v1/tracks")
+            .count(),
+        1,
+        "liked tracks cached"
+    );
+    assert_eq!(state.rate_limit.load(Ordering::SeqCst), 0);
     let _ = std::fs::remove_dir_all(&cache_dir);
 }
 

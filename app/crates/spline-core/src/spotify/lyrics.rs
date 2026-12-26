@@ -69,7 +69,7 @@ impl LyricsService {
         Self {
             config,
             http,
-            rate_limit: RateLimitGate::global(),
+            rate_limit: RateLimitGate::for_host("lyrics"),
         }
     }
 
@@ -211,8 +211,18 @@ impl LyricsService {
             .send()
             .map_err(|e| SpotifyError::Transport(e.to_string()))?;
         let status = res.status();
+        let parsed_url = reqwest::Url::parse(url).ok();
+        let host = parsed_url
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .unwrap_or("lyrics");
+        let log_path = parsed_url
+            .as_ref()
+            .map_or_else(|| "/".to_string(), |u| u.path().to_string());
+        let retry_hdr = parse_retry_after(res.headers().get("retry-after"));
+        crate::spotify::http::log_http_request(host, "GET", &log_path, status.as_u16(), retry_hdr);
         if status.as_u16() == 429 {
-            let retry_after = parse_retry_after(res.headers().get("retry-after")).unwrap_or(5);
+            let retry_after = retry_hdr.unwrap_or(5);
             let wait_secs = self.rate_limit.arm(retry_after);
             log_rate_limit("lyrics", retry_after, wait_secs);
             return Err(SpotifyError::RateLimited {

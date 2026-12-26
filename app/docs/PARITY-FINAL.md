@@ -389,9 +389,9 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.3.0 suite: 293 passed; see the v0.3.0 hotfix addendum); release
+(current v0.4.0 suite: 302 passed; see the v0.4.0 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.3.0 set: 165 script
+`docs/screenshots/` (2 harness shots kept; current v0.4.0 set: 165 script
 scenes, 167 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
@@ -842,5 +842,67 @@ changed were refreshed (6 unchanged); `provenance.json` updated to v0.3.0
 (20 selected of 167 PNGs). Download file names are unchanged;
 `site/download/` binaries and `SHA256SUMS` were not modified. The v0.2.9
 size/SHA-256 labels are marked stale placeholders to refresh after the v0.3.0
+CI artifacts are attached; the macOS tar contains `Spline.app`. No Worker
+deploy, no commit or push.
+
+
+# Strand s33+s34+s35 hotfix addendum — v0.4.0
+
+Date: 2026-12-26. Version bumped 0.3.0 -> 0.4.0 in `Cargo.toml`/`Cargo.lock`.
+s33/s35 core: internal-first routing for profile, home, library (liked tracks,
+playlists, albums, artists), playlist details, track details, and search
+(`searchDesktop` whenever internal access exists). Internal OAuth bearer
+fallback is wired from OAuth login; the sp_dc web cookie remains the
+first-party web token. Per-host rate-limit gates (api.spotify.com, internal,
+accounts, lyrics) keep a Web API 429 from blocking internal calls. HTTP request
+logging shows host/status, always warns on 429, is verbose with
+`SPLINE_LOG=debug`, and reports requests/sec. GET response cache has TTL,
+single-flight coalescing, and mutation invalidation. Global concurrency cap is
+3 with 15 ms spacing. Playback stays context-only through Spirc with zero Web
+API calls at play start; a 429 during playback defers and keeps the real
+librespot error. `Retry-After` <=1 s auto-retries. A `web_cookie_hint` auth
+event fires when no cookie is present. s34 app: live countdown "Spotify rate
+limit — retry in Ns", one auto retry when the hold ends, Retry now disabled
+until 0, no request spam during hold; `web_cookie_hint` shows a one-time toast
+with Open settings and an Advanced account notice with sp_dc paste steps;
+Diagnostics rows show Web API token, internal API status, rate limit
+remaining, and last error source/host.
+
+Known limits: live internal endpoint shapes and whether Spotify accepts the
+OAuth streaming bearer on internal endpoints are untested in the sandbox (if
+rejected, a one-time sp_dc cookie paste in Settings > Account > Advanced
+account is needed, as told in the hint); mutations (save/unsave, playlist
+edit/create) and remote Connect player state/commands still use Web API;
+album/artist/show/episode/audiobook details still use Web API; holds longer
+than 1 s still fast-fail for non-playback reads per existing tests. Live macOS
+playback/CoreAudio, real Connect registration, and the macOS notification
+picker remain untested; the macOS `Unavailable` root cause is unconfirmed;
+core `eprintln!` lines stay on stderr only.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(302 tests passed, 0 failed; core 223, app 79), `cargo build --release -p
+spline-app`, `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings` on default 1.98 and stable 1.100 (a new test
+assertion `assert!(!WEB_COOKIE_HINT_TITLE.is_empty())` was changed to
+`assert_ne!` for stable clippy's `assert_is_empty` lint; test-only),
+`scripts/slow-server-check.sh` PASS (home
+warmup max 177.90 ms, library warmup max 92.67 ms, settled max 59.69 ms,
+0 settled frames over 100 ms), `scripts/rate-limit-check.sh` PASS after its
+stale no-auto-retry assertion was updated for v0.4.0 (2 requests over 71 s:
+1 initial + 1 auto retry when the countdown ended; hold re-armed; no secondary
+requests; settled max 44.78 ms, 0 over 100 ms), and `bash
+scripts/screenshots.sh docs/screenshots ./target/release/spline` (165 ok,
+0 ERR, 167 PNGs; same scene set, About shows Version 0.4.0; Diagnostics and
+Advanced account scenes updated).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`,
+`app/docs/PARITY.md` updated to 0.4.0 / 302 tests / 167 screenshots, with the
+v0.2.4 re-login note kept prominent and v0.4.0 internal-first routing,
+per-host gates, caching/coalescing/limiter, countdown auto-retry, one-time
+sp_dc hint, and Diagnostics notes plus honest limits added. 14 of 20 site
+shots whose bytes changed were refreshed (6 unchanged); `provenance.json`
+updated to v0.4.0 (20 selected of 167 PNGs). Download file names are unchanged;
+`site/download/` binaries and `SHA256SUMS` were not modified. The v0.3.0
+size/SHA-256 labels are marked stale placeholders to refresh after the v0.4.0
 CI artifacts are attached; the macOS tar contains `Spline.app`. No Worker
 deploy, no commit or push.

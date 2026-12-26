@@ -247,7 +247,7 @@ impl AuthManager {
             events: Mutex::new(Vec::new()),
             pending: Mutex::new(None),
             now: Box::new(unix_now),
-            rate_limit: Mutex::new(RateLimitGate::global()),
+            rate_limit: Mutex::new(RateLimitGate::for_host("accounts.spotify.com")),
         };
         manager.load_stored_tokens();
         manager
@@ -268,9 +268,10 @@ impl AuthManager {
     }
 
     fn rate_limit_gate(&self) -> RateLimitGate {
-        self.rate_limit
-            .lock()
-            .map_or_else(|_| RateLimitGate::global(), |guard| guard.clone())
+        self.rate_limit.lock().map_or_else(
+            |_| RateLimitGate::for_host("accounts.spotify.com"),
+            |guard| guard.clone(),
+        )
     }
 
     #[must_use]
@@ -511,6 +512,11 @@ impl AuthManager {
         self.push_event(kind, message);
     }
 
+    /// Record a user-visible auth event from the backend.
+    pub fn record_event(&self, kind: &str, message: impl Into<String>) {
+        self.push_event(kind, message);
+    }
+
     fn missing_token_error(kind: TokenKind) -> SpotifyError {
         match kind {
             TokenKind::WebApi => SpotifyError::NotConfigured(
@@ -630,6 +636,13 @@ impl AuthManager {
         let status = response.status();
         if status.as_u16() == 429 {
             let retry_after = parse_retry_after(response.headers().get("retry-after")).unwrap_or(5);
+            crate::spotify::http::log_http_request(
+                "accounts.spotify.com",
+                "POST",
+                "/api/token",
+                429,
+                Some(retry_after),
+            );
             let wait_secs = gate.arm(retry_after);
             log_rate_limit("auth token", retry_after, wait_secs);
             return Err(SpotifyError::RateLimited {
@@ -641,6 +654,13 @@ impl AuthManager {
                 },
             });
         }
+        crate::spotify::http::log_http_request(
+            "accounts.spotify.com",
+            "POST",
+            "/api/token",
+            status.as_u16(),
+            None,
+        );
         gate.record_success();
         let body = response
             .text()

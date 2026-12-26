@@ -5,7 +5,10 @@ use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense};
 use spline_core::models::{Album, Playlist, Track, TrackDisc};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_time, Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, format_time, retry_button_enabled, retry_button_label, Snapshot,
+    SplineApp,
+};
 use crate::backend_worker::is_loading_error;
 use crate::fonts;
 use crate::state::*;
@@ -1130,27 +1133,47 @@ impl SplineApp {
                         ry += 28.0;
                     }
                     Some(Err(err)) => {
+                        let rate_hold = self.backend.rate_limit_hold();
+                        let remaining = self.backend.rate_limit_remaining_secs();
+                        let display = format_error_message(&err, rate_hold, remaining);
+                        let retry_label = retry_button_label("Try again", rate_hold, remaining);
+                        let retry_enabled = retry_button_enabled(rate_hold, remaining);
+                        let rw = (ui::text_width(ui, &retry_label, fonts::body(12.0)) + 24.0)
+                            .clamp(96.0, 180.0);
                         ui::text_left(
                             p,
-                            Rect::from_min_size(pos2(left, ry), vec2(content_w - 120.0, 20.0)),
-                            &format!("Could not load recommendations: {err}"),
+                            Rect::from_min_size(
+                                pos2(left, ry),
+                                vec2((content_w - rw - 12.0).max(80.0), 20.0),
+                            ),
+                            &format!("Could not load recommendations: {display}"),
                             fonts::body(12.5),
                             ui::c(self.theme.text_3),
                         );
-                        let retry =
-                            Rect::from_min_size(pos2(right - 96.0, ry - 4.0), vec2(96.0, 28.0));
-                        let rresp =
-                            ui.interact(retry, egui::Id::new("col-recs-retry"), Sense::click());
+                        let retry = Rect::from_min_size(pos2(right - rw, ry - 4.0), vec2(rw, 28.0));
+                        let rresp = ui.interact(
+                            retry,
+                            egui::Id::new("col-recs-retry"),
+                            if retry_enabled {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
                         p.rect_filled(retry, ui::corner(7.0), ui::c(self.theme.fill));
                         ui::text_center(
                             p,
                             retry,
-                            "Try again",
+                            &retry_label,
                             fonts::body(12.0),
-                            ui::c(self.theme.text),
+                            if retry_enabled {
+                                ui::c(self.theme.text)
+                            } else {
+                                ui::c(self.theme.text_3)
+                            },
                         );
-                        if rresp.clicked() {
-                            self.recommendations_cache = None;
+                        if rresp.clicked() && retry_enabled {
+                            self.apply_action(Action::Retry);
                         }
                         ry += 32.0;
                     }
@@ -1470,6 +1493,19 @@ impl SplineApp {
         message: &str,
     ) {
         let not_found = message.to_lowercase().contains("not found");
+        let rate_hold = self.backend.rate_limit_hold();
+        let remaining = self.backend.rate_limit_remaining_secs();
+        let display = if not_found {
+            message.to_string()
+        } else {
+            format_error_message(message, rate_hold, remaining)
+        };
+        let retry_label = if not_found {
+            "Go Home".to_string()
+        } else {
+            retry_button_label("Try again", rate_hold, remaining)
+        };
+        let retry_enabled = not_found || retry_button_enabled(rate_hold, remaining);
         let clicked = ui::centered_error_block(
             ui,
             painter,
@@ -1484,8 +1520,9 @@ impl SplineApp {
             } else {
                 "Could not load this page"
             },
-            message,
-            if not_found { "Go Home" } else { "Try again" },
+            &display,
+            &retry_label,
+            retry_enabled,
             egui::Id::new("col-retry"),
             &self.theme,
             fonts::semibold(22.0),
@@ -1495,9 +1532,9 @@ impl SplineApp {
         if clicked {
             if not_found {
                 self.navigate(Route::Home);
-            } else {
-                self.state_override = None;
+            } else if retry_enabled {
                 self.collection_scroll.offset = 0.0;
+                self.apply_action(Action::Retry);
             }
         }
     }

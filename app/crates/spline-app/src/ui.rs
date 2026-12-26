@@ -651,6 +651,7 @@ pub fn centered_error_block(
     title: &str,
     desc: &str,
     button_label: &str,
+    button_enabled: bool,
     id: egui::Id,
     theme: &ThemeTokens,
     title_font: FontId,
@@ -700,22 +701,31 @@ pub fn centered_error_block(
         .max(132.0)
         .min(max_btn_w);
     let btn = Rect::from_center_size(pos2(cx, y + 18.0), vec2(btn_w, 36.0));
-    let resp = ui
-        .interact(btn, id, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    painter.rect_filled(
+    let resp = ui.interact(
         btn,
-        corner(8.0),
-        c(theme.accent).gamma_multiply(if resp.hovered() { 0.92 } else { 1.0 }),
+        id,
+        if button_enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
-    text_center(
-        painter,
-        btn,
-        button_label,
-        fonts::body(13.0),
-        c(theme.btn_text),
-    );
-    resp.clicked()
+    let resp = if button_enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    let (fill, label_col) = if button_enabled {
+        (
+            c(theme.accent).gamma_multiply(if resp.hovered() { 0.92 } else { 1.0 }),
+            c(theme.btn_text),
+        )
+    } else {
+        (c(theme.fill), c(theme.text_3))
+    };
+    painter.rect_filled(btn, corner(8.0), fill);
+    text_center(painter, btn, button_label, fonts::body(13.0), label_col);
+    button_enabled && resp.clicked()
 }
 
 /// Scroll deltas after routing one wheel/trackpad frame.

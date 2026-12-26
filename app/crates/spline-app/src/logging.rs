@@ -492,6 +492,64 @@ pub fn engine_error_detail_since(after_seq: u64) -> Option<String> {
     select_error_detail(&guard.entries, after_seq).map(detail_text)
 }
 
+fn last_error_source_from(entries: &VecDeque<CapturedEvent>) -> Option<String> {
+    let entry = entries
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.level == "ERROR"
+                && !entry
+                    .message
+                    .contains("Skipping to next track, unable to load track")
+        })
+        .or_else(|| entries.iter().rev().find(|entry| entry.level == "ERROR"))
+        .or_else(|| entries.iter().rev().find(|entry| entry.level == "WARN"))?;
+    if entry.target.is_empty() || entry.target == "log" {
+        Some(entry.level.to_string())
+    } else {
+        Some(format!("{} ({})", entry.target, entry.level))
+    }
+}
+
+/// Target and level of the most useful recent WARN/ERROR log event.
+#[must_use]
+pub fn last_error_source() -> Option<String> {
+    let state = capture_state();
+    let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    last_error_source_from(&guard.entries)
+}
+
+/// Find a known Spotify host inside an error or log message.
+#[must_use]
+pub(crate) fn spotify_host_in_text(text: &str) -> Option<String> {
+    const HOSTS: [&str; 7] = [
+        "guc-spclient.spotify.com",
+        "api-partner.spotify.com",
+        "spclient.wg.spotify.com",
+        "accounts.spotify.com",
+        "api.spotify.com",
+        "open.spotify.com",
+        "spotifycdn.com",
+    ];
+    let lower = text.to_ascii_lowercase();
+    HOSTS
+        .iter()
+        .find(|host| lower.contains(**host))
+        .map(|host| (*host).to_string())
+}
+
+/// Host named by the most recent captured error that includes one.
+#[must_use]
+pub fn last_error_host() -> Option<String> {
+    let state = capture_state();
+    let guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+    guard
+        .entries
+        .iter()
+        .rev()
+        .find_map(|entry| spotify_host_in_text(&entry.message))
+}
+
 #[derive(Default)]
 struct EventVisitor {
     message: String,
@@ -719,6 +777,19 @@ mod tests {
             text.contains("StatusCode(403)"),
             "real root error must win: {text}"
         );
+        assert_eq!(
+            last_error_source_from(&guard.entries).as_deref(),
+            Some("librespot_audio::fetch (ERROR)")
+        );
+        assert_eq!(
+            spotify_host_in_text("spclient GET https://spclient.wg.spotify.com/path failed"),
+            Some("spclient.wg.spotify.com".to_string())
+        );
+        assert_eq!(
+            spotify_host_in_text("Spotify Web API https://api.spotify.com/v1/me -> 429"),
+            Some("api.spotify.com".to_string())
+        );
+        assert_eq!(spotify_host_in_text("plain playback error"), None);
         assert!(!text.contains("Skipping to next track"), "{text}");
         assert!(select_error_detail(&guard.entries, guard.next_seq).is_none());
     }

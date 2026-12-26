@@ -4,7 +4,10 @@
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_time, next_repeat, Snapshot, SplineApp};
+use crate::app::{
+    format_error_message, format_time, next_repeat, retry_button_enabled, retry_button_label,
+    Snapshot, SplineApp,
+};
 use crate::effects;
 use crate::fonts;
 use crate::state::*;
@@ -1123,11 +1126,16 @@ impl SplineApp {
                         fonts::semibold(18.0),
                         ui::white(255),
                     );
-                    let desc = lyrics
+                    let raw_desc = lyrics
                         .message
                         .clone()
                         .or_else(|| self.lyrics_error.clone())
                         .unwrap_or_else(|| "Try again or check another track.".into());
+                    let rate_hold = self.backend.rate_limit_hold();
+                    let remaining = self.backend.rate_limit_remaining_secs();
+                    let desc = format_error_message(&raw_desc, rate_hold, remaining);
+                    let retry_label = retry_button_label("Retry", rate_hold, remaining);
+                    let retry_enabled = retry_button_enabled(rate_hold, remaining);
                     ui::wrap_centered(
                         painter,
                         Rect::from_center_size(pos2(center.x, center.y + 6.0), vec2(420.0, 36.0)),
@@ -1135,18 +1143,36 @@ impl SplineApp {
                         fonts::body(13.0),
                         ui::white(150),
                     );
+                    let btn_w =
+                        (ui::text_width(ui, &retry_label, fonts::body(13.0)) + 54.0).max(96.0);
                     let btn =
-                        Rect::from_center_size(pos2(center.x, center.y + 48.0), vec2(96.0, 36.0));
-                    let resp = ui
-                        .interact(btn, egui::Id::new("fs-lyrics-retry"), Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                    painter.rect_filled(btn, ui::corner(8.0), ui::white(31));
+                        Rect::from_center_size(pos2(center.x, center.y + 48.0), vec2(btn_w, 36.0));
+                    let resp = ui.interact(
+                        btn,
+                        egui::Id::new("fs-lyrics-retry"),
+                        if retry_enabled {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    let resp = if retry_enabled {
+                        resp.on_hover_cursor(CursorIcon::PointingHand)
+                    } else {
+                        resp
+                    };
+                    painter.rect_filled(
+                        btn,
+                        ui::corner(8.0),
+                        ui::white(if retry_enabled { 31 } else { 18 }),
+                    );
+                    let fg = ui::white(if retry_enabled { 235 } else { 105 });
                     ui::icon_center(
                         painter,
                         Rect::from_min_size(pos2(btn.left() + 14.0, btn.top()), vec2(14.0, 36.0)),
                         egui_phosphor::regular::ARROW_CLOCKWISE,
                         14.0,
-                        ui::white(235),
+                        fg,
                     );
                     ui::text_left(
                         painter,
@@ -1154,14 +1180,12 @@ impl SplineApp {
                             pos2(btn.left() + 34.0, btn.top()),
                             vec2(btn.width() - 38.0, 36.0),
                         ),
-                        "Retry",
+                        &retry_label,
                         fonts::body(13.0),
-                        ui::white(235),
+                        fg,
                     );
-                    if resp.clicked() {
-                        self.lyrics_loaded_uri.clear();
-                        self.lyrics = None;
-                        self.lyrics_error = None;
+                    if resp.clicked() && retry_enabled {
+                        self.apply_action(Action::Retry);
                     }
                 }
             }

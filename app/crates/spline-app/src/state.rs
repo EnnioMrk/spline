@@ -518,6 +518,7 @@ pub enum Action {
     ToggleQueue,
     OpenFullscreen,
     OpenSettings,
+    OpenWebCookieSettings,
     CloseOverlay,
     PinSidebar(String),
     HideSidebar(String),
@@ -724,6 +725,8 @@ pub struct ToastState {
     pub action: Option<Action>,
     pub created: f64,
     pub kind: &'static str,
+    /// True when the toast text is driven by the shared rate-limit countdown.
+    pub rate_limit: bool,
 }
 
 impl ToastState {
@@ -738,6 +741,11 @@ impl ToastState {
     }
 }
 
+fn is_rate_limit_message(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("rate limit") || lower.contains("rate limited")
+}
+
 /// Error toast with the full text and a Copy error action.
 pub(crate) fn error_toast_state(id: u64, title: &str, desc: &str, created: f64) -> ToastState {
     ToastState {
@@ -748,6 +756,7 @@ pub(crate) fn error_toast_state(id: u64, title: &str, desc: &str, created: f64) 
         action: Some(Action::CopyText(desc.to_string())),
         created,
         kind: "error",
+        rate_limit: is_rate_limit_message(desc),
     }
 }
 
@@ -1175,6 +1184,14 @@ mod tests {
         assert_eq!(toast.action_label, Some("Copy error"));
         assert_eq!(toast.action, Some(Action::CopyText(full.to_string())));
         assert_eq!(toast.lifetime(), 12.0);
+        assert!(!toast.rate_limit);
+        let rate = error_toast_state(
+            8,
+            "Could not play",
+            "Spotify rate limit — retry in 51s",
+            0.0,
+        );
+        assert!(rate.rate_limit);
         let normal = ToastState {
             id: 1,
             title: "Saved".into(),
@@ -1183,6 +1200,7 @@ mod tests {
             action: None,
             created: 0.0,
             kind: "info",
+            rate_limit: false,
         };
         assert_eq!(normal.lifetime(), 5.0);
     }

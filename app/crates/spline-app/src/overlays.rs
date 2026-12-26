@@ -8,7 +8,9 @@ use spline_core::models::{BlendInfo, Playlist, PlaylistPatch, Track};
 use spline_core::theme::{Color, ThemeMode};
 
 use crate::app::{
-    format_error_message, format_time, retry_button_label, spotify_link, Snapshot, SplineApp,
+    format_error_message, format_time, rate_limit_status_text, retry_button_enabled,
+    retry_button_label, spotify_link, web_api_status_text, web_token_status_text, Snapshot,
+    SplineApp, WEB_COOKIE_HINT_BODY, WEB_COOKIE_HINT_HEADING,
 };
 use crate::backend_worker::is_loading_error;
 use crate::fonts;
@@ -2208,9 +2210,9 @@ impl SplineApp {
         );
         let max_scroll = match self.settings_tab {
             SettingsTab::Playback => 950.0_f32,
-            SettingsTab::Account => 220.0_f32,
+            SettingsTab::Account => 340.0_f32,
             SettingsTab::Shortcuts => 360.0_f32,
-            SettingsTab::Diagnostics => 180.0_f32,
+            SettingsTab::Diagnostics => 420.0_f32,
             _ => 0.0,
         };
         if ui.rect_contains_pointer(tab_area) {
@@ -2523,7 +2525,7 @@ impl SplineApp {
         y += 62.0;
 
         // ----- Advanced account: optional sp_dc web cookie -----
-        let adv_h = 252.0;
+        let adv_h = 336.0;
         let adv = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), adv_h));
         p.rect_filled(adv, ui::corner(12.0), ui::c(self.theme.fill_subtle));
         ui::outline_rect(p, adv, 12.0, ui::c(self.theme.border));
@@ -2572,18 +2574,42 @@ impl SplineApp {
         };
         p.rect_filled(pill, ui::corner(11.0), pill_bg);
         ui::text_center(p, pill, &status_label, fonts::semibold(11.0), pill_fg);
+        // Notice row: explains the optional web cookie and the exact steps.
+        let hint = Rect::from_min_size(
+            pos2(adv.left() + 14.0, adv.top() + 40.0),
+            vec2(adv.width() - 28.0, 96.0),
+        );
+        p.rect_filled(hint, ui::corner(10.0), ui::c(self.theme.fill));
+        ui::outline_rect(p, hint, 10.0, ui::c(self.theme.border));
+        ui::icon_center(
+            p,
+            Rect::from_min_size(pos2(hint.left() + 10.0, hint.top() + 9.0), vec2(18.0, 18.0)),
+            egui_phosphor::regular::INFO,
+            15.0,
+            ui::c(self.theme.accent_text),
+        );
+        ui::text_left(
+            p,
+            Rect::from_min_size(
+                pos2(hint.left() + 34.0, hint.top() + 8.0),
+                vec2(hint.width() - 44.0, 18.0),
+            ),
+            WEB_COOKIE_HINT_HEADING,
+            fonts::semibold(12.5),
+            ui::c(self.theme.text),
+        );
         ui::text_wrap(
             p,
-            pos2(adv.left() + 14.0, adv.top() + 38.0),
-            adv.width() - 28.0,
-            3,
-            "Optional Spotify web cookie (sp_dc). It unlocks Friend Activity, follow/unfollow, Blend, and account plan details. Stored only in the secure store, never shown again, and cleared when you sign out.",
+            pos2(hint.left() + 34.0, hint.top() + 28.0),
+            hint.width() - 44.0,
+            4,
+            WEB_COOKIE_HINT_BODY,
             fonts::body(11.5),
             ui::c(self.theme.text_3),
         );
         // Secure masked input.
         let input_rect = Rect::from_min_size(
-            pos2(adv.left() + 14.0, adv.top() + 98.0),
+            pos2(adv.left() + 14.0, adv.top() + 148.0),
             vec2(adv.width() - 152.0, 40.0),
         );
         let input_id = egui::Id::new("account-web-cookie");
@@ -2666,7 +2692,7 @@ impl SplineApp {
         ui::text_left(
             p,
             Rect::from_min_size(
-                pos2(adv.left() + 14.0, adv.top() + 148.0),
+                pos2(adv.left() + 14.0, adv.top() + 198.0),
                 vec2(adv.width() - 28.0, 18.0),
             ),
             note,
@@ -2675,7 +2701,7 @@ impl SplineApp {
         );
         p.rect_filled(
             Rect::from_min_size(
-                pos2(adv.left() + 14.0, adv.top() + 176.0),
+                pos2(adv.left() + 14.0, adv.top() + 226.0),
                 vec2(adv.width() - 28.0, 1.0),
             ),
             egui::CornerRadius::ZERO,
@@ -2684,7 +2710,7 @@ impl SplineApp {
         ui::text_left(
             p,
             Rect::from_min_size(
-                pos2(adv.left() + 14.0, adv.top() + 186.0),
+                pos2(adv.left() + 14.0, adv.top() + 236.0),
                 vec2(adv.width() - 28.0, 18.0),
             ),
             "Private session",
@@ -2693,7 +2719,7 @@ impl SplineApp {
         );
         ui::text_wrap(
             p,
-            pos2(adv.left() + 14.0, adv.top() + 206.0),
+            pos2(adv.left() + 14.0, adv.top() + 256.0),
             adv.width() - 28.0,
             4,
             "Not available: Spotify exposes no supported API for private session. Spline does not show a fake toggle.",
@@ -4353,9 +4379,19 @@ impl SplineApp {
             Some(false) => "Not connected",
             None => "Not started",
         };
+        let rate_text =
+            rate_limit_status_text(snap.rate_limit_hold, snap.rate_limit_remaining_secs);
+        let auth_status = self.backend.auth_status();
+        let web_api_text = web_api_status_text(&auth_status);
+        let web_token = self.backend.web_token_status();
+        let internal_text = web_token_status_text(&web_token);
+        let host_text = self
+            .last_error_host(snap, offline.reason.as_deref())
+            .unwrap_or_else(|| "Not available".to_string());
+        let source_text = crate::logging::last_error_source().unwrap_or_else(|| "None".to_string());
         let inner_w = area.width() - 28.0;
         let err_h = ui::wrapped_height(p, &error_text, fonts::body(12.0), inner_w, 4).max(15.0);
-        let status_h = 104.0 + err_h;
+        let status_h = 228.0 + err_h;
         let status = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), status_h));
         p.rect_filled(status, ui::corner(12.0), ui::c(self.theme.fill_subtle));
         ui::outline_rect(p, status, 12.0, ui::c(self.theme.border));
@@ -4369,9 +4405,17 @@ impl SplineApp {
             fonts::semibold(14.5),
             ui::c(self.theme.text),
         );
-        for (row_i, (label, value)) in [("State", state_text), ("Engine", engine_text)]
-            .into_iter()
-            .enumerate()
+        for (row_i, (label, value)) in [
+            ("State", state_text),
+            ("Engine", engine_text),
+            ("Rate limit", rate_text.as_str()),
+            ("Web API", web_api_text.as_str()),
+            ("Internal API", internal_text.as_str()),
+            ("Last error source", source_text.as_str()),
+            ("Last error host", host_text.as_str()),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let row_y = status.top() + 40.0 + row_i as f32 * 22.0;
             ui::text_left(
@@ -4395,7 +4439,7 @@ impl SplineApp {
                 ui::c(self.theme.text_2),
             );
         }
-        let err_label_y = status.top() + 84.0;
+        let err_label_y = status.top() + 198.0;
         ui::text_left(
             p,
             Rect::from_min_size(pos2(status.left() + 14.0, err_label_y), vec2(inner_w, 16.0)),
@@ -4780,6 +4824,7 @@ impl SplineApp {
                 let remaining = self.backend.rate_limit_remaining_secs();
                 let err_text = format_error_message(e, rate_hold, remaining);
                 let retry_label = retry_button_label("Try again", rate_hold, remaining);
+                let retry_enabled = retry_button_enabled(rate_hold, remaining);
                 let desc_w = (body_right - body_left).min(560.0);
                 let desc_h =
                     ui::wrapped_height(p, &err_text, fonts::body(13.5), desc_w, 4).max(18.0);
@@ -4805,16 +4850,36 @@ impl SplineApp {
                     ),
                     vec2(132.0, 36.0),
                 );
-                let resp = ui.interact(btn, egui::Id::new("profile-retry"), Sense::click());
-                painter.rect_filled(btn, ui::corner(8.0), ui::c(self.theme.accent));
+                let resp = ui.interact(
+                    btn,
+                    egui::Id::new("profile-retry"),
+                    if retry_enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                painter.rect_filled(
+                    btn,
+                    ui::corner(8.0),
+                    if retry_enabled {
+                        ui::c(self.theme.accent)
+                    } else {
+                        ui::c(self.theme.fill)
+                    },
+                );
                 ui::text_center(
                     p,
                     btn,
                     &retry_label,
                     fonts::body(13.0),
-                    ui::c(self.theme.btn_text),
+                    if retry_enabled {
+                        ui::c(self.theme.btn_text)
+                    } else {
+                        ui::c(self.theme.text_3)
+                    },
                 );
-                if resp.clicked() {
+                if resp.clicked() && retry_enabled {
                     self.apply_action(Action::Retry);
                 }
                 return;
