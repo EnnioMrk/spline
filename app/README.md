@@ -63,7 +63,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 264 tests.
+The test suite has 275 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -81,21 +81,19 @@ Headless screenshots:
 bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
-The current set has 158 PNGs in `docs/screenshots/` (156 recaptured from the
-v0.2.8 release binary plus 2 harness PNGs).
+The current set has 162 PNGs in `docs/screenshots/` (160 recaptured from the
+v0.2.9 release binary plus 2 harness PNGs).
 
 **v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your
-playback sign-in is kept; sign in once to reconnect Web API.** v0.2.8 fixes
-macOS playback crashes with a safe rodio/cpal default-config audio sink
-(`SplineSink`, no preflight/open-drop scan), makes search native-like and
-user-authenticated (user-token `searchDesktop` when an sp_dc token exists,
-else Web API `/search` with user OAuth; no anonymous `searchDesktop`; 60 s
-cache; 429 no fallback; 30 s cookie cooldown), fixes search error/button
-overflow, opaque loading bleed, centered single-line inputs, wheel axis
-routing, and settings/overlay blurred backdrops, and ships macOS as
-`Spline.app` (no Terminal window). Live macOS audio/CoreAudio, `Spline.app`
-Finder launch/Gatekeeper, and real sp_dc search/429 are untested in this
-sandbox; an in-flight search request cannot be cancelled.
+playback sign-in is kept; sign in once to reconnect Web API.** v0.2.9 fixes
+the macOS notification application identity (`set_application` once at native
+init with a `__CFBundleIdentifier` fallback; notifications only for real
+playing-track changes with dedupe) and play start: contexts load through the
+Spirc context URI without fetching full track lists first, engine readiness
+waits for Spirc new/spawn/activate with error propagation, background prewarm
+and optimistic state are in place, and the UI shows immediate
+Connecting/Buffering feedback plus one real playback error toast. Live macOS
+playback/Connect and the notification picker are untested in this sandbox.
 
 **macOS release packages are `Spline.app` inside
 `spline-macos-universal.tar.gz`.** Extract, drag `Spline.app` to Applications,
@@ -125,7 +123,10 @@ Finder opens Terminal for it.
   back, seek, volume, shuffle, repeat, queue) through one safe rodio/cpal
   default-config audio sink (`audio_output.rs`, `SplineSink`; no preflight or
   `supported_output_configs` scan), ordered shutdown, panic guards, and clear
-  errors instead of crashes.
+  errors instead of crashes. v0.2.9 loads contexts through the Spirc context
+  URI (no full track-list fetch first), waits for Spirc new/spawn/activate
+  with error propagation, prewarms the engine, monitors Spirc task exit, and
+  shows Connecting/Buffering feedback plus a one-time real error toast.
 - Single-line inputs are vertically centered; vertical wheel scrolls the page,
   shelves scroll horizontally with shift+wheel, horizontal trackpad, or drag;
   settings and overlays use a blurred dimmed backdrop while the shell stays
@@ -186,7 +187,10 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
 - OS media controls through `souvlaki`: MPRIS on Linux, SMTC on Windows, Now
   Playing on macOS. Publishes title, artist, album, duration, cover URL, and
   playback state; handles play/pause/toggle/next/previous/seek/volume/raise.
-- Desktop notifications through `notify-rust` on track change. Default on.
+- Desktop notifications through `notify-rust` on real playing-track changes
+  only (deduped). Default on. `set_application` is called once at native init
+  with a `__CFBundleIdentifier` fallback so macOS does not show the
+  use_default / Choose Application picker.
 - System tray icon through `tray-icon` (StatusNotifierItem on Linux) with
   Play/Pause, Next, Previous, Show/Hide window, and Quit. Default on.
 - Global shortcuts through `global-hotkey`: Play/Pause, Next, Previous media

@@ -32,6 +32,14 @@ pub trait Backend: Send {
     fn set_repeat(&mut self, mode: &str) -> BackendResult<()>;
     fn set_liked(&mut self, uri: &str, liked: bool) -> BackendResult<()>;
     fn play_uri(&mut self, uri: &str, context: Option<&str>) -> BackendResult<()>;
+    /// Start or prepare the streaming engine before the first play, without
+    /// blocking the caller on network or audio setup.
+    fn warm_playback(&mut self) {}
+    /// Last playback startup or engine error, when available, so the UI can
+    /// show a clear message even after the play command has returned.
+    fn playback_error(&self) -> Option<String> {
+        None
+    }
     fn progress_ms(&mut self) -> u64;
     fn duration_ms(&self) -> u64;
     fn is_liked(&self, uri: &str) -> bool;

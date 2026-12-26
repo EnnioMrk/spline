@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use librespot_audio::AudioFile;
 use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
@@ -44,6 +44,8 @@ use crate::spotify::error::{SpotifyError, SpotifyResult};
 const NUM_CHANNELS: u16 = 2;
 const SAMPLE_RATE: u32 = 44_100;
 const SINK_BUFFER_CHUNKS: usize = 26;
+/// Maximum time to wait for the engine session, Connect device, and activation.
+const ENGINE_START_TIMEOUT_SECS: u64 = 20;
 
 /// Audio cache size limit (5 GiB) for the librespot encrypted audio cache.
 const AUDIO_CACHE_LIMIT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
@@ -253,6 +255,11 @@ enum EngineCommand {
         start_index: usize,
         start_playing: bool,
     },
+    PlayContext {
+        context_uri: String,
+        playing_uri: Option<String>,
+        start_playing: bool,
+    },
     Pause,
     Resume,
     Next,
@@ -315,7 +322,9 @@ impl StreamingEngine {
         let seq = Arc::new(AtomicU64::new(0));
         let seq_worker = Arc::clone(&seq);
         let has_audio_cache = cache_dir.is_some();
+        let started = Instant::now();
         let mut ready_tx = Some(ready_tx);
+        let shared_panic = Arc::clone(&shared);
         let join = std::thread::Builder::new()
             .name("spline-spotify-engine".into())
             .spawn(move || {
@@ -350,19 +359,64 @@ impl StreamingEngine {
                         .await;
                         match result {
                             Ok((spirc, spirc_task, player, session)) => {
-                                if let Ok(mut status) = shared_worker.status.lock() {
-                                    status.connected = true;
-                                    status.last_event = Some("engine_started".into());
-                                }
-                                if let Some(tx) = ready_tx.take() {
-                                    let _ = tx.send(Ok(()));
-                                }
-                                // Activate the Connect device before any command.
-                                // Spirc ignores commands while the device is inactive.
-                                let _ = spirc.activate();
+                                // Spawn the Spirc task first, then queue activation.
+                                // Spirc ignores commands until activation runs, so
+                                // ready is sent only after both steps are done.
                                 let mut spirc_handle = Some(tokio::spawn(spirc_task));
+                                if signal_ready_after_activate(
+                                    || spirc.activate().map_err(|err| err.to_string()),
+                                    &shared_worker,
+                                    &mut ready_tx,
+                                )
+                                .is_err()
+                                {
+                                    let _ = spirc.shutdown();
+                                    if let Some(handle) = spirc_handle.take() {
+                                        let mut handle = handle;
+                                        if tokio::time::timeout(
+                                            Duration::from_secs(3),
+                                            &mut handle,
+                                        )
+                                        .await
+                                        .is_err()
+                                        {
+                                            handle.abort();
+                                        }
+                                    }
+                                    drop(player);
+                                    return;
+                                }
+                                eprintln!(
+                                    "spline: playback: engine ready in {} ms",
+                                    started.elapsed().as_millis()
+                                );
                                 let mut shutdown_sent = false;
-                                while let Some(command) = command_rx.recv().await {
+                                loop {
+                                    let command = {
+                                        let Some(handle) = spirc_handle.as_mut() else {
+                                            break;
+                                        };
+                                        tokio::select! {
+                                            command = command_rx.recv() => command,
+                                            outcome = handle => {
+                                                let message = match outcome {
+                                                    Ok(()) => "Spotify engine task stopped unexpectedly".to_string(),
+                                                    Err(err) => format!("Spotify engine task stopped: {err}"),
+                                                };
+                                                eprintln!("spline: playback: {message}");
+                                                if let Ok(mut status) = shared_worker.status.lock() {
+                                                    status.connected = false;
+                                                    status.error = Some(message);
+                                                    status.last_event = Some("unavailable".into());
+                                                }
+                                                spirc_handle = None;
+                                                None
+                                            }
+                                        }
+                                    };
+                                    let Some(command) = command else {
+                                        break;
+                                    };
                                     match command {
                                         EngineCommand::Shutdown => {
                                             eprintln!("spline: playback: engine shutdown requested");
@@ -390,12 +444,47 @@ impl StreamingEngine {
                                                 },
                                             );
                                             let _ = spirc.activate();
-                                            if let Err(err) = spirc.load(request) {
-                                                record_command_error(
+                                            let load_started = Instant::now();
+                                            match spirc.load(request) {
+                                                Ok(()) => eprintln!(
+                                                    "spline: playback: queued track load start_index={start_index} in {} us",
+                                                    load_started.elapsed().as_micros()
+                                                ),
+                                                Err(err) => record_command_error(
                                                     Err(err),
                                                     "play_queue",
                                                     &shared_worker,
-                                                );
+                                                ),
+                                            }
+                                        }
+                                        EngineCommand::PlayContext {
+                                            context_uri,
+                                            playing_uri,
+                                            start_playing,
+                                        } => {
+                                            let request = LoadRequest::from_context_uri(
+                                                context_uri.clone(),
+                                                LoadRequestOptions {
+                                                    start_playing,
+                                                    seek_to: 0,
+                                                    context_options: None,
+                                                    playing_track: playing_uri
+                                                        .clone()
+                                                        .map(PlayingTrack::Uri),
+                                                },
+                                            );
+                                            let _ = spirc.activate();
+                                            let load_started = Instant::now();
+                                            match spirc.load(request) {
+                                                Ok(()) => eprintln!(
+                                                    "spline: playback: queued context load context={context_uri} track={playing_uri:?} in {} us",
+                                                    load_started.elapsed().as_micros()
+                                                ),
+                                                Err(err) => record_command_error(
+                                                    Err(err),
+                                                    "play_context",
+                                                    &shared_worker,
+                                                ),
                                             }
                                         }
                                         EngineCommand::Pause => {
@@ -506,13 +595,11 @@ impl StreamingEngine {
                                 eprintln!("spline: playback: engine worker stopped");
                             }
                             Err(err) => {
-                                eprintln!("spline: playback: engine start failed: {err}");
-                                if let Ok(mut status) = shared_worker.status.lock() {
-                                    status.error = Some(err.clone());
-                                }
-                                if let Some(tx) = ready_tx.take() {
-                                    let _ = tx.send(Err(err));
-                                }
+                                report_engine_start_error(
+                                    err,
+                                    &shared_worker,
+                                    &mut ready_tx,
+                                );
                             }
                         }
                     });
@@ -520,13 +607,15 @@ impl StreamingEngine {
                 if let Err(payload) = outcome {
                     let message = panic_message(payload.as_ref());
                     eprintln!("spline: playback: engine worker panicked: {message}");
-                    if let Some(tx) = ready_tx.take() {
-                        let _ = tx.send(Err(format!("Spotify engine failed: {message}")));
-                    }
+                    report_engine_start_error(
+                        format!("Spotify engine failed: {message}"),
+                        &shared_panic,
+                        &mut ready_tx,
+                    );
                 }
             })
             .map_err(|e| SpotifyError::Playback(format!("spawn engine thread: {e}")))?;
-        match ready_rx.recv_timeout(Duration::from_secs(12)) {
+        match ready_rx.recv_timeout(Duration::from_secs(ENGINE_START_TIMEOUT_SECS)) {
             Ok(Ok(())) => {
                 eprintln!("spline: playback: engine ready device={device_id}");
                 Ok(Self {
@@ -576,6 +665,24 @@ impl StreamingEngine {
             .send(EngineCommand::PlayQueue {
                 uris,
                 start_index,
+                start_playing,
+            })
+            .map_err(|_| SpotifyError::Playback("Spotify engine is not running".into()))
+    }
+
+    /// Load a Spotify context URI directly through Connect and start playback at
+    /// an optional track URI offset. This avoids resolving the whole context
+    /// list before playback starts.
+    pub fn play_context(
+        &self,
+        context_uri: String,
+        playing_uri: Option<String>,
+        start_playing: bool,
+    ) -> SpotifyResult<()> {
+        self.commands
+            .send(EngineCommand::PlayContext {
+                context_uri,
+                playing_uri,
                 start_playing,
             })
             .map_err(|_| SpotifyError::Playback("Spotify engine is not running".into()))
@@ -738,6 +845,60 @@ fn record_command_error<E: std::fmt::Display>(
     }
 }
 
+/// Report an engine start failure to both the start waiter and shared status.
+fn report_engine_start_error(
+    message: String,
+    shared: &Arc<EngineShared>,
+    ready: &mut Option<std_mpsc::Sender<Result<(), String>>>,
+) {
+    eprintln!("spline: playback: engine start failed: {message}");
+    if let Ok(mut status) = shared.status.lock() {
+        status.connected = false;
+        status.error = Some(message.clone());
+        status.last_event = Some("unavailable".into());
+    }
+    if let Some(tx) = ready.take() {
+        let _ = tx.send(Err(message));
+    }
+}
+
+/// Queue Connect activation, then report engine readiness.
+///
+/// The caller must spawn the Spirc task before this call and send the ready
+/// signal only when the engine, device, and command loop are all usable.
+fn signal_ready_after_activate<F>(
+    activate: F,
+    shared: &Arc<EngineShared>,
+    ready: &mut Option<std_mpsc::Sender<Result<(), String>>>,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let started = Instant::now();
+    match activate() {
+        Ok(()) => {
+            eprintln!(
+                "spline: playback: Connect activate queued in {} ms",
+                started.elapsed().as_millis()
+            );
+            if let Ok(mut status) = shared.status.lock() {
+                status.connected = true;
+                status.error = None;
+                status.last_event = Some("engine_started".into());
+            }
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(Ok(()));
+            }
+            Ok(())
+        }
+        Err(err) => {
+            let message = format!("Could not activate the Spotify Connect device: {err}");
+            report_engine_start_error(message.clone(), shared, ready);
+            Err(message)
+        }
+    }
+}
+
 #[allow(clippy::type_complexity)]
 async fn start_inner(
     session_config: SessionConfig,
@@ -757,6 +918,7 @@ async fn start_inner(
     ),
     String,
 > {
+    let session_started = Instant::now();
     eprintln!("spline: playback: opening cache and session");
     let cache = match cache_dir.as_deref() {
         Some(dir) => Some(
@@ -802,7 +964,12 @@ async fn start_inner(
         },
     );
     match sink_ready_rx.recv_timeout(Duration::from_secs(8)) {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => {
+            eprintln!(
+                "spline: playback: audio sink ready in {} ms",
+                session_started.elapsed().as_millis()
+            );
+        }
         Ok(Err(err)) => return Err(err),
         Err(_) => {
             let message = "Timed out opening the audio output device. Connect an output device and try again.";
@@ -825,11 +992,22 @@ async fn start_inner(
         emit_set_queue_events: true,
     };
     let session_for_commands = session.clone();
-    eprintln!("spline: playback: initializing Connect device");
+    eprintln!("spline: playback: connecting session and initializing Connect device");
+    let spirc_started = Instant::now();
     let (spirc, spirc_task) =
         Spirc::new(connect_config, session, credentials, player.clone(), mixer)
             .await
-            .map_err(|e| format!("initialize spirc: {e}"))?;
+            .map_err(|e| {
+                eprintln!(
+                    "spline: playback: Spirc new (session connect, client token, login5) failed in {} ms: {e}",
+                    spirc_started.elapsed().as_millis()
+                );
+                format!("initialize spirc: {e}")
+            })?;
+    eprintln!(
+        "spline: playback: Spirc new (session connect, client token, login5) took {} ms",
+        spirc_started.elapsed().as_millis()
+    );
     Ok((spirc, spirc_task, player, session_for_commands))
 }
 
@@ -876,8 +1054,12 @@ fn spawn_event_task(
                                         | "unavailable"
                                 )
                             );
+                        eprintln!(
+                            "spline: playback: player event playing uri={uri} position_ms={position_ms}"
+                        );
                         status.connected = true;
                         status.paused = false;
+                        status.error = None;
                         status.track_uri = Some(uri);
                         status.position_ms = u64::from(position_ms);
                         status.last_event = Some("playing".into());
@@ -903,7 +1085,11 @@ fn spawn_event_task(
                         position_ms,
                         ..
                     } => {
-                        status.track_uri = Some(track_id.to_uri());
+                        let uri = track_id.to_uri();
+                        eprintln!(
+                            "spline: playback: player event loading uri={uri} position_ms={position_ms}"
+                        );
+                        status.track_uri = Some(uri);
                         status.position_ms = u64::from(position_ms);
                         status.last_event = Some("loading".into());
                         Some(FadeAction::Position(u64::from(position_ms), duration))
@@ -930,7 +1116,11 @@ fn spawn_event_task(
                     }
                     player::PlayerEvent::TrackChanged { audio_item } => {
                         let duration = u64::from(audio_item.duration_ms);
-                        status.track_uri = Some(audio_item.track_id.to_uri());
+                        let uri = audio_item.track_id.to_uri();
+                        eprintln!(
+                            "spline: playback: player event track_changed uri={uri} duration_ms={duration}"
+                        );
+                        status.track_uri = Some(uri);
                         status.duration_ms = duration;
                         status.last_event = Some("track_changed".into());
                         Some(FadeAction::TrackChanged(duration))
@@ -941,29 +1131,36 @@ fn spawn_event_task(
                         None
                     }
                     player::PlayerEvent::SessionConnected { .. } => {
+                        eprintln!("spline: playback: player event session_connected");
                         status.connected = true;
                         status.last_event = Some("session_connected".into());
                         None
                     }
                     player::PlayerEvent::SessionDisconnected { .. } => {
+                        eprintln!("spline: playback: player event session_disconnected");
                         status.connected = false;
                         status.last_event = Some("session_disconnected".into());
                         None
                     }
                     player::PlayerEvent::Stopped { .. } => {
+                        eprintln!("spline: playback: player event stopped");
                         status.paused = true;
                         status.last_event = Some("stopped".into());
                         Some(FadeAction::Stopped)
                     }
                     player::PlayerEvent::EndOfTrack { .. } => {
+                        eprintln!("spline: playback: player event end_of_track");
                         status.last_event = Some("end_of_track".into());
                         Some(FadeAction::Stopped)
                     }
                     player::PlayerEvent::Unavailable { .. } => {
+                        let uri = status.track_uri.clone().unwrap_or_default();
+                        let message = "Spotify could not play this track. Check the connection and the audio output device.";
+                        eprintln!(
+                            "spline: playback: player event unavailable uri={uri}: {message}"
+                        );
                         status.paused = true;
-                        status.error.get_or_insert_with(|| {
-                            "Spotify could not play this track. Check the connection and the audio output device.".into()
-                        });
+                        status.error = Some(message.into());
                         status.last_event = Some("unavailable".into());
                         Some(FadeAction::Stopped)
                     }
@@ -1260,6 +1457,83 @@ mod tests {
             .unwrap()
             .contains("coreaudio failed"));
         assert!(sink.start().is_err());
+    }
+
+    #[test]
+    fn ready_is_sent_only_after_activate_and_errors_propagate() {
+        use std::sync::atomic::{AtomicBool as TestAtomicBool, Ordering as TestOrdering};
+
+        let shared = test_shared();
+        let (tx, rx) = std_mpsc::channel();
+        let mut ready = Some(tx);
+        let activated = Arc::new(TestAtomicBool::new(false));
+        let flag = Arc::clone(&activated);
+        let result = signal_ready_after_activate(
+            || {
+                flag.store(true, TestOrdering::SeqCst);
+                Ok(())
+            },
+            &shared,
+            &mut ready,
+        );
+        assert!(result.is_ok());
+        assert!(
+            activated.load(TestOrdering::SeqCst),
+            "activate runs before ready"
+        );
+        let sent = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(sent, Ok(()));
+        assert!(ready.is_none());
+        let status = shared.status.lock().unwrap();
+        assert!(status.connected);
+        assert_eq!(status.last_event.as_deref(), Some("engine_started"));
+        drop(status);
+
+        let shared = test_shared();
+        let (tx, rx) = std_mpsc::channel();
+        let mut ready = Some(tx);
+        let result = signal_ready_after_activate(
+            || Err("Connect device refused".into()),
+            &shared,
+            &mut ready,
+        );
+        assert!(result.is_err());
+        let sent = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(
+            sent.unwrap_err().contains("Connect device refused"),
+            "activation error must reach the start waiter"
+        );
+        let status = shared.status.lock().unwrap();
+        assert!(!status.connected);
+        assert!(status
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Connect device refused"));
+        assert_eq!(status.last_event.as_deref(), Some("unavailable"));
+    }
+
+    #[test]
+    fn spirc_start_error_reports_status_and_waiter() {
+        let shared = test_shared();
+        let (tx, rx) = std_mpsc::channel();
+        let mut ready = Some(tx);
+        report_engine_start_error(
+            "initialize spirc: login5 token failed".into(),
+            &shared,
+            &mut ready,
+        );
+        let sent = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(sent.unwrap_err().contains("login5 token failed"));
+        assert!(ready.is_none());
+        let status = shared.status.lock().unwrap();
+        assert!(!status.connected);
+        assert!(status
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("login5 token failed"));
+        assert_eq!(status.last_event.as_deref(), Some("unavailable"));
     }
 
     #[test]

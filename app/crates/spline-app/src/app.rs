@@ -155,6 +155,25 @@ pub(crate) fn retry_button_label(base: &str, rate_limit_hold: bool, remaining_se
     }
 }
 
+/// Text shown in the player bar while playback is starting or buffering.
+#[must_use]
+pub(crate) fn playback_loading_text(player: &PlaybackState) -> Option<&'static str> {
+    if player.loading {
+        Some("Connecting…")
+    } else if player.buffering {
+        Some("Buffering…")
+    } else {
+        None
+    }
+}
+
+/// True only for a real playing state: a current track, not paused, and not
+/// loading or buffering. Optimistic or failed placeholders return false.
+#[must_use]
+pub(crate) fn real_playing_track(player: &PlaybackState) -> bool {
+    player.track.is_some() && !player.paused && !player.loading && !player.buffering
+}
+
 pub struct Snapshot {
     pub player: PlaybackState,
     pub queue: QueueState,
@@ -324,6 +343,8 @@ pub struct SplineApp {
     pub blend_applying_until: Option<f64>,
     pub blend_status: Option<String>,
     pub state_override: Option<String>,
+    /// Last playback error already shown as a toast.
+    pub last_playback_error: Option<String>,
 
     // Feature caches for browse, radio, profiles, credits, panels and friends.
     pub browse_cache: Option<Result<BrowseAll, String>>,
@@ -373,6 +394,8 @@ pub struct SplineApp {
 
     // Motion tracking for cover/text swap.
     pub last_track_uri: String,
+    /// Last track URI that fired a desktop notification (real playing only).
+    pub last_notified_track_uri: String,
     pub track_changed_at: f64,
     pub last_cover_url: String,
     pub prev_cover_url: String,
@@ -435,6 +458,25 @@ pub struct SplineApp {
 }
 
 impl SplineApp {
+    fn poll_playback_feedback(&mut self) {
+        match self.backend.playback_error() {
+            Some(error) => {
+                if self.last_playback_error.as_deref() == Some(error.as_str()) {
+                    return;
+                }
+                let hold = self.backend.rate_limit_hold();
+                let remaining = self.backend.rate_limit_remaining_secs();
+                let display = format_error_message(&error, hold, remaining);
+                self.last_playback_error = Some(error);
+                self.push_toast("Could not play", display, None, None);
+            }
+            None => {
+                // Let a later failure with the same message show again.
+                self.last_playback_error = None;
+            }
+        }
+    }
+
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         backend: Box<dyn Backend>,
@@ -460,6 +502,7 @@ impl SplineApp {
 
         let player = backend.player_state();
         let first_uri = player.track.as_ref().map_or_default(|t| t.uri.clone());
+        let first_notified_uri = first_uri.clone();
         let first_cover = player.track.as_ref().map_or_default(|t| t.cover.clone());
         let settings = Settings {
             theme_mode,
@@ -628,6 +671,7 @@ impl SplineApp {
             blend_applying_until: None,
             blend_status: None,
             state_override: std::env::var("SPLINE_STATE").ok(),
+            last_playback_error: None,
             browse_cache: None,
             browse_page_cache: None,
             browse_page_key: String::new(),
@@ -685,6 +729,7 @@ impl SplineApp {
             queue_reorder_pending: None,
             queue_undo_pending: None,
             last_track_uri: first_uri,
+            last_notified_track_uri: first_notified_uri,
             track_changed_at: start_time - 1.0,
             last_cover_url: first_cover.clone(),
             prev_cover_url: String::new(),
@@ -1292,7 +1337,10 @@ impl SplineApp {
     }
 
     fn snapshot(&mut self, now: f64) -> Snapshot {
-        let player = self.backend.player_state();
+        let mut player = self.backend.player_state();
+        if self.state_is("play-loading") {
+            player.loading = true;
+        }
         let queue_visible =
             self.queue_open || (self.side_open && self.side_tab == SideTab::NowPlaying);
         self.backend.set_queue_visible(queue_visible);
@@ -4273,13 +4321,35 @@ impl SplineApp {
         let p = &snap.player;
         let Some(track) = &p.track else {
             painter.rect_filled(bar, corner(self.layout.panel_radius), c(self.theme.primary));
-            ui::text_center(
-                painter,
-                bar,
-                "Pick a track to start listening",
-                fonts::body(13.0),
-                c(self.theme.text_3),
-            );
+            if let Some(label) = playback_loading_text(p) {
+                let spin_x = bar.left() + 28.0;
+                ui::spinner(
+                    painter,
+                    pos2(spin_x, bar.center().y),
+                    7.5,
+                    1.8,
+                    c(self.theme.text_2),
+                    (now * 0.9) as f32,
+                );
+                ui::text_left(
+                    painter,
+                    Rect::from_min_size(
+                        pos2(spin_x + 20.0, bar.center().y - 9.0),
+                        vec2((bar.width() - 76.0).max(40.0), 18.0),
+                    ),
+                    label,
+                    fonts::body(13.0),
+                    c(self.theme.text_2),
+                );
+            } else {
+                ui::text_center(
+                    painter,
+                    bar,
+                    "Pick a track to start listening",
+                    fonts::body(13.0),
+                    c(self.theme.text_3),
+                );
+            }
             return;
         };
         painter.rect_filled(bar, corner(self.layout.panel_radius), c(self.theme.primary));
@@ -4379,12 +4449,18 @@ impl SplineApp {
             fonts::body(15.0),
             ui::scale_alpha(c(self.theme.text), 0.12 + 0.88 * title_swap),
         );
-        let byline = track
-            .artists
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let loading_text = playback_loading_text(p);
+        let byline = loading_text.map_or_else(
+            || {
+                track
+                    .artists
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+            str::to_string,
+        );
         let byline_clip = painter.with_clip_rect(Rect::from_min_max(
             pos2(screen_left(text_x), bar.top() + 33.0),
             pos2(text_right, bar.bottom()),
@@ -4392,7 +4468,7 @@ impl SplineApp {
         // Byline: optional explicit badge (13px), artist avatar (15px circle),
         // then artist names only (no album), 13px / line-height 15.
         let mut ax = text_x;
-        if track.explicit {
+        if loading_text.is_none() && track.explicit {
             let badge = Rect::from_min_size(pos2(ax, byline_rect.top() + 0.0), vec2(13.0, 13.0));
             ui::explicit_badge(
                 &byline_clip,
@@ -4404,7 +4480,7 @@ impl SplineApp {
             ax += 13.0 + 5.0;
         }
         let mut av_tex: Option<egui::TextureHandle> = None;
-        if !track.is_local {
+        if loading_text.is_none() && !track.is_local {
             if let Some(art) = track.artists.first() {
                 if let Some(url) = &art.avatar {
                     av_tex = self.covers.get(&ctx, url);
@@ -4424,6 +4500,11 @@ impl SplineApp {
             ax += 15.0 + 5.0;
         }
         let byline_text_x = ax;
+        let byline_color = if loading_text.is_some() {
+            c(self.theme.accent_text)
+        } else {
+            c(self.theme.text_3)
+        };
         ui::text_left(
             &byline_clip,
             Rect::from_min_max(
@@ -4433,7 +4514,7 @@ impl SplineApp {
             .translate(vec2(0.0, swap_dy)),
             &byline,
             fonts::body(13.0),
-            ui::scale_alpha(c(self.theme.text_3), 0.12 + 0.88 * title_swap),
+            ui::scale_alpha(byline_color, 0.12 + 0.88 * title_swap),
         );
         // Hovering title opens the track menu on right-click; left click opens fullscreen.
         let title_hit = Rect::from_min_max(
@@ -4460,7 +4541,7 @@ impl SplineApp {
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        if byline_resp.clicked() {
+        if byline_resp.clicked() && loading_text.is_none() {
             if let Some(artist) = track.artists.first() {
                 let id = artist.id.clone();
                 self.navigate(Route::Artist(id));
@@ -4473,7 +4554,7 @@ impl SplineApp {
             let items = self.track_menu(track, "player", None);
             self.open_context_menu(pos, items, now);
         }
-        if byline_resp.hovered() {
+        if byline_resp.hovered() && loading_text.is_none() {
             self.tip(ui, "Go to artist", byline_hit);
         }
         if title_resp.clicked() {
@@ -6169,6 +6250,7 @@ impl eframe::App for SplineApp {
             self.settings.native_discord,
         );
         self.process_native_commands(&ctx, now);
+        self.poll_playback_feedback();
         if crate::native::take_show_request() {
             self.show_main_window(&ctx);
         }
@@ -6293,15 +6375,21 @@ impl eframe::App for SplineApp {
         }
         self.friends_was_focused = focused;
 
-        // Track change animations.
+        // Track change animations and notifications.
         let snap_before = self.backend.player_state();
         if let Some(t) = &snap_before.track {
             if t.uri != self.last_track_uri {
-                let had_previous = !self.last_track_uri.is_empty();
                 self.last_track_uri = t.uri.clone();
                 self.track_changed_at = now;
                 self.fs_scroll = 0.0;
                 self.fs_free_until = 0.0;
+            }
+            // Notify only when a real track is playing. Paused, loading,
+            // buffering or failed optimistic states do not notify; the separate
+            // marker allows the notification when that track later plays.
+            if t.uri != self.last_notified_track_uri && real_playing_track(&snap_before) {
+                let had_previous = !self.last_notified_track_uri.is_empty();
+                self.last_notified_track_uri = t.uri.clone();
                 if had_previous {
                     let body = t
                         .artists
@@ -6756,6 +6844,91 @@ fn effects_enabled_from(value: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_playback_state(
+        track: Option<&str>,
+        paused: bool,
+        loading: bool,
+        buffering: bool,
+    ) -> PlaybackState {
+        let track = track.map(|uri| Track {
+            id: "t1".into(),
+            uri: uri.into(),
+            name: "Neon Weather".into(),
+            artists: vec![],
+            album: TrackAlbum {
+                id: "alb".into(),
+                uri: "spotify:album:alb".into(),
+                name: "Glass Hours".into(),
+                cover: String::new(),
+            },
+            cover: String::new(),
+            duration_ms: 180_000,
+            explicit: false,
+            is_local: false,
+            is_playable: true,
+            added_at: None,
+            popularity: None,
+            is_liked: None,
+        });
+        PlaybackState {
+            track,
+            paused,
+            loading,
+            buffering,
+            progress_ms: 0,
+            duration_ms: 180_000,
+            volume: 0.72,
+            muted: false,
+            shuffle: false,
+            repeat: "off".into(),
+            context: None,
+        }
+    }
+
+    #[test]
+    fn playback_loading_text_covers_connecting_and_buffering_only() {
+        let ready = test_playback_state(Some("spotify:track:t1"), false, false, false);
+        assert_eq!(playback_loading_text(&ready), None);
+        let connecting = test_playback_state(Some("spotify:track:t1"), true, true, false);
+        assert_eq!(playback_loading_text(&connecting), Some("Connecting…"));
+        let buffering = test_playback_state(Some("spotify:track:t1"), false, false, true);
+        assert_eq!(playback_loading_text(&buffering), Some("Buffering…"));
+        // Even without a track, the connecting state is visible.
+        let empty = test_playback_state(None, true, true, false);
+        assert_eq!(playback_loading_text(&empty), Some("Connecting…"));
+    }
+
+    #[test]
+    fn real_playing_track_rejects_paused_loading_and_placeholder_states() {
+        assert!(real_playing_track(&test_playback_state(
+            Some("spotify:track:t1"),
+            false,
+            false,
+            false
+        )));
+        assert!(!real_playing_track(&test_playback_state(
+            Some("spotify:track:t1"),
+            true,
+            false,
+            false
+        )));
+        assert!(!real_playing_track(&test_playback_state(
+            Some("spotify:track:t1"),
+            false,
+            true,
+            false
+        )));
+        assert!(!real_playing_track(&test_playback_state(
+            Some("spotify:track:t1"),
+            false,
+            false,
+            true
+        )));
+        assert!(!real_playing_track(&test_playback_state(
+            None, false, false, false
+        )));
+    }
 
     #[test]
     fn repeat_cycles_off_context_track() {

@@ -452,7 +452,7 @@ impl SplineApp {
                                 ui::c(self.theme.btn_text),
                                 true,
                                 presp.hovered(),
-                                false,
+                                snap.player.loading || snap.player.buffering,
                                 0.0,
                             );
                             if presp.clicked() {

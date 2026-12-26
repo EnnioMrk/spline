@@ -389,10 +389,10 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.2.8 suite: 264 passed; see the v0.2.8 hotfix addendum); release
+(current v0.2.9 suite: 275 passed; see the v0.2.9 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.2.8 set: 156 script
-shots, 158 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
+`docs/screenshots/` (2 harness shots kept; current v0.2.9 set: 160 script
+shots, 162 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
 `settings-shortcuts-*`, `settings-playback-*`, `settings-about-*`.
@@ -749,3 +749,46 @@ and the v0.2.7 playback/parse/search/rail note plus honest limits added.
 existing `site/download/` binaries and `SHA256SUMS` were not modified. The
 v0.2.6 size/SHA-256 labels are marked stale placeholders to refresh after the
 v0.2.7 CI artifacts are attached. No Worker deploy, no commit or push.
+
+
+# Strand s29+s30 hotfix addendum — v0.2.9
+
+Date: 2026-12-26. Version bumped 0.2.8 -> 0.2.9 in `Cargo.toml`/`Cargo.lock`.
+s30 core play: `RealBackend::play_uri` loads contexts through librespot Spirc
+context URI (`from_context_uri` + `PlayingTrack::Uri`) for
+playlist/album/artist/show/audiobook and track+context without fetching full
+track lists first; engine readiness waits for Spirc new/spawn/activate with
+error propagation; failed startup/connect/token errors are surfaced;
+`Backend::warm_playback` prewarms the engine; optimistic player state,
+`playback_error`/`offline_state` reasons, Spirc task exit monitoring, timing
+and event logs are added; liked songs still resolve tracks and queue seeding
+uses the context snapshot. s29 UI: macOS `notify-rust` `set_application` runs
+once at native init with a `__CFBundleIdentifier` fallback
+(`com.apple.Terminal`), fixing the use_default / Choose Application picker;
+notifications fire only for real playing-track changes with dedupe; immediate
+Connecting/Buffering spinner appears in the player bar, fullscreen,
+miniplayer, and hover play buttons; worker play sets loading and surfaces
+real playback errors once via toast. Release binary rebuilt.
+
+Honest limits: live macOS playback/CoreAudio, real Connect registration, and
+the macOS notification permission picker are untested in this sandbox.
+
+Checks (from `app/`): `cargo check --workspace`, `cargo test --workspace`
+(275 tests passed, 0 failed), `cargo build --release -p spline-app`,
+`cargo fmt --all -- --check`, `scripts/slow-server-check.sh` PASS (home
+warmup max 164.33 ms, library warmup max 98.62 ms, settled max 41.70 ms,
+0 settled frames over 100 ms), `scripts/rate-limit-check.sh` PASS (persistent
+429 `Retry-After: 59` for 71 s: 1 request, hold sticky at 0 s, settled max
+41.21 ms, 0 over 100 ms), and `bash scripts/screenshots.sh docs/screenshots
+./target/release/spline` (160 ok, 0 ERR, 162 PNGs with 4 new play-loading
+scenes; About shows Version 0.2.9).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`
+updated to 0.2.9 / 275 tests / 162 screenshots, with the v0.2.4 re-login note
+kept prominent and the v0.2.9 notification/context-play/Connecting notes plus
+honest limits added. 13 of 20 site shots whose bytes changed were refreshed
+(7 unchanged); `provenance.json` updated to v0.2.9 (20 selected of 162 PNGs).
+Download file names are unchanged; `site/download/` binaries and
+`SHA256SUMS` were not modified. The v0.2.8 size/SHA-256 labels are marked
+stale placeholders to refresh after the v0.2.9 CI artifacts are attached; the
+macOS tar contains `Spline.app`. No Worker deploy, no commit or push.

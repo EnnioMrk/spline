@@ -58,6 +58,12 @@ trait EngineBackend: Send {
         start_index: usize,
         start_playing: bool,
     ) -> SpotifyResult<()>;
+    fn play_context(
+        &self,
+        context_uri: String,
+        playing_uri: Option<String>,
+        start_playing: bool,
+    ) -> SpotifyResult<()>;
     fn push_set_queue(
         &self,
         next: Vec<EngineQueuePushEntry>,
@@ -94,6 +100,15 @@ impl EngineBackend for StreamingEngine {
         start_playing: bool,
     ) -> SpotifyResult<()> {
         StreamingEngine::play_queue(self, uris, start_index, start_playing)
+    }
+
+    fn play_context(
+        &self,
+        context_uri: String,
+        playing_uri: Option<String>,
+        start_playing: bool,
+    ) -> SpotifyResult<()> {
+        StreamingEngine::play_context(self, context_uri, playing_uri, start_playing)
     }
 
     fn push_set_queue(
@@ -152,11 +167,32 @@ impl EngineBackend for StreamingEngine {
 
 #[cfg(feature = "streaming")]
 #[derive(Clone, Debug)]
+enum LocalPlayLoad {
+    Tracks {
+        uris: Vec<String>,
+        start_index: usize,
+    },
+    Context {
+        context_uri: String,
+        playing_uri: Option<String>,
+    },
+}
+
+#[cfg(feature = "streaming")]
+#[derive(Clone, Debug)]
 struct LocalPlayPlan {
     context_uri: String,
     context_name: String,
     tracks: Vec<Track>,
     start_index: usize,
+    current_track: Option<Track>,
+    load: LocalPlayLoad,
+}
+
+#[cfg(feature = "streaming")]
+struct EngineWarmer {
+    rx: std::sync::mpsc::Receiver<Result<StreamingEngine, String>>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 struct BackendState {
@@ -186,6 +222,7 @@ struct BackendState {
     engine_seq: u64,
     audio_settings: AudioSettings,
     cache_path: Option<String>,
+    last_playback_error: Option<String>,
 }
 
 impl BackendState {
@@ -241,6 +278,7 @@ impl BackendState {
             engine_seq: 0,
             audio_settings: AudioSettings::default(),
             cache_path: None,
+            last_playback_error: None,
         }
     }
 
@@ -266,6 +304,7 @@ impl BackendState {
         self.devices.clear();
         self.context_names.clear();
         self.engine_seq = 0;
+        self.last_playback_error = None;
     }
 }
 
@@ -316,6 +355,10 @@ pub struct RealBackend {
     queue_visible: AtomicBool,
     #[cfg(feature = "streaming")]
     engine: Option<Box<dyn EngineBackend>>,
+    #[cfg(feature = "streaming")]
+    engine_warmer: Option<EngineWarmer>,
+    #[cfg(feature = "streaming")]
+    prewarm_attempts: u32,
     local_audio: LocalPlayer,
 }
 
@@ -361,6 +404,10 @@ impl RealBackend {
             queue_visible: AtomicBool::new(true),
             #[cfg(feature = "streaming")]
             engine: None,
+            #[cfg(feature = "streaming")]
+            engine_warmer: None,
+            #[cfg(feature = "streaming")]
+            prewarm_attempts: 0,
             local_audio: LocalPlayer::new(),
         }
     }
@@ -528,6 +575,137 @@ impl RealBackend {
         }
     }
 
+    #[cfg(feature = "streaming")]
+    fn start_engine_prewarm(&mut self) -> bool {
+        if !self.config.enable_streaming
+            || !self.is_authed()
+            || self.engine.is_some()
+            || self.engine_warmer.is_some()
+        {
+            return false;
+        }
+        let (settings, cache_path) = {
+            let st = self.lock();
+            (st.audio_settings.clone(), st.cache_path.clone())
+        };
+        let cache = cache_path.as_deref().map(PathBuf::from);
+        let config = self.config.clone();
+        let auth = Arc::clone(&self.auth);
+        let (tx, rx) = std::sync::mpsc::channel();
+        eprintln!(
+            "spline: playback: prewarming engine in background (cache={})",
+            cache.is_some()
+        );
+        let spawned = std::thread::Builder::new()
+            .name("spline-engine-prewarm".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let result = StreamingEngine::start(&config, &auth, &settings, cache)
+                    .map_err(|err| err.to_string());
+                match &result {
+                    Ok(_) => eprintln!(
+                        "spline: playback: prewarm finished in {} ms",
+                        started.elapsed().as_millis()
+                    ),
+                    Err(err) => eprintln!(
+                        "spline: playback: prewarm failed in {} ms: {err}",
+                        started.elapsed().as_millis()
+                    ),
+                }
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(handle) => {
+                self.prewarm_attempts = self.prewarm_attempts.saturating_add(1);
+                self.engine_warmer = Some(EngineWarmer {
+                    rx,
+                    handle: Some(handle),
+                });
+                true
+            }
+            Err(err) => {
+                eprintln!("spline: playback: could not start engine prewarm thread: {err}");
+                false
+            }
+        }
+    }
+
+    #[cfg(feature = "streaming")]
+    fn poll_engine_prewarm(&mut self) {
+        let Some(warmer) = self.engine_warmer.as_ref() else {
+            return;
+        };
+        let outcome = match warmer.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(
+                "engine prewarm thread disconnected before returning".into(),
+            )),
+        };
+        let Some(outcome) = outcome else {
+            return;
+        };
+        let mut warmer = self
+            .engine_warmer
+            .take()
+            .expect("engine warmer exists while receiving");
+        if let Some(handle) = warmer.handle.take() {
+            let _ = handle.join();
+        }
+        match outcome {
+            Ok(engine) => {
+                eprintln!("spline: playback: prewarmed engine adopted");
+                self.engine = Some(Box::new(engine));
+                self.lock().last_playback_error = None;
+            }
+            Err(err) => {
+                eprintln!("spline: playback: prewarm result error: {err}");
+                self.lock().last_playback_error = Some(err);
+            }
+        }
+    }
+
+    #[cfg(feature = "streaming")]
+    fn wait_for_prewarm(&mut self) -> BackendResult<()> {
+        let Some(mut warmer) = self.engine_warmer.take() else {
+            return Ok(());
+        };
+        eprintln!("spline: playback: waiting for prewarmed engine");
+        let outcome = warmer.rx.recv_timeout(Duration::from_secs(25));
+        match outcome {
+            Ok(result) => {
+                if let Some(handle) = warmer.handle.take() {
+                    let _ = handle.join();
+                }
+                match result {
+                    Ok(engine) => {
+                        self.engine = Some(Box::new(engine));
+                        eprintln!("spline: playback: prewarmed engine ready");
+                        Ok(())
+                    }
+                    Err(err) => {
+                        let message = format!("Spotify engine start failed: {err}");
+                        eprintln!("spline: playback: {message}");
+                        self.lock().last_playback_error = Some(message.clone());
+                        Err(message)
+                    }
+                }
+            }
+            Err(err) => {
+                let message = format!("timed out waiting for the prewarmed Spotify engine: {err}");
+                eprintln!("spline: playback: {message}");
+                self.lock().last_playback_error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    #[cfg(feature = "streaming")]
+    fn reset_engine_prewarm(&mut self) {
+        self.engine_warmer = None;
+        self.prewarm_attempts = 0;
+    }
+
     #[cfg_attr(
         not(feature = "streaming"),
         allow(clippy::unused_self, clippy::unnecessary_wraps)
@@ -539,20 +717,35 @@ impl RealBackend {
                 return Ok(None);
             }
             if self.engine.is_none() {
+                self.poll_engine_prewarm();
+            }
+            if self.engine.is_none() && self.engine_warmer.is_some() {
+                self.wait_for_prewarm()?;
+            }
+            if self.engine.is_none() {
                 let (settings, cache_path) = {
                     let st = self.lock();
                     (st.audio_settings.clone(), st.cache_path.clone())
                 };
                 let cache = cache_path.as_deref().map(PathBuf::from);
                 eprintln!(
-                    "spline: playback: starting local streaming engine (cache={})",
+                    "spline: playback: starting local streaming engine synchronously (cache={})",
                     cache.is_some()
                 );
+                let started = Instant::now();
                 match StreamingEngine::start(&self.config, &self.auth, &settings, cache) {
-                    Ok(engine) => self.engine = Some(Box::new(engine)),
+                    Ok(engine) => {
+                        eprintln!(
+                            "spline: playback: local streaming engine ready in {} ms",
+                            started.elapsed().as_millis()
+                        );
+                        self.engine = Some(Box::new(engine));
+                    }
                     Err(err) => {
-                        eprintln!("spline: playback: engine start error: {err}");
-                        return Err(err.to_string());
+                        let message = err.to_string();
+                        eprintln!("spline: playback: engine start error: {message}");
+                        self.lock().last_playback_error = Some(message.clone());
+                        return Err(message);
                     }
                 }
             }
@@ -680,6 +873,21 @@ impl RealBackend {
             } else {
                 status.position_ms
             };
+        }
+        match status.last_event.as_deref() {
+            Some("loading") => st.player.loading = true,
+            Some("playing") => {
+                st.player.loading = false;
+                st.last_playback_error = None;
+            }
+            Some("paused" | "stopped") => st.player.loading = false,
+            Some("unavailable") => {
+                st.player.loading = false;
+                if let Some(err) = status.error.clone() {
+                    st.last_playback_error = Some(err);
+                }
+            }
+            _ => {}
         }
         st.player_valid = true;
         true
@@ -825,9 +1033,12 @@ impl RealBackend {
             .and_then(|engine| engine.status().queue_snapshot)
     }
 
-    fn ensure_overlay_seeded(&self) {
+    fn ensure_overlay_seeded(&mut self) {
         if !self.engine_running() {
             return;
+        }
+        if !self.lock().queue_overlay.seeded {
+            let _ = self.sync_engine_overlay();
         }
         let seeded = self.lock().queue_overlay.seeded;
         if !seeded && self.is_authed() {
@@ -910,7 +1121,63 @@ impl RealBackend {
         {
             let mut st = self.lock();
             if !st.queue_overlay.seeded {
-                return false;
+                if is_placeholder_context(&snapshot.context_uri)
+                    && snapshot.current.is_none()
+                    && snapshot.next.is_empty()
+                    && snapshot.prev.is_empty()
+                {
+                    return false;
+                }
+                let context_name = if snapshot.context_uri == st.queue_overlay.context_uri {
+                    st.queue_overlay.context_name.clone()
+                } else if let Some(context) = st.player.context.as_ref() {
+                    if context.uri == snapshot.context_uri && !context.name.is_empty() {
+                        context.name.clone()
+                    } else {
+                        st.context_names
+                            .get(&snapshot.context_uri)
+                            .cloned()
+                            .unwrap_or_default()
+                    }
+                } else {
+                    st.context_names
+                        .get(&snapshot.context_uri)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let current = snapshot.current.as_ref().map(|entry| {
+                    let tail = entry.uri.rsplit(':').next().unwrap_or(&entry.uri);
+                    snapshot_queue_entry(&st, entry, format!("queue-current-{tail}"))
+                });
+                let previous: Vec<QueueEntry> = snapshot
+                    .prev
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        let tail = entry.uri.rsplit(':').next().unwrap_or(&entry.uri);
+                        snapshot_queue_entry(&st, entry, format!("queue-prev-{index}-{tail}"))
+                    })
+                    .collect();
+                let next: Vec<QueueEntry> = snapshot
+                    .next
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| {
+                        let tail = entry.uri.rsplit(':').next().unwrap_or(&entry.uri);
+                        snapshot_queue_entry(&st, entry, format!("queue-{index}-{tail}"))
+                    })
+                    .collect();
+                st.queue_overlay.loading = false;
+                st.queue_overlay.seed(
+                    current,
+                    previous,
+                    next,
+                    snapshot.context_uri.clone(),
+                    context_name,
+                );
+                st.queue = st.queue_overlay.to_queue_state(true);
+                st.queue_valid = true;
+                return true;
             }
             let context_changed = !is_placeholder_context(&snapshot.context_uri)
                 && snapshot.context_uri != st.queue_overlay.context_uri;
@@ -1342,31 +1609,84 @@ impl RealBackend {
     }
 
     #[cfg(feature = "streaming")]
+    fn cached_context_name(&self, uri: &str) -> String {
+        let st = self.lock();
+        if let Some(name) = st.context_names.get(uri) {
+            return name.clone();
+        }
+        if let Some(context) = st.player.context.as_ref() {
+            if context.uri == uri && !context.name.is_empty() {
+                return context.name.clone();
+            }
+        }
+        if st.queue.context_uri == uri && !st.queue.context_name.is_empty() {
+            return st.queue.context_name.clone();
+        }
+        String::new()
+    }
+
+    #[cfg(feature = "streaming")]
     fn resolve_local_play_plan(
         &self,
         uri: &str,
         context: Option<&str>,
     ) -> BackendResult<LocalPlayPlan> {
+        fn is_liked(uri: &str) -> bool {
+            uri == "spotify:collection:tracks"
+                || uri == "spotify:liked"
+                || uri == "spotify:collection:liked"
+        }
+        fn is_context(uri: &str) -> bool {
+            uri.starts_with("spotify:playlist:")
+                || uri.starts_with("spotify:album:")
+                || uri.starts_with("spotify:artist:")
+                || uri.starts_with("spotify:show:")
+                || uri.starts_with("spotify:audiobook:")
+        }
+        fn tracks_plan(
+            context_uri: String,
+            context_name: String,
+            tracks: Vec<Track>,
+            start_index: usize,
+        ) -> LocalPlayPlan {
+            let current_track = tracks.get(start_index).cloned();
+            LocalPlayPlan {
+                context_uri,
+                context_name,
+                tracks,
+                start_index,
+                current_track,
+                load: LocalPlayLoad::Tracks {
+                    uris: Vec::new(),
+                    start_index,
+                },
+            }
+        }
         let normalized = if uri.starts_with("spotify:") {
             uri.to_string()
         } else {
             normalize_track_uri(uri)
         };
-        let is_collection = normalized == "spotify:collection:tracks"
-            || normalized == "spotify:liked"
-            || normalized == "spotify:collection:liked";
-        let is_context = normalized.starts_with("spotify:playlist:")
-            || normalized.starts_with("spotify:album:")
-            || normalized.starts_with("spotify:artist:")
-            || normalized.starts_with("spotify:show:")
-            || normalized.starts_with("spotify:audiobook:");
-        if is_collection || is_context {
+        if is_liked(&normalized) {
             let (tracks, name) = self.resolve_context_tracks(&normalized)?;
+            let mut plan = tracks_plan(normalized.clone(), name, tracks, 0);
+            if let LocalPlayLoad::Tracks { uris, .. } = &mut plan.load {
+                *uris = plan.tracks.iter().map(|track| track.uri.clone()).collect();
+            }
+            return Ok(plan);
+        }
+        if is_context(&normalized) {
+            let name = self.cached_context_name(&normalized);
             return Ok(LocalPlayPlan {
-                context_uri: normalized,
+                context_uri: normalized.clone(),
                 context_name: name,
-                tracks,
+                tracks: Vec::new(),
                 start_index: 0,
+                current_track: None,
+                load: LocalPlayLoad::Context {
+                    context_uri: normalized,
+                    playing_uri: None,
+                },
             });
         }
         let is_item = normalized.starts_with("spotify:track:")
@@ -1377,14 +1697,39 @@ impl RealBackend {
         }
         let context = context.map(str::trim).filter(|c| !c.is_empty());
         if let Some(ctx) = context {
-            if let Ok((tracks, name)) = self.resolve_context_tracks(ctx) {
-                if let Some(start_index) = tracks.iter().position(|track| track.uri == normalized) {
-                    return Ok(LocalPlayPlan {
+            if is_liked(ctx) {
+                if let Ok((tracks, name)) = self.resolve_context_tracks(ctx) {
+                    if let Some(start_index) =
+                        tracks.iter().position(|track| track.uri == normalized)
+                    {
+                        let mut plan = tracks_plan(ctx.to_string(), name, tracks, start_index);
+                        if let LocalPlayLoad::Tracks { uris, .. } = &mut plan.load {
+                            *uris = plan.tracks.iter().map(|track| track.uri.clone()).collect();
+                        }
+                        return Ok(plan);
+                    }
+                }
+            } else if is_context(ctx) {
+                let track = self.single_track_placeholder(&normalized);
+                let name = self.cached_context_name(ctx);
+                return Ok(LocalPlayPlan {
+                    context_uri: ctx.to_string(),
+                    context_name: name,
+                    tracks: Vec::new(),
+                    start_index: 0,
+                    current_track: Some(track),
+                    load: LocalPlayLoad::Context {
                         context_uri: ctx.to_string(),
-                        context_name: name,
-                        tracks,
-                        start_index,
-                    });
+                        playing_uri: Some(normalized.clone()),
+                    },
+                });
+            } else if let Ok((tracks, name)) = self.resolve_context_tracks(ctx) {
+                if let Some(start_index) = tracks.iter().position(|track| track.uri == normalized) {
+                    let mut plan = tracks_plan(ctx.to_string(), name, tracks, start_index);
+                    if let LocalPlayLoad::Tracks { uris, .. } = &mut plan.load {
+                        *uris = plan.tracks.iter().map(|track| track.uri.clone()).collect();
+                    }
+                    return Ok(plan);
                 }
             }
         }
@@ -1392,8 +1737,13 @@ impl RealBackend {
         Ok(LocalPlayPlan {
             context_uri: context.unwrap_or(&normalized).to_string(),
             context_name: String::new(),
-            tracks: vec![track],
+            tracks: vec![track.clone()],
             start_index: 0,
+            current_track: Some(track),
+            load: LocalPlayLoad::Tracks {
+                uris: vec![normalized],
+                start_index: 0,
+            },
         })
     }
 
@@ -1403,47 +1753,89 @@ impl RealBackend {
         for track in &plan.tracks {
             st.track_cache.insert(track.uri.clone(), track.clone());
         }
-        let current_track = plan.tracks.get(plan.start_index).cloned();
+        if let Some(track) = plan.current_track.as_ref() {
+            st.track_cache.insert(track.uri.clone(), track.clone());
+        }
         st.player.paused = false;
-        st.player.loading = false;
         st.player.buffering = false;
         st.player.progress_ms = 0;
-        if let Some(track) = current_track.as_ref() {
-            st.player.track = Some(track.clone());
-            st.player.duration_ms = track.duration_ms;
-        }
         st.player.context = Some(PlaybackContext {
             uri: plan.context_uri.clone(),
             name: plan.context_name.clone(),
             kind: context_kind(&plan.context_uri),
         });
-        let entry = |index: usize, track: &Track| {
-            QueueEntry::new(
-                format!("queue-{index}-{}", track.id),
-                track.clone(),
-                PROVIDER_CONTEXT,
-            )
-        };
-        let current = current_track
-            .as_ref()
-            .map(|track| entry(plan.start_index, track));
-        let previous: Vec<QueueEntry> = plan.tracks[..plan.start_index]
-            .iter()
-            .enumerate()
-            .rev()
-            .take(20)
-            .map(|(index, track)| entry(index, track))
-            .collect();
-        let next: Vec<QueueEntry> = plan.tracks[plan.start_index.saturating_add(1)..]
-            .iter()
-            .enumerate()
-            .map(|(offset, track)| entry(plan.start_index + 1 + offset, track))
-            .collect();
-        st.queue_overlay
-            .seed(current, previous, next, plan.context_uri, plan.context_name);
-        st.queue = st.queue_overlay.to_queue_state(true);
-        st.queue_valid = true;
-        st.last_queue_poll = Some(Instant::now());
+        match &plan.load {
+            LocalPlayLoad::Tracks { .. } => {
+                st.player.loading = false;
+                let start_index = plan.start_index.min(plan.tracks.len().saturating_sub(1));
+                let current_track = plan
+                    .current_track
+                    .clone()
+                    .or_else(|| plan.tracks.get(start_index).cloned());
+                if let Some(track) = current_track.as_ref() {
+                    st.player.track = Some(track.clone());
+                    st.player.duration_ms = track.duration_ms;
+                }
+                let entry = |index: usize, track: &Track| {
+                    QueueEntry::new(
+                        format!("queue-{index}-{}", track.id),
+                        track.clone(),
+                        PROVIDER_CONTEXT,
+                    )
+                };
+                let current = current_track
+                    .as_ref()
+                    .map(|track| entry(start_index, track));
+                let previous: Vec<QueueEntry> = plan.tracks[..start_index]
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .take(20)
+                    .map(|(index, track)| entry(index, track))
+                    .collect();
+                let next: Vec<QueueEntry> = plan.tracks[start_index.saturating_add(1)..]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, track)| entry(start_index + 1 + offset, track))
+                    .collect();
+                st.queue_overlay.loading = false;
+                st.queue_overlay.seed(
+                    current,
+                    previous,
+                    next,
+                    plan.context_uri.clone(),
+                    plan.context_name.clone(),
+                );
+                st.queue = st.queue_overlay.to_queue_state(true);
+                st.queue_valid = true;
+                st.last_queue_poll = Some(Instant::now());
+            }
+            LocalPlayLoad::Context { context_uri, .. } => {
+                st.player.loading = plan.current_track.is_none();
+                if let Some(track) = plan.current_track.as_ref() {
+                    st.player.track = Some(track.clone());
+                    st.player.duration_ms = track.duration_ms;
+                } else {
+                    st.player.track = None;
+                    st.player.duration_ms = 0;
+                }
+                st.queue_overlay.reset_for_context(context_uri.clone());
+                st.queue_overlay.context_name = plan.context_name.clone();
+                st.queue_overlay.current = plan.current_track.as_ref().map(|track| {
+                    QueueEntry::new(
+                        format!("queue-current-{}", track.id),
+                        track.clone(),
+                        PROVIDER_CONTEXT,
+                    )
+                });
+                st.queue_overlay.previous.clear();
+                st.queue_overlay.next.clear();
+                st.queue_overlay.loading = true;
+                st.queue = st.queue_overlay.to_queue_state(true);
+                st.queue_valid = true;
+                st.last_queue_poll = Some(Instant::now());
+            }
+        }
     }
 }
 
@@ -1495,6 +1887,32 @@ fn placeholder_track_for_uri(uri: &str) -> Track {
         popularity: None,
         is_liked: None,
     }
+}
+
+#[cfg(feature = "streaming")]
+fn snapshot_queue_entry(
+    st: &BackendState,
+    entry: &crate::spotify::streaming::EngineQueueTrack,
+    queue_id: String,
+) -> QueueEntry {
+    let track = st
+        .track_cache
+        .get(&entry.uri)
+        .cloned()
+        .or_else(|| {
+            st.player
+                .track
+                .as_ref()
+                .filter(|track| track.uri == entry.uri)
+                .cloned()
+        })
+        .unwrap_or_else(|| placeholder_track_for_uri(&entry.uri));
+    let provider = if entry.provider.is_empty() {
+        PROVIDER_CONTEXT.to_string()
+    } else {
+        entry.provider.clone()
+    };
+    QueueEntry::new(queue_id, track, provider)
 }
 
 #[cfg(feature = "streaming")]
@@ -1712,12 +2130,15 @@ impl Backend for RealBackend {
             return Err("Local files play one track at a time".into());
         }
         if self.engine_running() {
-            self.ensure_overlay_seeded();
             let effect = {
                 let mut st = self.lock();
-                let effect = st.queue_overlay.advance_next();
-                st.queue = st.queue_overlay.to_queue_state(true);
-                effect
+                if st.queue_overlay.seeded {
+                    let effect = st.queue_overlay.advance_next();
+                    st.queue = st.queue_overlay.to_queue_state(true);
+                    effect
+                } else {
+                    QueueEffect::default()
+                }
             };
             if effect.changed {
                 self.apply_queue_effect(effect)?;
@@ -1746,12 +2167,15 @@ impl Backend for RealBackend {
             return Ok(());
         }
         if self.engine_running() && self.lock().player.progress_ms < 3000 {
-            self.ensure_overlay_seeded();
             let effect = {
                 let mut st = self.lock();
-                let effect = st.queue_overlay.go_back();
-                st.queue = st.queue_overlay.to_queue_state(true);
-                effect
+                if st.queue_overlay.seeded {
+                    let effect = st.queue_overlay.go_back();
+                    st.queue = st.queue_overlay.to_queue_state(true);
+                    effect
+                } else {
+                    QueueEffect::default()
+                }
             };
             if effect.changed {
                 self.apply_queue_effect(effect)?;
@@ -1906,6 +2330,32 @@ impl Backend for RealBackend {
         Ok(())
     }
 
+    fn warm_playback(&mut self) {
+        #[cfg(feature = "streaming")]
+        {
+            self.poll_engine_prewarm();
+            if self.config.enable_streaming
+                && self.is_authed()
+                && self.engine.is_none()
+                && self.engine_warmer.is_none()
+                && self.prewarm_attempts == 0
+            {
+                let _ = self.start_engine_prewarm();
+            }
+        }
+    }
+
+    fn playback_error(&self) -> Option<String> {
+        #[cfg(feature = "streaming")]
+        if let Some(engine) = self.engine.as_ref() {
+            let status = engine.status();
+            if let Some(err) = status.error.or(status.last_command_error) {
+                return Some(err);
+            }
+        }
+        self.lock().last_playback_error.clone()
+    }
+
     fn play_uri(&mut self, uri: &str, context: Option<&str>) -> BackendResult<()> {
         let uri = uri.trim();
         if uri.is_empty() {
@@ -1918,28 +2368,61 @@ impl Backend for RealBackend {
         self.local_audio.stop();
         #[cfg(feature = "streaming")]
         if self.config.enable_streaming {
-            let plan = self.resolve_local_play_plan(uri, context)?;
-            let device = self.ensure_streaming_engine()?;
-            if device.is_some() && self.engine.is_some() {
-                let uris: Vec<String> = plan.tracks.iter().map(|t| t.uri.clone()).collect();
-                let start_index = plan.start_index.min(uris.len().saturating_sub(1));
-                let result = self
-                    .engine
-                    .as_ref()
-                    .map(|engine| engine.play_queue(uris, start_index, true));
-                if let Some(Err(err)) = result {
-                    self.shutdown_engine();
-                    return Err(err.to_string());
+            let plan = match self.resolve_local_play_plan(uri, context) {
+                Ok(plan) => plan,
+                Err(err) => {
+                    self.lock().last_playback_error = Some(err.clone());
+                    return Err(err);
                 }
-                eprintln!(
-                    "spline: playback: local play_queue start_index={start_index} tracks={} context={}",
-                    plan.tracks.len(),
-                    plan.context_uri
-                );
-                self.apply_local_play_plan(LocalPlayPlan {
-                    start_index,
-                    ..plan
-                });
+            };
+            // Show the known track and context immediately, before the engine
+            // connects. Context loads do not resolve full track lists.
+            self.apply_local_play_plan(plan.clone());
+            self.lock().last_playback_error = None;
+            let device = match self.ensure_streaming_engine() {
+                Ok(device) => device,
+                Err(err) => {
+                    self.lock().last_playback_error = Some(err.clone());
+                    let mut st = self.lock();
+                    st.player.paused = true;
+                    st.player.loading = false;
+                    return Err(err);
+                }
+            };
+            if device.is_some() && self.engine.is_some() {
+                let result = match &plan.load {
+                    LocalPlayLoad::Tracks { uris, start_index } => {
+                        let start_index = (*start_index).min(uris.len().saturating_sub(1));
+                        eprintln!(
+                            "spline: playback: local play_queue start_index={start_index} tracks={} context={}",
+                            uris.len(),
+                            plan.context_uri
+                        );
+                        self.engine
+                            .as_ref()
+                            .map(|engine| engine.play_queue(uris.clone(), start_index, true))
+                    }
+                    LocalPlayLoad::Context {
+                        context_uri,
+                        playing_uri,
+                    } => {
+                        eprintln!(
+                            "spline: playback: local play_context context={context_uri} track={playing_uri:?}"
+                        );
+                        self.engine.as_ref().map(|engine| {
+                            engine.play_context(context_uri.clone(), playing_uri.clone(), true)
+                        })
+                    }
+                };
+                if let Some(Err(err)) = result {
+                    let message = err.to_string();
+                    self.shutdown_engine();
+                    self.lock().last_playback_error = Some(message.clone());
+                    let mut st = self.lock();
+                    st.player.paused = true;
+                    st.player.loading = false;
+                    return Err(message);
+                }
                 return Ok(());
             }
         }
@@ -2667,6 +3150,8 @@ impl Backend for RealBackend {
     fn login(&mut self) -> BackendResult<()> {
         map_err(self.auth.login_interactive())?;
         self.lock().reset_session();
+        #[cfg(feature = "streaming")]
+        self.reset_engine_prewarm();
         Ok(())
     }
 
@@ -2683,6 +3168,8 @@ impl Backend for RealBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
         self.lock().reset_session();
+        #[cfg(feature = "streaming")]
+        self.reset_engine_prewarm();
         map_err(auth_result)
     }
 
@@ -2725,6 +3212,8 @@ impl Backend for RealBackend {
         match outcome {
             Ok(()) => {
                 self.lock().reset_session();
+                #[cfg(feature = "streaming")]
+                self.reset_engine_prewarm();
                 LoginPoll::Succeeded
             }
             Err(message) => {
@@ -3630,20 +4119,24 @@ impl Backend for RealBackend {
         #[cfg(feature = "streaming")]
         if let Some(engine) = self.engine.as_ref() {
             let status = engine.status();
+            let error = status
+                .error
+                .clone()
+                .or_else(|| self.lock().last_playback_error.clone());
             if status.connected {
                 return OfflineState {
                     offline: false,
-                    reason: None,
+                    reason: error,
                     engine_connected: Some(true),
                     can_play_streaming: self.is_authed(),
                     can_play_local: true,
                 };
             }
-            let offline = status.error.is_some()
-                || status.last_event.as_deref() == Some("session_disconnected");
+            let offline =
+                error.is_some() || status.last_event.as_deref() == Some("session_disconnected");
             return OfflineState {
                 offline,
-                reason: status.error.or_else(|| {
+                reason: error.or_else(|| {
                     if offline {
                         Some("Spotify streaming engine is not connected.".into())
                     } else {
@@ -3657,7 +4150,7 @@ impl Backend for RealBackend {
         }
         OfflineState {
             offline: false,
-            reason: None,
+            reason: self.lock().last_playback_error.clone(),
             engine_connected: None,
             can_play_streaming: self.is_authed(),
             can_play_local: true,
@@ -3715,6 +4208,8 @@ impl Backend for RealBackend {
         if !self.is_authed() {
             return TickOutcome::default();
         }
+        #[cfg(feature = "streaming")]
+        self.warm_playback();
         let mut player_changed = self.apply_engine_status();
         let mut queue_changed = false;
         if self.engine_running() {
@@ -3875,7 +4370,9 @@ mod playback_tests {
     #[derive(Default)]
     struct FakeEngineState {
         play_queues: Mutex<Vec<(Vec<String>, usize, bool)>>,
+        play_contexts: Mutex<Vec<(String, Option<String>, bool)>>,
         commands: Mutex<Vec<String>>,
+        status: Mutex<EngineStatus>,
     }
 
     impl FakeEngineState {
@@ -3890,6 +4387,21 @@ mod playback_tests {
 
         fn play_count(&self) -> usize {
             self.play_queues
+                .lock()
+                .map_or_else(|err| err.into_inner().len(), |list| list.len())
+        }
+
+        fn last_context(&self) -> (String, Option<String>, bool) {
+            self.play_contexts
+                .lock()
+                .map_or_else(|err| err.into_inner().clone(), |list| list.clone())
+                .last()
+                .cloned()
+                .expect("a play_context command")
+        }
+
+        fn context_count(&self) -> usize {
+            self.play_contexts
                 .lock()
                 .map_or_else(|err| err.into_inner().len(), |list| list.len())
         }
@@ -3919,7 +4431,10 @@ mod playback_tests {
         }
 
         fn status(&self) -> EngineStatus {
-            EngineStatus::default()
+            self.state
+                .status
+                .lock()
+                .map_or_else(|err| err.into_inner().clone(), |status| status.clone())
         }
 
         fn play_queue(
@@ -3930,6 +4445,18 @@ mod playback_tests {
         ) -> SpotifyResult<()> {
             if let Ok(mut list) = self.state.play_queues.lock() {
                 list.push((uris, start_index, start_playing));
+            }
+            Ok(())
+        }
+
+        fn play_context(
+            &self,
+            context_uri: String,
+            playing_uri: Option<String>,
+            start_playing: bool,
+        ) -> SpotifyResult<()> {
+            if let Ok(mut list) = self.state.play_contexts.lock() {
+                list.push((context_uri, playing_uri, start_playing));
             }
             Ok(())
         }
@@ -4040,35 +4567,6 @@ mod playback_tests {
     #[test]
     fn local_play_queue_selection_for_track_context_liked_and_offset() {
         let server = MiniServer::start(|path| match path {
-            "/v1/playlists/p1" => (
-                200,
-                json!({
-                    "id": "p1",
-                    "uri": "spotify:playlist:p1",
-                    "name": "Mix",
-                    "tracks": {
-                        "items": [
-                            { "track": wire_track("t1", "One") },
-                            { "track": wire_track("t2", "Two") }
-                        ],
-                        "total": 2
-                    }
-                })
-                .to_string(),
-            ),
-            "/v1/albums/a1" => (
-                200,
-                json!({
-                    "id": "a1",
-                    "uri": "spotify:album:a1",
-                    "name": "Album",
-                    "tracks": {
-                        "items": [wire_track("t1", "One"), wire_track("t2", "Two")],
-                        "total": 2
-                    }
-                })
-                .to_string(),
-            ),
             "/v1/me/tracks" => (
                 200,
                 json!({
@@ -4094,21 +4592,27 @@ mod playback_tests {
         assert_eq!(uris, vec!["spotify:track:t9".to_string()]);
         assert_eq!(index, 0);
         assert!(playing);
+        assert_eq!(state.context_count(), 0);
+        let player = backend.player_state();
+        assert_eq!(player.track.as_ref().unwrap().uri, "spotify:track:t9");
+        assert!(!player.paused, "optimistic state shows the track playing");
 
         backend.next().unwrap();
         backend.back().unwrap();
 
+        // A playlist context loads directly by URI and never fetches its tracks.
         backend.play_uri("spotify:playlist:p1", None).unwrap();
-        let (uris, index, _) = state.last_play();
+        let (context_uri, playing_uri, playing) = state.last_context();
+        assert_eq!(context_uri, "spotify:playlist:p1");
+        assert_eq!(playing_uri, None);
+        assert!(playing);
+        assert_eq!(state.play_count(), 1, "context load does not use PlayQueue");
         assert_eq!(
-            uris,
-            vec![
-                "spotify:track:t1".to_string(),
-                "spotify:track:t2".to_string()
-            ]
+            backend.player_state().context.unwrap().uri,
+            "spotify:playlist:p1"
         );
-        assert_eq!(index, 0);
 
+        // Liked songs resolve to explicit track URIs.
         backend.play_uri("spotify:collection:tracks", None).unwrap();
         let (uris, index, _) = state.last_play();
         assert_eq!(
@@ -4119,19 +4623,25 @@ mod playback_tests {
             ]
         );
         assert_eq!(index, 0);
+        assert_eq!(state.context_count(), 1);
 
+        // A track with an album context uses PlayingTrack::Uri and no album fetch.
         backend
             .play_uri("spotify:track:t2", Some("spotify:album:a1"))
             .unwrap();
-        let (uris, index, _) = state.last_play();
+        let (context_uri, playing_uri, playing) = state.last_context();
+        assert_eq!(context_uri, "spotify:album:a1");
+        assert_eq!(playing_uri.as_deref(), Some("spotify:track:t2"));
+        assert!(playing);
         assert_eq!(
-            uris,
-            vec![
-                "spotify:track:t1".to_string(),
-                "spotify:track:t2".to_string()
-            ]
+            state.play_count(),
+            2,
+            "context offset does not resolve the album"
         );
-        assert_eq!(index, 1, "context+offset selects the matching track");
+        let player = backend.player_state();
+        assert_eq!(player.track.as_ref().unwrap().uri, "spotify:track:t2");
+        assert_eq!(player.context.unwrap().uri, "spotify:album:a1");
+        assert!(!player.paused);
 
         backend.pause().unwrap();
         backend.play().unwrap();
@@ -4155,6 +4665,11 @@ mod playback_tests {
                 "missing command {expected}: {commands:?}"
             );
         }
+        assert_eq!(
+            server.requests(),
+            vec!["/v1/me/tracks".to_string()],
+            "only liked songs resolve a list; playlist and album contexts load by URI"
+        );
         assert!(
             server
                 .requests()
@@ -4162,6 +4677,119 @@ mod playback_tests {
                 .all(|path| !path.starts_with("/v1/me/player")),
             "local controls must not use Web API device commands: {:?}",
             server.requests()
+        );
+    }
+
+    #[test]
+    fn context_only_snapshot_seeds_overlay_and_queue_controls() {
+        use crate::spotify::streaming::EngineQueueTrack;
+
+        let server = MiniServer::start(|_| (404, "{}".to_string()));
+        let state = Arc::new(FakeEngineState::default());
+        let mut backend = backend_with_fake_engine(&server.base, Arc::clone(&state));
+        {
+            let mut status = state.status.lock().unwrap();
+            status.queue_snapshot = Some(EngineQueueSnapshot {
+                context_uri: "spotify:playlist:p1".into(),
+                current: Some(EngineQueueTrack {
+                    uri: "spotify:track:t1".into(),
+                    provider: "context".into(),
+                }),
+                next: vec![
+                    EngineQueueTrack {
+                        uri: "spotify:track:t2".into(),
+                        provider: "context".into(),
+                    },
+                    EngineQueueTrack {
+                        uri: "spotify:track:t3".into(),
+                        provider: "context".into(),
+                    },
+                ],
+                prev: Vec::new(),
+                queue_revision: "rev".into(),
+            });
+        }
+        let _ = backend.tick(0);
+        let queue = backend.queue_state();
+        assert_eq!(queue.context_uri, "spotify:playlist:p1");
+        assert_eq!(queue.current.unwrap().track.uri, "spotify:track:t1");
+        assert_eq!(queue.next.len(), 2);
+        assert_eq!(queue.next[0].track.uri, "spotify:track:t2");
+        assert!(queue.can_reorder);
+
+        backend
+            .queue_add(placeholder_track_for_uri("spotify:track:t4"), "next")
+            .unwrap();
+        let queue = backend.queue_state();
+        assert_eq!(queue.next[0].track.uri, "spotify:track:t4");
+
+        backend.next().unwrap();
+        let queue = backend.queue_state();
+        assert_eq!(queue.current.unwrap().track.uri, "spotify:track:t4");
+        assert!(state
+            .commands()
+            .iter()
+            .any(|command| command == "set_queue"));
+        assert!(
+            server.requests().iter().all(|path| !path.starts_with("/v1/playlists/")
+                && !path.starts_with("/v1/albums/")),
+            "snapshot queue seeding needs no context list fetch: {:?}",
+            server.requests()
+        );
+    }
+
+    #[test]
+    fn playback_prewarm_is_background_and_idempotent() {
+        let server = MiniServer::start(|_| (404, "{}".to_string()));
+        let state = Arc::new(FakeEngineState::default());
+        let mut warm = backend_with_fake_engine(&server.base, Arc::clone(&state));
+        warm.warm_playback();
+        let _ = warm.tick(0);
+        assert_eq!(
+            warm.prewarm_attempts, 0,
+            "an existing engine is not started again"
+        );
+
+        let store = Arc::new(MemorySecretStore::default());
+        let web = token_for(WEB_API_CLIENT_ID, WEB_API_REDIRECT_URI);
+        store
+            .set(WEB_TOKEN_STORE_KEY, &serde_json::to_string(&web).unwrap())
+            .unwrap();
+        let typed: Arc<dyn SecretStore> = store;
+        let mut config = SpotifyConfig::default().normalized();
+        config.api_base = format!("{}/v1", server.base);
+        config.enable_streaming = true;
+        let mut cold = RealBackend::with_config(config, Some(typed));
+        cold.warm_playback();
+        cold.warm_playback();
+        assert_eq!(cold.prewarm_attempts, 1, "prewarm starts only once");
+        let started = Instant::now();
+        let _ = cold.tick(0);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "tick stays fast while the engine starts in the background"
+        );
+        cold.poll_engine_prewarm();
+        cold.warm_playback();
+        assert_eq!(cold.prewarm_attempts, 1, "prewarm stays idempotent");
+    }
+
+    #[test]
+    fn local_playback_error_is_exposed_to_ui() {
+        let mut config = SpotifyConfig::default().normalized();
+        config.api_base = "http://127.0.0.1:1/v1".into();
+        config.enable_streaming = true;
+        let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        let mut backend = RealBackend::with_config(config, Some(store));
+        let _ = backend.play_uri("spotify:track:t1", None).unwrap_err();
+        let error = backend.playback_error().expect("playback error");
+        assert!(
+            error.contains("missing") || error.contains("credentials"),
+            "{error}"
+        );
+        assert_eq!(
+            backend.offline_state().reason.as_deref(),
+            Some(error.as_str())
         );
     }
 

@@ -4,7 +4,7 @@
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_time, next_repeat, Snapshot, SplineApp};
+use crate::app::{format_time, next_repeat, playback_loading_text, Snapshot, SplineApp};
 use crate::effects;
 use crate::fonts;
 use crate::state::*;
@@ -208,8 +208,9 @@ impl SplineApp {
             );
             // Artist row: Montserrat 500 14px, white 70%, 18px avatar, 18px explicit badge.
             let artist_top = info_top + 28.0;
+            let loading_text = playback_loading_text(&snap.player);
             let mut ax = text_x;
-            if track.explicit {
+            if loading_text.is_none() && track.explicit {
                 let badge = Rect::from_min_size(pos2(ax, artist_top + 0.6), vec2(18.0, 18.0));
                 p.rect_filled(badge, ui::corner(5.0), ui::white(178));
                 p.text(
@@ -221,21 +222,29 @@ impl SplineApp {
                 );
                 ax += 18.0 + 6.0;
             }
-            if let Some(artist) = track.artists.first() {
-                if let Some(url) = &artist.avatar {
-                    if let Some(tex) = self.covers.get(&ctx, url) {
-                        let av = Rect::from_min_size(pos2(ax, artist_top + 0.6), vec2(18.0, 18.0));
-                        ui::rounded_image(p, av, 9.0, tex.id(), Color32::WHITE, 4);
-                        ax += 18.0 + 6.0;
+            if loading_text.is_none() {
+                if let Some(artist) = track.artists.first() {
+                    if let Some(url) = &artist.avatar {
+                        if let Some(tex) = self.covers.get(&ctx, url) {
+                            let av =
+                                Rect::from_min_size(pos2(ax, artist_top + 0.6), vec2(18.0, 18.0));
+                            ui::rounded_image(p, av, 9.0, tex.id(), Color32::WHITE, 4);
+                            ax += 18.0 + 6.0;
+                        }
                     }
                 }
             }
-            let names = track
-                .artists
-                .iter()
-                .map(|a| a.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let names = loading_text.map_or_else(
+                || {
+                    track
+                        .artists
+                        .iter()
+                        .map(|a| a.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+                str::to_string,
+            );
             let artist_rect = Rect::from_min_size(
                 pos2(ax, artist_top),
                 vec2((info_x + info_w - ax).max(40.0), 19.3),
@@ -245,10 +254,14 @@ impl SplineApp {
                 artist_rect,
                 &names,
                 fonts::time_medium(14.0),
-                ui::white(178),
+                if loading_text.is_some() {
+                    ui::white(255)
+                } else {
+                    ui::white(178)
+                },
             );
             let a_resp = ui.interact(artist_rect, egui::Id::new("fs-artist"), Sense::click());
-            if a_resp.clicked() {
+            if a_resp.clicked() && loading_text.is_none() {
                 if let Some(a) = track.artists.first() {
                     self.fullscreen_open = false;
                     self.navigate(Route::Artist(a.id.clone()));

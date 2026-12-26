@@ -4,12 +4,12 @@
   "labelOnSite": "Spline native app, bundled demo library. Real screenshot, not a live Spotify session.",
   "capture": {
     "source": "app/docs/screenshots",
-    "selectedSiteShots": "20 of 158 PNGs; all 20 match their v0.2.8 source hashes",
+    "selectedSiteShots": "20 of 162 PNGs; all 20 match their v0.2.9 source hashes",
     "host": "Xvfb 1440x900x24, Linux",
     "viewport": "1440x900 window",
     "date": "2026-12-24",
-    "binary": "v0.2.8 release build (About shows Version 0.2.8; safe rodio/cpal default-config audio sink fixing macOS playback crash, native-style user-authenticated search via user-token searchDesktop or Web API /search with no anonymous searchDesktop and 429 no fallback, search error/loading/input/scroll/settings-blur UI fixes, macOS Spline.app bundle no Terminal; split Web API NCSPOT OAuth and playback OAuth, one re-login for Web API; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
-    "set": "156 app screenshots recaptured from the v0.2.8 release binary; 2 harness PNGs kept (158 PNGs total). Site uses the 20 selected below; 14 of the 20 site PNGs changed bytes in this recapture and were refreshed, 6 were unchanged.",
+    "binary": "v0.2.9 release build (About shows Version 0.2.9; Spirc context-URI playback for all context kinds without full track-list fetch, engine prewarm + readiness/error propagation + Spirc task exit monitoring, Connecting/Buffering spinner and one-time playback error toast, macOS notification set_application + deduped real playing-track notifications; safe rodio/cpal default-config audio sink, native-style user-authenticated search, UI layout/loading/input/scroll/backdrop fixes, macOS Spline.app bundle; split Web API NCSPOT OAuth and playback OAuth, one re-login for Web API; internal API, side panels, queue, autoplay, cache, fade, and account surfaces).",
+    "set": "160 app screenshots recaptured from the v0.2.9 release binary; 2 harness PNGs kept (162 PNGs total; 4 new play-loading scenes). Site uses the 20 selected below; 13 of the 20 site PNGs changed bytes in this recapture and were refreshed, 7 were unchanged.",
     "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
   },
   "files": [

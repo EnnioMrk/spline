@@ -408,7 +408,7 @@ impl SplineApp {
                         ui::c(self.theme.btn_text),
                         true,
                         false,
-                        false,
+                        snap.player.loading || snap.player.buffering,
                         0.0,
                     );
                 }
@@ -768,7 +768,7 @@ impl SplineApp {
                         ui::c(self.theme.btn_text),
                         true,
                         pr_resp.hovered(),
-                        false,
+                        snap.player.loading || snap.player.buffering,
                         0.0,
                     );
                     if pr_resp.clicked() {

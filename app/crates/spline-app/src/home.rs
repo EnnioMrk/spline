@@ -623,7 +623,7 @@ impl SplineApp {
                     ui::c(self.theme.btn_text),
                     true,
                     p_resp.hovered(),
-                    false,
+                    snap.player.loading || snap.player.buffering,
                     0.0,
                 );
                 if p_resp.clicked() {
@@ -823,7 +823,7 @@ impl SplineApp {
         ui: &mut egui::Ui,
         painter: &egui::Painter,
         page: Rect,
-        _snap: &Snapshot,
+        snap: &Snapshot,
         shelf: &shelf_model::Shelf,
         y: f32,
         now: f64,
@@ -893,7 +893,7 @@ impl SplineApp {
                         ui::c(self.theme.btn_text),
                         true,
                         p_resp.hovered(),
-                        false,
+                        snap.player.loading || snap.player.buffering,
                         0.0,
                     );
                     if p_resp.clicked() {

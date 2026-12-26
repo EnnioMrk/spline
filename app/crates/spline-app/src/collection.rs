@@ -1420,7 +1420,7 @@ impl SplineApp {
                 ui::c(self.theme.btn_text),
                 !is_playing_ctx,
                 presp.hovered(),
-                snap.player.loading,
+                snap.player.loading || snap.player.buffering,
                 (now * 0.9) as f32,
             );
             if presp.clicked() {

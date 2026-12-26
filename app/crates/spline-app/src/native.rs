@@ -5,6 +5,12 @@
 //! Every integration degrades gracefully when the environment does not
 //! provide D-Bus, tray host, audio devices, or Discord. Set
 //! `SPLINE_DISABLE_NATIVE=1` to skip all native integrations.
+//!
+//! On macOS `notify-rust` must be given the notification application bundle
+//! before the first notification. Otherwise `mac-notification-sys` looks up
+//! an app named `use_default` and macOS opens a "Where is use_default?" app
+//! picker. `Native::new` sets the bundle once from `__CFBundleIdentifier`,
+//! with `com.apple.Terminal` as the fallback.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -182,6 +188,42 @@ pub fn skip_single_instance() -> bool {
         || std::env::var("SPLINE_MULTI_INSTANCE").is_ok_and(|v| v == "1")
 }
 
+/// Fallback macOS notification bundle when `__CFBundleIdentifier` is absent.
+/// `Spline.app` exports its own bundle id. The fallback prevents the literal
+/// `use_default` lookup that opens the macOS app picker.
+pub const MACOS_NOTIFICATION_FALLBACK_BUNDLE: &str = "com.apple.Terminal";
+
+/// Resolve the macOS notification application bundle id from an optional
+/// `__CFBundleIdentifier` value. Empty or whitespace-only values use the
+/// Terminal fallback.
+#[must_use]
+pub fn notification_application_bundle_from(cf_bundle: Option<&str>) -> String {
+    cf_bundle
+        .map(str::trim)
+        .filter(|bundle| !bundle.is_empty())
+        .unwrap_or(MACOS_NOTIFICATION_FALLBACK_BUNDLE)
+        .to_string()
+}
+
+/// Resolve the macOS notification application bundle id from the process
+/// environment. Unit tests cover the pure resolver directly.
+#[must_use]
+pub fn notification_application_bundle() -> String {
+    notification_application_bundle_from(std::env::var("__CFBundleIdentifier").ok().as_deref())
+}
+
+/// Set the macOS notification application once before any notification can
+/// run. `notify_rust::set_application` only honors its first call, so a failure
+/// cannot be retried with another bundle id. Log it and continue; the
+/// `use_default` picker still does not open.
+#[cfg(target_os = "macos")]
+fn configure_macos_notifications() {
+    let bundle = notification_application_bundle();
+    if let Err(err) = notify_rust::set_application(&bundle) {
+        eprintln!("spline: macOS notification application setup failed for bundle {bundle}: {err}");
+    }
+}
+
 pub struct Native {
     disabled: bool,
     notifications: bool,
@@ -208,6 +250,12 @@ impl Native {
     #[allow(clippy::fn_params_excessive_bools)]
     pub fn new(notifications: bool, tray: bool, hotkeys: bool, discord: bool) -> Self {
         let disabled = env_disabled();
+        // Configure macOS notifications even when notifications start disabled:
+        // Settings can enable them later, and set_application only works once.
+        #[cfg(target_os = "macos")]
+        if !disabled {
+            configure_macos_notifications();
+        }
         let mut native = Self {
             disabled,
             notifications,
@@ -748,6 +796,34 @@ mod tests {
             media_event_to_command(souvlaki::MediaControlEvent::Raise),
             Some(NativeCommand::ShowWindow)
         );
+    }
+
+    #[test]
+    fn notification_bundle_uses_app_id_and_terminal_fallback() {
+        assert_eq!(
+            notification_application_bundle_from(Some("vip.ennio.spline")),
+            "vip.ennio.spline"
+        );
+        assert_eq!(
+            notification_application_bundle_from(Some("  vip.ennio.spline  ")),
+            "vip.ennio.spline"
+        );
+        assert_eq!(
+            notification_application_bundle_from(None),
+            MACOS_NOTIFICATION_FALLBACK_BUNDLE
+        );
+        assert_eq!(MACOS_NOTIFICATION_FALLBACK_BUNDLE, "com.apple.Terminal");
+        assert_eq!(
+            notification_application_bundle_from(Some("")),
+            MACOS_NOTIFICATION_FALLBACK_BUNDLE
+        );
+        assert_eq!(
+            notification_application_bundle_from(Some("   ")),
+            MACOS_NOTIFICATION_FALLBACK_BUNDLE
+        );
+        let resolved = notification_application_bundle();
+        assert!(!resolved.trim().is_empty());
+        assert_ne!(resolved, "use_default");
     }
 
     #[test]

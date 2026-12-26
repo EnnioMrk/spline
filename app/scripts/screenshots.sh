@@ -122,6 +122,8 @@ qshoot dialog-confirm-1440-dark confirm dark 1440 900
 qshoot menu-1440-dark home dark 1440 900 "SPLINE_MENU=1"
 qshoot toast-1440-dark home dark 1440 900 "SPLINE_TOAST=1"
 qshoot home-loading-1440-dark home dark 1440 900 "SPLINE_STATE=loading"
+qshoot home-play-loading-1440-dark home dark 1440 900 "SPLINE_STATE=play-loading"
+qshoot fullscreen-play-loading-1440-dark fullscreen dark 1440 900 "SPLINE_STATE=play-loading"
 qshoot home-error-1440-dark home dark 1440 900 "SPLINE_STATE=error"
 qshoot home-empty-1440-dark home dark 1440 900 "SPLINE_STATE=empty"
 qshoot library-loading-1440-dark library dark 1440 900 "SPLINE_STATE=loading"
@@ -145,6 +147,7 @@ qshoot miniplayer-1440-dark miniplayer dark 1440 900 "SPLINE_WINDOW_SIZE=900x600
 
 # Dark 1024x700.
 qshoot home-1024-dark home dark 1024 700
+qshoot home-play-loading-1024-dark home dark 1024 700 "SPLINE_STATE=play-loading"
 qshoot library-1024-dark library dark 1024 700
 qshoot playlist-1024-dark playlist dark 1024 700
 qshoot album-1024-dark album dark 1024 700
@@ -161,6 +164,7 @@ qshoot profile-1024-dark profile dark 1024 700
 
 # Light 1440x900.
 qshoot home-1440-light home light 1440 900
+qshoot home-play-loading-1440-light home light 1440 900 "SPLINE_STATE=play-loading"
 qshoot library-1440-light library light 1440 900
 qshoot search-1440-light search light 1440 900 "SPLINE_QUERY=neon"
 qshoot queue-1440-light queue light 1440 900

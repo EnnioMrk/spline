@@ -3,7 +3,7 @@
 use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense, ViewportCommand, ViewportId};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{format_time, Snapshot, SplineApp};
+use crate::app::{format_time, playback_loading_text, Snapshot, SplineApp};
 use crate::fonts;
 use crate::ui;
 
@@ -76,7 +76,7 @@ impl SplineApp {
                     ui::text_center(
                         &p,
                         Rect::from_center_size(screen.center(), vec2(screen.width() - 32.0, 24.0)),
-                        "Nothing playing",
+                        playback_loading_text(player).unwrap_or("Nothing playing"),
                         fonts::body(13.0),
                         ui::c(self.theme.text_3),
                     );
@@ -107,18 +107,28 @@ impl SplineApp {
                     fonts::medium(14.5),
                     ui::c(self.theme.text),
                 );
-                let artist = track
-                    .artists
-                    .iter()
-                    .map(|a| a.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let loading_text = playback_loading_text(player);
+                let artist = loading_text.map_or_else(
+                    || {
+                        track
+                            .artists
+                            .iter()
+                            .map(|a| a.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    str::to_string,
+                );
                 ui::text_left(
                     &p,
                     Rect::from_min_size(pos2(text_x, screen.top() + 38.0), vec2(text_w, 18.0)),
                     &artist,
                     fonts::body(12.5),
-                    ui::c(self.theme.text_2),
+                    if loading_text.is_some() {
+                        ui::c(self.theme.accent_text)
+                    } else {
+                        ui::c(self.theme.text_2)
+                    },
                 );
 
                 // Transport controls.
@@ -150,17 +160,28 @@ impl SplineApp {
                     .interact(play, egui::Id::new("mini-play"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
                 p.circle_filled(play.center(), 17.0, ui::c(self.theme.accent));
-                ui::icon_fill(
-                    &p,
-                    play,
-                    if player.paused {
-                        egui_phosphor::fill::PLAY
-                    } else {
-                        egui_phosphor::fill::PAUSE
-                    },
-                    15.0,
-                    ui::c(self.theme.btn_text),
-                );
+                if loading_text.is_some() {
+                    ui::spinner(
+                        &p,
+                        play.center(),
+                        6.0,
+                        1.6,
+                        ui::c(self.theme.btn_text),
+                        (now * 0.9) as f32,
+                    );
+                } else {
+                    ui::icon_fill(
+                        &p,
+                        play,
+                        if player.paused {
+                            egui_phosphor::fill::PLAY
+                        } else {
+                            egui_phosphor::fill::PAUSE
+                        },
+                        15.0,
+                        ui::c(self.theme.btn_text),
+                    );
+                }
                 if play_resp.clicked() {
                     let res = self.backend.toggle_play();
                     let _ = self.act(res, "Could not change playback");
@@ -236,7 +257,6 @@ impl SplineApp {
                         }
                     }
                 }
-                let _ = now;
             },
         );
     }

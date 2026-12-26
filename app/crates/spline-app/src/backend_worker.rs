@@ -93,6 +93,17 @@ struct Shared {
     login_started: bool,
     login_poll_result: Option<LoginPoll>,
     login_poll_in_flight: bool,
+    /// Number of queued play/resume commands whose spinner must stay visible.
+    pending_play_ops: u32,
+    /// Last raw value returned by the backend status API, kept so a stale
+    /// error from before a new play attempt is not shown again after success.
+    raw_engine_error: Option<String>,
+    /// Latest new error reported by the backend status API.
+    engine_error: Option<String>,
+    /// Latest error returned by a queued playback command.
+    command_error: Option<String>,
+    /// True after the user asks to play once; startup prewarm errors stay quiet.
+    play_attempted: bool,
 }
 
 impl Shared {
@@ -201,7 +212,10 @@ pub struct WorkerBackend {
 impl WorkerBackend {
     /// Move `backend` to a worker thread and return a non-blocking proxy.
     #[must_use]
-    pub fn spawn(backend: Box<dyn Backend>) -> Self {
+    pub fn spawn(mut backend: Box<dyn Backend>) -> Self {
+        // Start engine preparation in the background before the first play.
+        // The real backend warms its streaming engine without blocking here.
+        backend.warm_playback();
         // Only cheap, local state is read here. No network call runs on the
         // UI thread.
         let player = backend.player_state();
@@ -216,6 +230,7 @@ impl WorkerBackend {
         let auth_events = backend.auth_events();
         let providers = backend.lyrics_providers();
         let queue_prepend_supported = backend.queue_prepend_supported();
+        let initial_playback_error = backend.playback_error();
         let mut initial_queue = empty_queue_state();
         initial_queue.loading = true;
         let shared = Arc::new(Mutex::new(Shared {
@@ -245,6 +260,11 @@ impl WorkerBackend {
             login_started: false,
             login_poll_result: None,
             login_poll_in_flight: false,
+            pending_play_ops: 0,
+            raw_engine_error: initial_playback_error.clone(),
+            engine_error: initial_playback_error,
+            command_error: None,
+            play_attempted: false,
         }));
         let (tx, rx) = mpsc::channel::<Message>();
         let shared_worker = Arc::clone(&shared);
@@ -600,8 +620,13 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
 }
 
 fn sync_player(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
-    let player = backend.player_state();
+    let mut player = backend.player_state();
     let mut state = lock(shared);
+    // Prefetch and tick syncs must not clear the connecting spinner while a
+    // queued play command is still waiting for the worker.
+    if state.pending_play_ops > 0 {
+        player.loading = true;
+    }
     state.player = player;
     state.player_at = Instant::now();
 }
@@ -621,6 +646,7 @@ fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     let cache_path = backend.get_cache_path();
     let web_token_status = backend.cached_web_token_status();
     let offline = backend.offline_state();
+    let playback_error = backend.playback_error();
     let mut state = lock(shared);
     state.auth_status = auth_status;
     state.auth_events = auth_events;
@@ -630,6 +656,12 @@ fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     state.cache_path = cache_path;
     state.web_token_status = web_token_status;
     state.offline = offline;
+    // Only surface a new backend error transition. An old error that the
+    // backend keeps reporting after a successful retry stays cleared.
+    if playback_error != state.raw_engine_error {
+        state.raw_engine_error = playback_error.clone();
+        state.engine_error = playback_error;
+    }
 }
 
 fn invalidate_library_related(state: &mut Shared) {
@@ -703,7 +735,7 @@ impl Backend for WorkerBackend {
     fn player_state(&self) -> PlaybackState {
         let state = lock(&self.shared);
         let mut player = state.player.clone();
-        if player.track.is_some() && !player.paused {
+        if player.track.is_some() && !player.paused && !player.loading && !player.buffering {
             let elapsed = state.player_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
             let next = player.progress_ms.saturating_add(elapsed);
             player.progress_ms = if player.duration_ms > 0 {
@@ -719,15 +751,27 @@ impl Backend for WorkerBackend {
         {
             let mut state = lock(&self.shared);
             state.player.paused = false;
+            state.player.loading = true;
             state.player_at = Instant::now();
+            state.pending_play_ops = state.pending_play_ops.saturating_add(1);
+            state.play_attempted = true;
+            state.command_error = None;
+            state.engine_error = None;
         }
         let shared = Arc::clone(&self.shared);
         self.send_command(move |backend| {
-            if let Err(err) = backend.play() {
-                log_mutation_error("play", err);
+            let result = backend.play();
+            if let Err(err) = &result {
+                log_mutation_error("play", err.clone());
             }
             let mut state = lock(&shared);
-            state.player.paused = false;
+            state.pending_play_ops = state.pending_play_ops.saturating_sub(1);
+            state.player.loading = false;
+            if let Err(err) = result {
+                state.command_error = Some(err);
+            } else {
+                state.command_error = None;
+            }
         });
         Ok(())
     }
@@ -736,6 +780,7 @@ impl Backend for WorkerBackend {
         {
             let mut state = lock(&self.shared);
             state.player.paused = true;
+            state.player.loading = false;
             state.player_at = Instant::now();
         }
         let shared = Arc::clone(&self.shared);
@@ -750,19 +795,36 @@ impl Backend for WorkerBackend {
     }
 
     fn toggle_play(&mut self) -> BackendResult<()> {
-        let paused = {
+        let resuming = {
             let mut state = lock(&self.shared);
-            state.player.paused = !state.player.paused;
+            let resuming = state.player.paused;
+            state.player.paused = !resuming;
             state.player_at = Instant::now();
-            state.player.paused
+            if resuming {
+                state.player.loading = true;
+                state.pending_play_ops = state.pending_play_ops.saturating_add(1);
+                state.play_attempted = true;
+                state.command_error = None;
+                state.engine_error = None;
+            }
+            resuming
         };
         let shared = Arc::clone(&self.shared);
         self.send_command(move |backend| {
-            if let Err(err) = backend.toggle_play() {
-                log_mutation_error("toggle_play", err);
+            let result = backend.toggle_play();
+            if let Err(err) = &result {
+                log_mutation_error("toggle_play", err.clone());
             }
             let mut state = lock(&shared);
-            state.player.paused = paused;
+            if resuming {
+                state.pending_play_ops = state.pending_play_ops.saturating_sub(1);
+                state.player.loading = false;
+                if let Err(err) = result {
+                    state.command_error = Some(err);
+                } else {
+                    state.command_error = None;
+                }
+            }
         });
         Ok(())
     }
@@ -914,15 +976,27 @@ impl Backend for WorkerBackend {
         {
             let mut state = lock(&self.shared);
             state.player.paused = false;
+            state.player.loading = true;
             state.player_at = Instant::now();
+            state.pending_play_ops = state.pending_play_ops.saturating_add(1);
+            state.play_attempted = true;
+            state.command_error = None;
+            state.engine_error = None;
         }
         let shared = Arc::clone(&self.shared);
         self.send_command(move |backend| {
-            if let Err(err) = backend.play_uri(&uri, context.as_deref()) {
-                log_mutation_error("play_uri", err);
+            let result = backend.play_uri(&uri, context.as_deref());
+            if let Err(err) = &result {
+                log_mutation_error("play_uri", err.clone());
             }
             let mut state = lock(&shared);
-            state.player.paused = false;
+            state.pending_play_ops = state.pending_play_ops.saturating_sub(1);
+            state.player.loading = false;
+            if let Err(err) = result {
+                state.command_error = Some(err);
+            } else {
+                state.command_error = None;
+            }
         });
         Ok(())
     }
@@ -2326,8 +2400,24 @@ impl Backend for WorkerBackend {
         })
     }
 
+    fn playback_error(&self) -> Option<String> {
+        let state = lock(&self.shared);
+        if state.pending_play_ops > 0 || !state.play_attempted {
+            return None;
+        }
+        state
+            .command_error
+            .clone()
+            .or_else(|| state.engine_error.clone())
+    }
+
     fn offline_state(&self) -> OfflineState {
-        lock(&self.shared).offline.clone()
+        let state = lock(&self.shared);
+        let mut offline = state.offline.clone();
+        if let Some(error) = state.command_error.as_ref().or(state.engine_error.as_ref()) {
+            offline.reason = Some(error.clone());
+        }
+        offline
     }
 
     fn search_web_tracks(
@@ -2520,6 +2610,8 @@ mod tests {
         home_calls: Option<Arc<AtomicUsize>>,
         recover_home: Option<Arc<AtomicBool>>,
         search_log: Option<Arc<Mutex<Vec<String>>>>,
+        play_error: Option<String>,
+        backend_error: Arc<Mutex<Option<String>>>,
     }
 
     impl SlowBackend {
@@ -2534,7 +2626,23 @@ mod tests {
                 home_calls: None,
                 recover_home: None,
                 search_log: None,
+                play_error: None,
+                backend_error: Arc::new(Mutex::new(None)),
             }
+        }
+
+        fn with_play_error(mut self, error: &str) -> Self {
+            self.play_error = Some(error.to_string());
+            self
+        }
+
+        fn with_backend_error(self, error: &str) -> (Self, Arc<Mutex<Option<String>>>) {
+            *self
+                .backend_error
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.to_string());
+            let handle = Arc::clone(&self.backend_error);
+            (self, handle)
         }
 
         fn with_search_log(mut self, log: Arc<Mutex<Vec<String>>>) -> Self {
@@ -2611,7 +2719,18 @@ mod tests {
             Ok(())
         }
 
+        fn playback_error(&self) -> Option<String> {
+            self.backend_error
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+
         fn play_uri(&mut self, _uri: &str, _context: Option<&str>) -> BackendResult<()> {
+            thread::sleep(self.delay);
+            if let Some(err) = &self.play_error {
+                return Err(err.clone());
+            }
             Ok(())
         }
 
@@ -3295,5 +3414,109 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         flood.join().expect("tick flood thread");
+    }
+
+    #[test]
+    fn worker_play_shows_loading_and_reports_real_error_once() {
+        let mut worker = WorkerBackend::spawn(Box::new(
+            SlowBackend::new(Duration::from_millis(180), false)
+                .with_play_error("engine start failed: no audio output device"),
+        ));
+        assert!(!worker.player_state().loading);
+
+        worker
+            .play_uri("spotify:track:t1", None)
+            .expect("queued command returns at once");
+        assert!(
+            worker.player_state().loading,
+            "loading spinner must start immediately while the worker is busy"
+        );
+        // A tick sync must not clear the queued play spinner.
+        let _ = worker.tick(16);
+        assert!(worker.player_state().loading);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let error = loop {
+            if let Some(error) = worker.playback_error() {
+                break error;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "worker play error did not arrive"
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(error, "engine start failed: no audio output device");
+        assert_eq!(
+            worker.playback_error().as_deref(),
+            Some("engine start failed: no audio output device")
+        );
+        assert_eq!(
+            worker.offline_state().reason.as_deref(),
+            Some("engine start failed: no audio output device")
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker.player_state().loading {
+            assert!(
+                Instant::now() < deadline,
+                "loading stayed stuck after the command failed"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn worker_successful_play_clears_loading_without_error() {
+        let mut worker =
+            WorkerBackend::spawn(Box::new(SlowBackend::new(Duration::from_millis(80), false)));
+        worker.play_uri("spotify:track:t1", None).expect("queued");
+        assert!(worker.player_state().loading);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker.player_state().loading {
+            assert!(
+                Instant::now() < deadline,
+                "loading stayed stuck after successful play"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.playback_error().is_none());
+    }
+
+    #[test]
+    fn worker_ignores_stale_error_and_surfaces_new_engine_error() {
+        let (backend, backend_error) = SlowBackend::new(Duration::from_millis(40), false)
+            .with_backend_error("stale prewarm error");
+        let mut worker = WorkerBackend::spawn(Box::new(backend));
+        assert!(
+            worker.playback_error().is_none(),
+            "startup status error stays quiet before any play attempt"
+        );
+        worker.play_uri("spotify:track:t1", None).expect("queued");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker.player_state().loading {
+            assert!(Instant::now() < deadline, "play did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            worker.playback_error().is_none(),
+            "the old backend error must not resurface after a successful play"
+        );
+        *backend_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some("engine disconnected: audio device lost".into());
+        worker.pause().expect("queued pause");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if worker.playback_error().as_deref() == Some("engine disconnected: audio device lost")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "new engine error did not reach the UI"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }

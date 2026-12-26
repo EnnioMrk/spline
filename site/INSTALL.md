@@ -28,27 +28,34 @@ cache, and fixed playlist `tracks`/`items` parsing. v0.2.7 fixes playback:
 device transfer, so no “Device not found”), local controls dispatch engine
 commands, startup/shutdown is ordered and panic-safe, and audio-output
 failures show a clear error instead of crashing. Library wire parsing is
-null-tolerant and skips one bad item instead of failing the list. Search is
-centered and autofocused with a 160 ms debounce, results stay visible while
-the next query runs, and a latest-wins worker queue drops stale results;
-track search uses the internal `searchDesktop` query with a 60 s cache. The
-left rail shows playlists on every route from cached/partial library data.
-v0.2.8 fixes macOS playback crashes with a safe rodio/cpal default-config audio
-sink (`audio_output.rs` + `SplineSink`; no preflight probe or
-`supported_output_configs` scan), makes search native-like and
+null-tolerant and skips one bad item instead of failing the list. Search is centered and autofocused with a 160 ms debounce, results stay
+visible while the next query runs, and a latest-wins worker queue drops stale
+results. The left rail shows playlists on every route from cached/partial
+library data. v0.2.8 fixes macOS playback crashes with a safe rodio/cpal
+default-config audio sink (`audio_output.rs` + `SplineSink`; no preflight
+probe or `supported_output_configs` scan), makes search native-like and
 user-authenticated (every non-user filter uses user-token `searchDesktop`
 when an sp_dc token exists, else Web API `/search` with the user OAuth token;
 never anonymous `searchDesktop`; 60 s cache; 429 keeps the gate armed with no
 fallback; rejected cookie gets a 30 s cooldown), fixes search error/button
 overflow, opaque loading bleed, centered single-line inputs, wheel axis
 routing, and settings/overlay blurred backdrops, and packages macOS as
-`Spline.app` so no Terminal window opens. Version 0.2.4 fixed the permanent
-429 root cause. Version 0.2.3 fixed the 429 retry loop with a sticky hold and
-manual Retry. Version 0.2.2 fixed the 429 retry stalls and blank loading
-screens and added loading skeletons. Version 0.2.1 fixed the real backend
-worker prefetch-starvation bug. Version 0.2.0 added internal web-player
-discovery surfaces, optional user-cookie features, queue edits, autoplay,
-fade controls, and encrypted cache tools. See the limits below.
+`Spline.app` so no Terminal window opens. v0.2.9 fixes the macOS notification
+application identity (set once at native init with a `__CFBundleIdentifier`
+fallback; notifications only for real playing-track changes with dedupe) and
+play start: playback loads contexts through the librespot Spirc context URI
+(`from_context_uri` + `PlayingTrack::Uri`) without fetching full track lists
+first, engine readiness waits for Spirc new/spawn/activate with error
+propagation, background prewarm (`Backend::warm_playback`) and optimistic
+player state are in place, Spirc task exit is monitored, and the UI shows
+immediate Connecting/Buffering feedback plus a one-time real playback error
+toast. Version 0.2.4 fixed the permanent 429 root cause. Version 0.2.3 fixed
+the 429 retry loop with a sticky hold and manual Retry. Version 0.2.2 fixed
+the 429 retry stalls and blank loading screens and added loading skeletons.
+Version 0.2.1 fixed the real backend worker prefetch-starvation bug. Version
+0.2.0 added internal web-player discovery surfaces, optional user-cookie
+features, queue edits, autoplay, fade controls, and encrypted cache tools.
+See the limits below.
 
 ### Download
 
@@ -71,21 +78,28 @@ secondary **Release notes** link.
 - Direct URLs: `https://spline.ennio.vip/download/spline-macos-universal.tar.gz`,
   `https://spline.ennio.vip/download/spline-windows-x64.zip`, and
   `https://spline.ennio.vip/download/spline-linux-x64.tar.gz`.
-- File sizes for v0.2.8 are listed below; the page also reads `Content-Length`
-  on load. SHA-256 checksums are published at
-  `https://spline.ennio.vip/download/SHA256SUMS`. Verify a download with
-  `sha256sum -c SHA256SUMS` on macOS/Linux or
-  `Get-FileHash <file> -Algorithm SHA256` on Windows. The macOS archive
-  contains `Spline.app`, not the raw `spline` binary.
+- v0.2.9 keeps the same direct file names as v0.2.8. Until the v0.2.9 CI
+  artifacts replace the v0.2.8 files in `site/download/` and `SHA256SUMS` is
+  refreshed, the files currently served and the sizes/SHA-256 values in the
+  table below are **v0.2.8 placeholders**. Do not treat the old `SHA256SUMS`
+  as v0.2.9; refresh and verify after the v0.2.9 artifacts are attached.
+  The macOS tar contains `Spline.app`, not the raw `spline` binary.
+- File sizes: the page reads `Content-Length` on load and also shows the
+  refreshed static values after the v0.2.9 files are attached. SHA-256
+  checksums are published at `https://spline.ennio.vip/download/SHA256SUMS`.
+  Verify a download with `sha256sum -c SHA256SUMS` on macOS/Linux or
+  `Get-FileHash <file> -Algorithm SHA256` on Windows.
 
-v0.2.8 sizes and SHA-256 checksums:
+The table below records the v0.2.8 placeholder values. Replace it (and the
+site size labels) with the v0.2.9 sizes and hashes after the new artifacts and
+`SHA256SUMS` are attached.
 
 | File | Bytes | Display size | SHA-256 |
 | --- | ---: | --- | --- |
 | `spline-macos-universal.tar.gz` | 23,239,223 | 22.2 MB | `cd0ad292f58049fedb4e3725aa21535528b51ed7bc13155877ffb11abf855e3f` |
 | `spline-windows-x64.zip` | 12,118,823 | 11.6 MB | `de3ca1d449b283efe1137cfce96a5fa581f533a4a5206e3dd45ef5376c1a2793` |
 | `spline-linux-x64.tar.gz` | 13,990,799 | 13.3 MB | `bd4230db93c48b9b43e9da5a3b2bb6e42bb957d105d607cfe66c2162e1b782bf` |
-| `SHA256SUMS` | 275 | — | file SHA-256 `942671c427a70635fe203e858793dc65d2fd1fe0e9244011453d1f2b43d03e61` (contains the three file hashes above) |
+| `SHA256SUMS` | 275 | — | v0.2.8 hashes above (refresh for v0.2.9) |
 
 - The legacy Spicetify zip stays at `download/spline.zip` (version 0.1.0).
 - Release notes: https://github.com/EnnioMrk/spline/releases/latest.
@@ -320,6 +334,18 @@ the mock backend at the sign-in gate.
   safe rodio/cpal default-config audio sink (`audio_output.rs` + `SplineSink`;
   no preflight probe or `supported_output_configs` scan), ordered shutdown,
   and clear errors instead of crashes.
+- v0.2.9 playback loads contexts through the Spirc context URI for
+  playlist/album/artist/show/audiobook and track+context without fetching full
+  track lists first; engine readiness waits for Spirc new/spawn/activate with
+  error propagation; background prewarm (`Backend::warm_playback`) and
+  optimistic player state are in place; Spirc task exit is monitored; liked
+  songs still resolve tracks; queue seeding uses the context snapshot. The UI
+  shows immediate Connecting/Buffering in the player bar, fullscreen,
+  miniplayer, and hover play buttons, and the worker surfaces real playback
+  errors once as a toast.
+- v0.2.9 macOS notifications set the application identity once at native init
+  with a `__CFBundleIdentifier` fallback; notifications fire only for real
+  playing-track changes with dedupe.
 - Remote cover and artwork URLs (album, track, playlist, artist, user, show,
   episode, audiobook, and chapter art) load asynchronously through four
   workers, follow redirects, decode PNG/JPEG/WebP, resize to 512 px, and use a
@@ -483,38 +509,34 @@ Tested on Linux x64 with a headless Xvfb display:
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` (264 tests pass), and
+  `cargo test --workspace` (275 tests pass), and
   `cargo build --release -p spline-app` all pass.
 - Headless startup with `SPLINE_BACKEND=mock SPLINE_DISABLE_NATIVE=1
   SPLINE_EXIT_AFTER_MS=3000` exits with code 0 and renders the first frame.
-- `scripts/slow-server-check.sh` passes against the v0.2.8 binary: with every
+- `scripts/slow-server-check.sh` passes against the v0.2.9 binary: with every
   local Web API response delayed by 2 s, settled UI frames stayed under 100 ms
-  (settled max 50.15 ms; 0 settled frames over 100 ms; home warmup max
-  178.75 ms, library warmup max 94.42 ms), and Home+Search and Library fetch
+  (settled max 41.70 ms; 0 settled frames over 100 ms; home warmup max
+  164.33 ms, library warmup max 98.62 ms), and Home+Search and Library fetch
   only their route data.
-- `scripts/rate-limit-check.sh` passes against the v0.2.8 binary: with a
+- `scripts/rate-limit-check.sh` passes against the v0.2.9 binary: with a
   persistent 429 server (`Retry-After: 59` for 71 s), the app sent 1 request,
   the sticky hold stayed at 0 s without auto-retry or secondary requests, and
-  frames stayed under 100 ms (settled max 42.65 ms, 0 over 100 ms).
-- All 158 screenshots were regenerated from the v0.2.8 release binary on the
-  mock demo library across scenes, themes, and window sizes (156 script scenes
-  plus 2 harness PNGs). The About dialog shows Version 0.2.8. Key scenes
-  checked: `search-error-1440-dark.png` (Try again fits the island),
-  `library-loading-1440-dark.png` (opaque skeleton, no content bleed),
-  `library-1440-dark.png` (centered library search), and
-  `settings-about-1440-dark.png` (blurred dimmed backdrop keeps the app
-  visible).
-- Playback tests cover safe sink open error/panic handling, local-engine URI
-  play (no device transfer), local controls, and engine startup/shutdown error
-  paths with a fake engine. Search tests cover all-filter user-token
-  `searchDesktop` routing, Web API `/search` without an sp_dc token, no
-  anonymous `searchDesktop`, full section mapping, 60 s cache, one token mint,
-  429 with no fallback and the gate armed, 30 s cookie cooldown,
-  `SPLINE_INTERNAL_SEARCH=0`, 160 ms debounce, latest-wins coalescing, and
-  stale-result skipping. UI tests cover centered single-line input, wheel axis
-  routing, opaque loading states, error/button layout, and blurred settings
-  backdrops. Rail playlist tests cover cached/partial library data and
-  placeholder covers.
+  frames stayed under 100 ms (settled max 41.21 ms, 0 over 100 ms).
+- All 162 screenshots were regenerated from the v0.2.9 release binary on the
+  mock demo library across scenes, themes, and window sizes (160 script scenes
+  plus 2 harness PNGs). The About dialog shows Version 0.2.9. New play-loading
+  scenes: `home-play-loading-1440-dark.png`, `home-play-loading-1024-dark.png`,
+  `home-play-loading-1440-light.png`, and
+  `fullscreen-play-loading-1440-dark.png` (immediate Connecting spinner).
+  Key earlier scenes checked too: `search-error-1440-dark.png`,
+  `library-loading-1440-dark.png`, `library-1440-dark.png`, and
+  `settings-about-1440-dark.png`.
+- v0.2.9 playback tests cover Spirc context-URI load for all context kinds and
+  track+context, engine readiness/error propagation, background prewarm,
+  optimistic player state, playback_error reasons, Spirc task exit monitoring,
+  liked-songs track resolution, queue seeding, Connecting/Buffering UI states,
+  one-time real playback error toast, notification application-id fallback,
+  and playing-track-change dedupe.
 - Cover tests use a local HTTP server and prove async fetch, redirects,
   user-agent, 8 MiB cap, PNG/JPEG/WebP decode, 512 px resize, memory and disk
   cache hits, failure placeholder without a retry storm, and raster data URIs.
@@ -547,10 +569,11 @@ Not tested in the build sandbox:
 - Live Spotify login, real Web API writes, and librespot audio streaming (no
   Spotify credentials and no audio device were available).
 - Real macOS/CoreAudio playback and audible device output, real Connect
-  device registration, and live track search latency/shapes. Real sp_dc
-  user-token `searchDesktop` responses and real 429/cookie-cooldown behavior
-  are also untested. Search uses a latest-wins queue, but an in-flight request
-  cannot be cancelled.
+  device registration, the macOS notification picker/`use_default` identity
+  path, and live track search latency/shapes. Real sp_dc user-token
+  `searchDesktop` responses and real 429/cookie-cooldown behavior are also
+  untested. Search uses a latest-wins queue, but an in-flight request cannot
+  be cancelled.
 - Live Spotify image CDN cover fetch (redirects and real response headers);
   only the local HTTP test server path was exercised. A failed cover stays a
   placeholder until restart.
@@ -843,7 +866,7 @@ backup.
 
 ### About the Spicetify option
 
-- Spline version: 0.2.8.
+- Spline version: 0.2.9.
 - Spicetify package version: 0.1.0 (legacy).
 - Host: Spotify desktop with Spicetify CLI.
 - Uses Spotify data and playback. No external account or backend.

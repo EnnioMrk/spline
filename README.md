@@ -35,10 +35,17 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
 > user OAuth token, never anonymous `searchDesktop`; 429 keeps the gate armed
 > with no fallback and a rejected cookie has a 30 s cooldown. v0.2.8 also fixes
 > search error/button overflow, opaque loading bleed, input centering, wheel
-> axis routing, and settings/overlay blurred backdrops. Live
-> macOS/CoreAudio audio, `Spline.app` Finder launch/Gatekeeper, and real sp_dc
-> search/429 behavior are untested in this sandbox; an in-flight search
-> request cannot be cancelled.
+> axis routing, and settings/overlay blurred backdrops. v0.2.9 fixes the macOS
+> notification permission picker (application identity set once at native init
+> with a `__CFBundleIdentifier` fallback; notifications only for real
+> playing-track changes with dedupe), loads contexts through the librespot
+> Spirc context URI (no full track-list fetch first), waits for engine
+> readiness with error propagation, prewarms the engine, and shows immediate
+> Connecting/Buffering feedback plus one real playback error toast. Live
+> macOS/CoreAudio playback, real Connect registration, the macOS notification
+> picker, `Spline.app` Finder launch/Gatekeeper, and real sp_dc search/429
+> behavior are untested in this sandbox; an in-flight search request cannot
+> be cancelled.
 >
 > **macOS downloads are now `Spline.app`** (inside `spline-macos-universal.tar.gz`).
 > Extract, drag `Spline.app` to Applications, and open it like a normal app:
@@ -100,13 +107,16 @@ Spline is not affiliated with Spotify AB. Spotify is a trademark of Spotify AB.
   tour, Merch, and related videos/extras. Private session has no supported API
   (documented note only); Jam is not implemented.
 - **Playback and lyrics** — native in-app streaming with the librespot fork
-  from `spotify-player` (device name default `Spline`), Spotify Connect
-  transfer and device list, player bar, queue drawer with remove, reorder,
-  undo, and clear while the integrated engine is active, autoplay toggle
-  (queue-end radio fallback; native context with sp_dc), fullscreen player with
-  synced and word-timed lyrics from 4 providers (LRCLIB, Lyrics.ovh, NetEase,
-  Apple Music / Lyrical), shuffle, repeat, like, volume, and mute. Set
-  `SPLINE_SPOTIFY_STREAMING=0` to use Web API remote control only.
+  from `spotify-player` (device name default `Spline`). Contexts load through
+  the Spirc context URI (no full track-list fetch first), the engine prewarms
+  in the background, and playback controls show immediate Connecting/Buffering
+  feedback. Spotify Connect transfer and device list, player bar, queue drawer
+  with remove, reorder, undo, and clear while the integrated engine is active,
+  autoplay toggle (queue-end radio fallback; native context with sp_dc),
+  fullscreen player with synced and word-timed lyrics from 4 providers (LRCLIB,
+  Lyrics.ovh, NetEase, Apple Music / Lyrical), shuffle, repeat, like, volume,
+  and mute. Set `SPLINE_SPOTIFY_STREAMING=0` to use Web API remote control
+  only.
 - **Audio controls, cache, and offline state** — real 6-band equalizer (60,
   150, 400, 1000, 2400, 15000 Hz; ±12 dB; enable toggle; reset flat),
   normalize volume, gapless playback, playback speed (0.5x to 3.5x), Fade
@@ -173,6 +183,18 @@ or the website <https://spline.ennio.vip/>.
   after the old token is kept for playback.
 - **v0.2.4 requires re-login because the old client ID is blocked by Spotify.
   Your playback sign-in is kept; sign in once to reconnect Web API.**
+- v0.2.9 fixes the macOS notification application identity (set once at native
+  init with a `__CFBundleIdentifier` fallback; notifications fire only for
+  real playing-track changes with dedupe) and play start: contexts load through
+  the Spirc context URI (`from_context_uri` + `PlayingTrack::Uri`) for
+  playlist/album/artist/show/audiobook and track+context without fetching full
+  track lists first; engine readiness waits for Spirc new/spawn/activate with
+  error propagation; background prewarm (`Backend::warm_playback`) and
+  optimistic player state are in place; Spirc task exit is monitored; the UI
+  shows immediate Connecting/Buffering in the player bar, fullscreen,
+  miniplayer, and hover play buttons and surfaces real playback errors once as
+  a toast. Live macOS playback/Connect and the notification picker are
+  untested in this sandbox.
 - v0.2.8 fixes macOS playback crashes with a safe rodio/cpal default-config
   audio sink (no preflight/open-drop scan; clear engine error instead of
   crash), uses native-style user-authenticated search (user-token
@@ -261,7 +283,7 @@ cargo run -p spline-app -- --demo
 ```
 
 The release binary is `app/target/release/spline` (`spline.exe` on Windows).
-The test suite has 264 tests.
+The test suite has 275 tests.
 
 Headless startup smoke test (Linux, Xvfb):
 
@@ -281,9 +303,9 @@ cd app
 bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
-The current set has 158 PNGs in
-[`app/docs/screenshots/`](app/docs/screenshots/) (156 recaptured from the
-v0.2.8 release binary plus 2 harness PNGs).
+The current set has 162 PNGs in
+[`app/docs/screenshots/`](app/docs/screenshots/) (160 recaptured from the
+v0.2.9 release binary plus 2 harness PNGs).
 
 ### CI workflows
 
@@ -375,13 +397,18 @@ self-hosted proxies. See [`app/docs/BACKEND.md`](app/docs/BACKEND.md).
   has a 160 ms debounce and a latest-wins queue; an in-flight request cannot
   be cancelled. Real sp_dc search/429 behavior and real Spotify search
   shapes/latency are untested in this sandbox.
-- **Playback:** `play_uri` plays and controls through the local librespot
-  engine (no Web API device transfer). `audio_output.rs` opens one
-  rodio/cpal output stream with the device default config (no preflight probe
-  and no `supported_output_configs` scan); `SplineSink` owns the stream for
-  the engine lifetime and failures show a clear error instead of crashing.
-  Real macOS/CoreAudio audio output and real Connect registration are untested
-  in this sandbox.
+- **Playback:** `play_uri` loads contexts through the Spirc context URI
+  (`from_context_uri` + `PlayingTrack::Uri`) without fetching full track lists
+  first; engine readiness waits for Spirc new/spawn/activate with error
+  propagation; `Backend::warm_playback` prewarms the engine; Spirc task exit is
+  monitored. `audio_output.rs` opens one rodio/cpal output stream with the
+  device default config (no preflight probe and no `supported_output_configs`
+  scan); `SplineSink` owns the stream for the engine lifetime and failures
+  show a clear error instead of crashing. Real macOS/CoreAudio audio output,
+  real Connect registration, and the macOS notification permission picker
+  (`set_application` / `use_default`) are untested in this sandbox. The UI
+  shows Connecting/Buffering immediately; notifications fire only on real
+  playing-track changes with dedupe.
 - **Playlist delete:** the public Spotify Web API has no true delete for an
   owned playlist. Delete removes it from your library only.
 - **Covers:** remote HTTP/HTTPS cover and artwork URLs load asynchronously
