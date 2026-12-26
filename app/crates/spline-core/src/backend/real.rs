@@ -5122,10 +5122,27 @@ mod playback_tests {
                             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
                             let mut buf = Vec::new();
                             let mut tmp = [0u8; 4096];
+                            let deadline = Instant::now() + Duration::from_secs(2);
                             while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                if stop_worker.load(TestOrdering::SeqCst)
+                                    || Instant::now() >= deadline
+                                {
+                                    break;
+                                }
                                 match stream.read(&mut tmp) {
-                                    Ok(0) | Err(_) => break,
+                                    Ok(0) => break,
                                     Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                                    Err(err)
+                                        if matches!(
+                                            err.kind(),
+                                            std::io::ErrorKind::WouldBlock
+                                                | std::io::ErrorKind::TimedOut
+                                                | std::io::ErrorKind::Interrupted
+                                        ) =>
+                                    {
+                                        continue;
+                                    }
+                                    Err(_) => break,
                                 }
                                 if buf.len() > 65_536 {
                                     break;
