@@ -32,6 +32,7 @@ struct LoaderShared {
     queue: Mutex<VecDeque<String>>,
     queue_cv: Condvar,
     results: Mutex<Vec<(String, Option<CoverImage>)>>,
+    results_cv: Condvar,
     wake_ctx: Mutex<Option<egui::Context>>,
     closed: Mutex<bool>,
     disk_dir: Option<PathBuf>,
@@ -67,6 +68,7 @@ impl CoverCache {
             queue: Mutex::new(VecDeque::new()),
             queue_cv: Condvar::new(),
             results: Mutex::new(Vec::new()),
+            results_cv: Condvar::new(),
             wake_ctx: Mutex::new(None),
             closed: Mutex::new(false),
             disk_dir,
@@ -243,6 +245,7 @@ fn cover_worker(shared: Arc<LoaderShared>, client: Arc<reqwest::blocking::Client
         if let Ok(mut results) = shared.results.lock() {
             results.push((url, cover));
         }
+        shared.results_cv.notify_all();
         if let Ok(slot) = shared.wake_ctx.lock() {
             if let Some(ctx) = slot.as_ref() {
                 ctx.request_repaint();
@@ -491,10 +494,11 @@ pub fn default_cover_cache_dir() -> PathBuf {
 mod tests {
     use super::*;
     use spline_core::fixtures::art;
-    use std::io::{Cursor, Write as _};
+    use std::io::{Cursor, Read as _, Write as _};
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::JoinHandle;
+    use std::time::Instant;
 
     fn tiny_png(width: u32, height: u32) -> Vec<u8> {
         let mut img = image::RgbaImage::new(width, height);
@@ -533,9 +537,40 @@ mod tests {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                            let mut buf = [0u8; 2048];
-                            let n = stream.read(&mut buf).unwrap_or(0);
-                            let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                            let _ = stream.set_nodelay(true);
+                            // Read the full request header. One read call can
+                            // return only part of the header, especially on
+                            // Windows loopback. Closing with unread request
+                            // bytes can send RST and lose the response.
+                            let mut head = Vec::new();
+                            let mut buf = [0u8; 4096];
+                            let deadline = Instant::now() + Duration::from_secs(2);
+                            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                                if stop_bg.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                                    break;
+                                }
+                                match stream.read(&mut buf) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        head.extend_from_slice(&buf[..n]);
+                                        if head.len() > 65_536 {
+                                            break;
+                                        }
+                                    }
+                                    Err(err)
+                                        if matches!(
+                                            err.kind(),
+                                            std::io::ErrorKind::WouldBlock
+                                                | std::io::ErrorKind::TimedOut
+                                                | std::io::ErrorKind::Interrupted
+                                        ) =>
+                                    {
+                                        continue;
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            let text = String::from_utf8_lossy(&head).to_string();
                             let path = text
                                 .lines()
                                 .next()
@@ -570,7 +605,14 @@ mod tests {
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(5));
                         }
-                        Err(_) => break,
+                        Err(_) => {
+                            if stop_bg.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            // A nonblocking accept can fail with a transient
+                            // connection error on Windows. Keep serving.
+                            thread::sleep(Duration::from_millis(5));
+                        }
                     }
                 }
             });
@@ -602,17 +644,51 @@ mod tests {
         }
     }
 
-    fn wait_for_cover(cache: &mut CoverCache, ctx: &egui::Context, url: &str) -> TextureHandle {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    /// Wait for a background cover result with a condition variable. Returns
+    /// `Some(handle)` on success and `None` when the fetch failed (a cached
+    /// placeholder). The timeout is a safety net only.
+    fn wait_for_cover_result(
+        cache: &mut CoverCache,
+        ctx: &egui::Context,
+        url: &str,
+        timeout: Duration,
+    ) -> Option<TextureHandle> {
+        let deadline = Instant::now() + timeout;
+        if !cache.textures.contains_key(url) && !cache.pending.contains(url) {
+            let _ = cache.get(ctx, url);
+        }
         loop {
-            if let Some(handle) = cache.get(ctx, url) {
-                return handle;
+            cache.pump(ctx);
+            if let Some(entry) = cache.textures.get(url) {
+                return entry.clone();
             }
+            let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
-                std::time::Instant::now() < deadline,
-                "cover {url} did not load"
+                !remaining.is_zero(),
+                "cover {url} did not finish; pending={}",
+                cache.pending.contains(url)
             );
-            thread::sleep(Duration::from_millis(5));
+            let guard = cache
+                .loader
+                .shared
+                .results
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.is_empty() {
+                continue;
+            }
+            let _ = cache
+                .loader
+                .shared
+                .results_cv
+                .wait_timeout(guard, remaining);
+        }
+    }
+
+    fn wait_for_cover(cache: &mut CoverCache, ctx: &egui::Context, url: &str) -> TextureHandle {
+        match wait_for_cover_result(cache, ctx, url, Duration::from_secs(10)) {
+            Some(handle) => handle,
+            None => panic!("cover {url} fetch failed (cached failure placeholder)"),
         }
     }
 
@@ -672,12 +748,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cache = CoverCache::with_disk_dir(Some(disk.clone()));
         let url = server.url("/redirect");
-        let started = std::time::Instant::now();
+        // A blocking get would fetch the image and return a handle here.
         assert!(cache.get(&ctx, &url).is_none(), "first get is non-blocking");
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "get must not wait for network"
-        );
+        assert!(cache.pending.contains(&url), "remote fetch must be queued");
         let _handle = wait_for_cover(&mut cache, &ctx, &url);
         let image = cache.image(&ctx, &url).unwrap();
         assert_eq!(image.size(), [8, 8]);
@@ -708,15 +781,10 @@ mod tests {
         let mut cache = CoverCache::with_disk_dir(None);
         let url = server.url("/missing");
         assert!(cache.get(&ctx, &url).is_none());
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while !cache.textures.contains_key(&url) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "failure result did not arrive"
-            );
-            let _ = cache.get(&ctx, &url);
-            thread::sleep(Duration::from_millis(5));
-        }
+        assert!(
+            wait_for_cover_result(&mut cache, &ctx, &url, Duration::from_secs(10)).is_none(),
+            "failure must cache a placeholder"
+        );
         for _ in 0..10 {
             assert!(cache.get(&ctx, &url).is_none());
             assert!(cache.image(&ctx, &url).is_none());
