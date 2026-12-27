@@ -494,7 +494,7 @@ pub fn default_cover_cache_dir() -> PathBuf {
 mod tests {
     use super::*;
     use spline_core::fixtures::art;
-    use std::io::{Cursor, Read as _, Write as _};
+    use std::io::{Cursor, Write as _};
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::JoinHandle;
@@ -565,7 +565,7 @@ mod tests {
                                                 | std::io::ErrorKind::Interrupted
                                         ) =>
                                     {
-                                        continue;
+                                        // Retry the read until headers are complete.
                                     }
                                     Err(_) => break,
                                 }
