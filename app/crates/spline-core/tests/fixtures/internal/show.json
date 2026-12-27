@@ -1,0 +1,1 @@
+{"data": {"podcastUnionV2": {"__typename": "Podcast", "id": "s1", "uri": "spotify:show:s1", "name": "Test Show", "publisher": {"name": "Pub"}, "coverArt": {"sources": [{"url": "https://img/s.jpg", "width": 300, "height": 300}]}, "description": "desc", "contentRatingV2": {"labels": []}, "episodesV2": {"totalCount": 1}}}}

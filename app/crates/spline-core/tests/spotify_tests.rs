@@ -432,6 +432,7 @@ fn rate_limit_429_fails_fast_and_shared_gate_blocks_other_clients() {
             spclient_base: server.base_url(),
             buddy_base: server.base_url(),
             clienttoken_url: format!("{}/v1/clienttoken", server.base_url()),
+            image_upload_url: format!("{}/v4/playlist", server.base_url()),
             cache_dir: None,
         },
         Arc::new(MemorySecretStore::default()),

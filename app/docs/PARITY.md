@@ -16,7 +16,7 @@ Motion values follow `src/ui/motion.ts` (200 ms page/dialog, 100 ms menu,
 Reduced motion is honored (`Settings > Appearance` or `SPLINE_REDUCED_MOTION`).
 
 Screenshots: `docs/screenshots/*.png` (167 files: 165 current script scenes +
-2 Linux harness shots, from the v0.4.0 release binary), captured by
+2 Linux harness shots, from the v0.5.0 release binary), captured by
 `scripts/screenshots.sh` (1440x900 and 1024x700, dark + light, every
 scene/overlay/state). Strand s9 added Show, Audiobook, search Shows/Episodes/
 Audiobooks, Library Shows/Audiobooks, local scan/error, expanded edit dialog,
@@ -28,7 +28,9 @@ and Settings Storage/offline shots. Strand s29+s30 added play-loading scenes;
 v0.3.0 (strands s31+s32) added Settings Diagnostics (1440 dark/light, 1024
 dark) and home playback-error scenes (1440/1024 dark). v0.4.0 (strands
 s33+s34+s35) kept the same scene set and updated Diagnostics, Advanced account,
-and rate-limit states. The set includes
+and rate-limit states. v0.5.0 (strands s36-s42) kept the same scene set and
+updated Diagnostics (Playback session automatic + separate sp_dc cookie) and
+Advanced account (optional fallback notice). The set includes
 `gate-*` (signed-out,
 error, waiting, light, real backend no token), tooltip, search history,
 settings search states, About artist, toast, menus, 1024 dialogs, plus GPU
@@ -42,8 +44,8 @@ Scene selector: `SPLINE_SCENE`, `SPLINE_THEME`, `SPLINE_WINDOW_SIZE`,
 `SPLINE_SETTINGS_SCROLL`, `SPLINE_MINI_POS`, `SPLINE_DISABLE_NATIVE`,
 `SPLINE_TOAST`, `SPLINE_MENU`, `SPLINE_PLAY_ERROR`.
 
-Current v0.4.0 test count: 302 tests pass (`cargo test --workspace`; see the
-v0.4.0 hotfix addendum in `docs/PARITY-FINAL.md`).
+Current v0.5.0 test count: 323 tests pass (`cargo test --workspace`; see the
+v0.5.0 hotfix addendum in `docs/PARITY-FINAL.md`).
 
 ## A. Window, frame, global surfaces
 
@@ -188,8 +190,8 @@ v0.4.0 hotfix addendum in `docs/PARITY-FINAL.md`).
 | SET-09 | Drop | Discord dropped |
 | SET-10 | Drop | YouTube dropped |
 | SET-11 | Drop | Storage manager dropped |
-| SET-12 | Adapt | 54 px accent logo mark, `Spline`, `Version 0.4.0` pill, 2-line lead describing the standalone native Rust desktop client (Spicetify is legacy/secondary), 5 info rows (Client, Spotify version, Spicetify version, Last probe check, Updates and links with `Spicetify docs` + `Spotify` border buttons), footer; update check omitted (no updater) |
-| SET-13 | Adapt | Support > Diagnostics tab: Playback log file card (path, 2 MB rotation, Open log folder, Copy log path, Copy recent log), Playback status card (state, engine, rate limit, Web API, internal API, last error source/host, last playback error); added in v0.3.0, expanded in v0.4.0, not in reference inventory |
+| SET-12 | Adapt | 54 px accent logo mark, `Spline`, `Version 0.5.0` pill, 2-line lead describing the standalone native Rust desktop client (Spicetify is legacy/secondary), 5 info rows (Client, Spotify version, Spicetify version, Last probe check, Updates and links with `Spicetify docs` + `Spotify` border buttons), footer; update check omitted (no updater) |
+| SET-13 | Adapt | Support > Diagnostics tab: Playback log file card (path, 2 MB rotation, Open log folder, Copy log path, Copy recent log), Playback status card (state, engine, rate limit, Internal API = Playback session (automatic), separate Web cookie (sp_dc) status, last error source/host, last playback error); added in v0.3.0, expanded in v0.4.0/v0.5.0, not in reference inventory |
 
 ## J. Other dialogs and overlays
 

@@ -2433,6 +2433,7 @@ pub fn map_collection_tracks(value: &Value) -> Vec<Track> {
     let items = candidate_array(
         value,
         &[
+            "/data/me/library/tracks/items",
             "/items",
             "/tracks/items",
             "/data/items",
@@ -2448,6 +2449,135 @@ pub fn map_collection_tracks(value: &Value) -> Vec<Track> {
                 return None;
             }
             map_generic_track(data)
+        })
+        .collect()
+}
+
+/// Map one `libraryV3` response into album entries.
+#[must_use]
+pub fn map_library_v3_albums(value: &Value) -> Vec<Album> {
+    let Some(items) = value
+        .pointer("/data/me/libraryV3/items")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|entry| {
+            let wrapper = entry.get("item").unwrap_or(entry);
+            let typename = text(wrapper, "__typename").unwrap_or_default();
+            let data = wrapper.get("data").unwrap_or(wrapper);
+            let outer_uri = text(wrapper, "_uri")
+                .or_else(|| text(entry, "_uri"))
+                .unwrap_or_default();
+            if typename == "AlbumResponseWrapper" || outer_uri.starts_with("spotify:album:") {
+                let mut data = data.clone();
+                if text(&data, "uri").is_none() && !outer_uri.is_empty() {
+                    data["uri"] = Value::String(outer_uri);
+                }
+                return album_from_browse(&data);
+            }
+            None
+        })
+        .collect()
+}
+
+/// Map one `libraryV3` response into followed artist entries.
+#[must_use]
+pub fn map_library_v3_artists(value: &Value) -> Vec<Artist> {
+    let Some(items) = value
+        .pointer("/data/me/libraryV3/items")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|entry| {
+            let wrapper = entry.get("item").unwrap_or(entry);
+            let typename = text(wrapper, "__typename").unwrap_or_default();
+            let data = wrapper.get("data").unwrap_or(wrapper);
+            let outer_uri = text(wrapper, "_uri")
+                .or_else(|| text(entry, "_uri"))
+                .unwrap_or_default();
+            if typename == "ArtistResponseWrapper" || outer_uri.starts_with("spotify:artist:") {
+                let mut data = data.clone();
+                if text(&data, "uri").is_none() && !outer_uri.is_empty() {
+                    data["uri"] = Value::String(outer_uri);
+                }
+                let artist = artist_from_value(&data);
+                return (!artist.uri.is_empty() || !artist.id.is_empty()).then_some(artist);
+            }
+            None
+        })
+        .collect()
+}
+
+/// Map one `libraryV3` response into saved show entries.
+#[must_use]
+pub fn map_library_v3_shows(value: &Value) -> Vec<Show> {
+    let Some(items) = value
+        .pointer("/data/me/libraryV3/items")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|entry| {
+            let wrapper = entry.get("item").unwrap_or(entry);
+            let typename = text(wrapper, "__typename").unwrap_or_default();
+            let data = wrapper.get("data").unwrap_or(wrapper);
+            let outer_uri = text(wrapper, "_uri")
+                .or_else(|| text(entry, "_uri"))
+                .unwrap_or_default();
+            if matches!(
+                typename.as_str(),
+                "PodcastResponseWrapper" | "PodcastOrAudiobookResponseWrapper"
+            ) || outer_uri.starts_with("spotify:show:")
+            {
+                let mut data = data.clone();
+                if text(&data, "uri").is_none() && !outer_uri.is_empty() {
+                    data["uri"] = Value::String(outer_uri);
+                }
+                return show_from_union(&data);
+            }
+            None
+        })
+        .collect()
+}
+
+/// Map one `libraryV3` response into saved audiobook entries.
+#[must_use]
+pub fn map_library_v3_audiobooks(value: &Value) -> Vec<Audiobook> {
+    let Some(items) = value
+        .pointer("/data/me/libraryV3/items")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|entry| {
+            let wrapper = entry.get("item").unwrap_or(entry);
+            let typename = text(wrapper, "__typename").unwrap_or_default();
+            let data = wrapper.get("data").unwrap_or(wrapper);
+            let outer_uri = text(wrapper, "_uri")
+                .or_else(|| text(entry, "_uri"))
+                .unwrap_or_default();
+            if matches!(
+                typename.as_str(),
+                "AudiobookResponseWrapper" | "PodcastOrAudiobookResponseWrapper"
+            ) || outer_uri.starts_with("spotify:audiobook:")
+            {
+                let mut data = data.clone();
+                if text(&data, "uri").is_none() && !outer_uri.is_empty() {
+                    data["uri"] = Value::String(outer_uri);
+                }
+                return audiobook_from_union(&data);
+            }
+            None
         })
         .collect()
 }
@@ -2553,6 +2683,762 @@ pub fn map_collection_artists(value: &Value) -> Vec<Artist> {
             Some(artist_from_value(data))
         })
         .collect()
+}
+
+/// Find an entity object with a URI prefix inside wrappers such as `data`,
+/// `track`, `itemV2`, or `itemV3`.
+fn find_entity<'a>(value: &'a Value, uri_prefix: &str, depth: usize) -> Option<&'a Value> {
+    if depth > 5 || value.is_null() {
+        return None;
+    }
+    if let Some(uri) = text(value, "uri") {
+        if uri.starts_with(uri_prefix) {
+            return Some(value);
+        }
+    }
+    for key in [
+        "data", "track", "itemV2", "itemV3", "item", "content", "__entity",
+    ] {
+        if let Some(inner) = value.get(key) {
+            if let Some(found) = find_entity(inner, uri_prefix, depth + 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn entity_items<'a>(root: &'a Value, pointers: &[&str]) -> Vec<&'a Value> {
+    let mut out = Vec::new();
+    for pointer in pointers {
+        if let Some(items) = root.pointer(pointer).and_then(Value::as_array) {
+            out.extend(items.iter());
+        }
+    }
+    out
+}
+
+fn uri_id(uri: &str) -> String {
+    uri.rsplit(':').next().unwrap_or(uri).to_string()
+}
+
+fn first_image_from_paths(value: &Value, paths: &[&str]) -> String {
+    for path in paths {
+        if let Some(node) = value.pointer(path) {
+            if let Some(sources) = node.as_array() {
+                let picked = pick_source(sources);
+                if !picked.is_empty() {
+                    return picked;
+                }
+            } else {
+                let picked = image_url_from_object(node);
+                if !picked.is_empty() {
+                    return picked;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn show_from_union(data: &Value) -> Option<Show> {
+    if text(data, "__typename").as_deref() == Some("NotFound") {
+        return None;
+    }
+    let uri = text(data, "uri")?;
+    if !uri.starts_with("spotify:show:") {
+        return None;
+    }
+    let id = text(data, "id").unwrap_or_else(|| uri_id(&uri));
+    let name = text(data, "name").unwrap_or_else(|| "Show".into());
+    let cover = first_image_from_paths(
+        data,
+        &[
+            "/coverArt/sources",
+            "/images/items/0/sources",
+            "/images/0/sources",
+            "/images/0/url",
+        ],
+    );
+    let publisher = text_at(data, "/publisher/name")
+        .or_else(|| text(data, "publisher"))
+        .unwrap_or_default();
+    let description = text(data, "description")
+        .or_else(|| text(data, "htmlDescription"))
+        .or_else(|| text_at(data, "/htmlDescription/description"));
+    let labels = data
+        .pointer("/contentRatingV2/labels")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let explicit = labels.iter().any(|v| {
+        v.as_str()
+            .is_some_and(|l| l.eq_ignore_ascii_case("EXPLICIT"))
+    }) || text_at(data, "/contentRating/label")
+        .is_some_and(|l| l.eq_ignore_ascii_case("EXPLICIT"));
+    let total_episodes = u32_at(data, "/episodesV2/totalCount")
+        .or_else(|| u32_at(data, "/episodes/totalCount"))
+        .unwrap_or(0);
+    let languages = data
+        .get("language")
+        .and_then(|l| text(l, "code").or_else(|| l.as_str().map(str::to_string)))
+        .into_iter()
+        .collect();
+    Some(Show {
+        id,
+        uri,
+        name,
+        publisher,
+        cover,
+        description,
+        explicit,
+        total_episodes,
+        languages,
+        is_saved: data.get("saved").and_then(Value::as_bool),
+    })
+}
+
+fn episode_from_union(data: &Value) -> Option<Episode> {
+    if text(data, "__typename").as_deref() == Some("NotFound") {
+        return None;
+    }
+    let uri = text(data, "uri")?;
+    if !uri.starts_with("spotify:episode:") {
+        return None;
+    }
+    let id = text(data, "id").unwrap_or_else(|| uri_id(&uri));
+    let parent = data
+        .pointer("/podcastV2/data")
+        .or_else(|| data.get("podcast"))
+        .filter(|v| !v.is_null());
+    let show_uri = parent.and_then(|p| text(p, "uri")).unwrap_or_default();
+    let show_id = uri_id(&show_uri);
+    let show_name = parent.and_then(|p| text(p, "name")).unwrap_or_default();
+    let publisher = parent
+        .and_then(|p| text_at(p, "/publisher/name").or_else(|| text(p, "publisher")))
+        .unwrap_or_default();
+    let cover = first_image_from_paths(
+        data,
+        &[
+            "/coverArt/sources",
+            "/coverArt/items/0/sources",
+            "/visualIdentity/squareCoverImage/image/data/sources",
+        ],
+    );
+    let show_cover = parent
+        .map(|p| {
+            first_image_from_paths(
+                p,
+                &[
+                    "/coverArt/sources",
+                    "/images/items/0/sources",
+                    "/images/0/url",
+                ],
+            )
+        })
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| cover.clone());
+    let duration_ms = u64_at(data, "/duration/totalMilliseconds")
+        .or_else(|| u64_at(data, "/durationMs"))
+        .unwrap_or(0);
+    let release_date =
+        text_at(data, "/releaseDate/isoString").or_else(|| text(data, "release_date"));
+    let explicit = text_at(data, "/contentRating/label")
+        .is_some_and(|l| l.eq_ignore_ascii_case("EXPLICIT"))
+        || data
+            .pointer("/contentRatingV2/labels")
+            .and_then(Value::as_array)
+            .is_some_and(|labels| {
+                labels.iter().any(|v| {
+                    v.as_str()
+                        .is_some_and(|l| l.eq_ignore_ascii_case("EXPLICIT"))
+                })
+            });
+    let is_playable = data
+        .pointer("/playability/playable")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    Some(Episode {
+        id,
+        uri,
+        name: text(data, "name").unwrap_or_default(),
+        description: text(data, "description")
+            .or_else(|| text(data, "htmlDescription"))
+            .unwrap_or_default(),
+        show_id,
+        show_name,
+        publisher,
+        cover,
+        duration_ms,
+        release_date,
+        release_date_ms: None,
+        explicit,
+        is_playable,
+        is_externally_hosted: false,
+        is_played: data
+            .pointer("/playedState/playPositionMilliseconds")
+            .and_then(Value::as_u64)
+            .map(|_| true),
+        resume_position_ms: data
+            .pointer("/playedState/playPositionMilliseconds")
+            .and_then(Value::as_u64),
+        is_saved: data.get("saved").and_then(Value::as_bool),
+    })
+    .inspect(|_episode| {
+        // Ensure parent metadata is available on the show reference in details.
+        let _ = show_cover;
+    })
+}
+
+fn chapter_from_union(data: &Value) -> Option<Chapter> {
+    if text(data, "__typename").as_deref() == Some("NotFound") {
+        return None;
+    }
+    let uri = text(data, "uri")?;
+    if !uri.starts_with("spotify:chapter:") {
+        return None;
+    }
+    let id = text(data, "id").unwrap_or_else(|| uri_id(&uri));
+    let parent = data
+        .pointer("/audiobookV2/data")
+        .or_else(|| data.get("audiobook"))
+        .filter(|v| !v.is_null());
+    let audiobook_uri = parent.and_then(|p| text(p, "uri")).unwrap_or_default();
+    let cover = first_image_from_paths(
+        data,
+        &[
+            "/coverArt/sources",
+            "/coverArt/items/0/sources",
+            "/visualIdentity/squareCoverImage/image/data/sources",
+        ],
+    );
+    let duration_ms = u64_at(data, "/duration/totalMilliseconds")
+        .or_else(|| u64_at(data, "/durationMs"))
+        .unwrap_or(0);
+    Some(Chapter {
+        id,
+        uri,
+        name: text(data, "name").unwrap_or_default(),
+        audiobook_id: uri_id(&audiobook_uri),
+        audiobook_name: parent.and_then(|p| text(p, "name")).unwrap_or_default(),
+        publisher: parent
+            .and_then(|p| text_at(p, "/publisher/name").or_else(|| text(p, "publisher")))
+            .unwrap_or_default(),
+        cover,
+        duration_ms,
+        release_date: text_at(data, "/releaseDate/isoString"),
+        chapter_number: u32_at(data, "/chapterNumber").or_else(|| u32_at(data, "/number")),
+        is_playable: data
+            .pointer("/playability/playable")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        is_played: None,
+        resume_position_ms: data
+            .pointer("/playedState/playPositionMilliseconds")
+            .and_then(Value::as_u64),
+    })
+}
+
+fn audiobook_from_union(data: &Value) -> Option<Audiobook> {
+    if text(data, "__typename").as_deref() == Some("NotFound") {
+        return None;
+    }
+    let uri = text(data, "uri")?;
+    if !uri.starts_with("spotify:audiobook:") {
+        return None;
+    }
+    let id = text(data, "id").unwrap_or_else(|| uri_id(&uri));
+    let mut authors: Vec<String> = data
+        .get("authorsV2")
+        .and_then(Value::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(|item| text(item, "name").or_else(|| item.as_str().map(str::to_string)))
+                .collect()
+        });
+    if authors.is_empty() {
+        authors = data
+            .get("authors")
+            .and_then(Value::as_array)
+            .map_or_default(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        text(item, "name").or_else(|| item.as_str().map(str::to_string))
+                    })
+                    .collect()
+            });
+    }
+    let narrators = data
+        .get("narrators")
+        .and_then(Value::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(|item| text(item, "name").or_else(|| item.as_str().map(str::to_string)))
+                .collect()
+        });
+    let cover = first_image_from_paths(
+        data,
+        &[
+            "/coverArt/sources",
+            "/images/items/0/sources",
+            "/images/0/url",
+            "/visualIdentity/squareCoverImage/image/data/sources",
+        ],
+    );
+    let labels = data
+        .pointer("/contentRatingV2/labels")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let explicit = labels.iter().any(|v| {
+        v.as_str()
+            .is_some_and(|l| l.eq_ignore_ascii_case("EXPLICIT"))
+    });
+    let total_chapters = u32_at(data, "/chaptersV2/totalCount")
+        .or_else(|| u32_at(data, "/chapters/totalCount"))
+        .unwrap_or(0);
+    Some(Audiobook {
+        id,
+        uri,
+        name: text(data, "name").unwrap_or_default(),
+        authors,
+        narrators,
+        publisher: text_at(data, "/publisher/name")
+            .or_else(|| text(data, "publisher"))
+            .unwrap_or_default(),
+        cover,
+        description: text(data, "description")
+            .or_else(|| text(data, "htmlDescriptionPlain"))
+            .or_else(|| text(data, "htmlDescription")),
+        explicit,
+        total_chapters,
+        edition: text(data, "edition"),
+        languages: data
+            .get("language")
+            .and_then(|l| text(l, "code"))
+            .into_iter()
+            .collect(),
+        is_saved: data.get("saved").and_then(Value::as_bool),
+    })
+}
+
+/// Map a `getAlbum` / `queryAlbumTracks` persisted-query response.
+#[must_use]
+pub fn map_album_details(value: &Value) -> Option<AlbumDetails> {
+    let root = value
+        .pointer("/data/albumUnion")
+        .or_else(|| value.pointer("/data/album"))
+        .or_else(|| value.pointer("/albumUnion"))?;
+    if root.is_null() || text(root, "__typename").as_deref() == Some("NotFound") {
+        return None;
+    }
+    let mut album = album_from_browse(root)?;
+    if let Some(kind) = text(root, "type") {
+        album.album_type = kind.to_ascii_lowercase();
+    }
+    if album.artists.is_empty() {
+        album.artists = artists_from_items(root.get("artists"));
+    }
+    let raw_items = entity_items(
+        root,
+        &[
+            "/tracksV2/items",
+            "/tracks/items",
+            "/items",
+            "/content/items",
+        ],
+    );
+    let mut track_list = Vec::new();
+    let mut disc_numbers = Vec::new();
+    for item in raw_items {
+        let Some(track_node) = find_entity(item, "spotify:track:", 0) else {
+            continue;
+        };
+        let mut track = track_from_internal(track_node);
+        if track.uri.is_empty() {
+            continue;
+        }
+        if track.album.uri.is_empty() {
+            track.album = TrackAlbum {
+                id: album.id.clone(),
+                uri: album.uri.clone(),
+                name: album.name.clone(),
+                cover: album.cover.clone(),
+            };
+            if track.cover.is_empty() {
+                track.cover = album.cover.clone();
+            }
+        }
+        let disc = u32_at(item, "/discNumber")
+            .or_else(|| u32_at(track_node, "/discNumber"))
+            .unwrap_or(1);
+        disc_numbers.push(disc);
+        track_list.push(track);
+    }
+    let total_duration: u64 = track_list.iter().map(|t| t.duration_ms).sum();
+    if album.duration_ms.is_none() {
+        album.duration_ms = Some(total_duration);
+    }
+    if album.track_count == 0 {
+        album.track_count = u32::try_from(track_list.len()).unwrap_or(u32::MAX);
+    }
+    let mut unique_discs = disc_numbers.clone();
+    unique_discs.sort_unstable();
+    unique_discs.dedup();
+    let discs = if unique_discs.len() > 1 {
+        Some(
+            unique_discs
+                .iter()
+                .map(|disc| TrackDisc {
+                    title: format!("Disc {disc}"),
+                    tracks: track_list
+                        .iter()
+                        .zip(disc_numbers.iter())
+                        .filter(|(_, n)| *n == disc)
+                        .map(|(track, _)| track.clone())
+                        .collect(),
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+    Some(AlbumDetails {
+        album,
+        track_list,
+        discs,
+    })
+}
+
+/// Map a `queryArtistOverview` persisted-query response.
+#[must_use]
+pub fn map_artist_details(value: &Value) -> Option<ArtistDetails> {
+    let root = value
+        .pointer("/data/artistUnion")
+        .or_else(|| value.pointer("/data/artist"))
+        .or_else(|| value.pointer("/artistUnion"))?;
+    if root.is_null() || text(root, "__typename").as_deref() == Some("NotFound") {
+        return None;
+    }
+    let mut artist = artist_from_value(root);
+    artist.followers = u64_at(root, "/stats/followers").or_else(|| u64_at(root, "/followers"));
+    artist.monthly_listeners =
+        u64_at(root, "/stats/monthlyListeners").or_else(|| u64_at(root, "/monthlyListeners"));
+    artist.bio = text_at(root, "/profile/biography/text");
+    if artist.avatar.is_empty() {
+        artist.avatar = first_image_from_paths(
+            root,
+            &[
+                "/visuals/avatarImage/sources",
+                "/visuals/avatarImage/data/sources",
+                "/headerImage/data/sources",
+            ],
+        );
+        artist.cover.clone_from(&artist.avatar);
+    }
+    let popular_tracks: Vec<Track> = root
+        .pointer("/discography/topTracks/items")
+        .and_then(Value::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(|item| find_entity(item, "spotify:track:", 0))
+                .map(track_from_internal)
+                .filter(|t| !t.uri.is_empty())
+                .collect()
+        });
+    let artist_ref = ArtistRef {
+        id: artist.id.clone(),
+        uri: artist.uri.clone(),
+        name: artist.name.clone(),
+        avatar: (!artist.avatar.is_empty()).then(|| artist.avatar.clone()),
+    };
+    let fill_artist = |mut album: Album| {
+        if album.artists.is_empty() {
+            album.artists = vec![artist_ref.clone()];
+        }
+        if album.cover.is_empty() {
+            album.cover = artist.avatar.clone();
+        }
+        album
+    };
+    let collect_group = |name: &str| -> Vec<Album> {
+        let pointer = format!("/discography/{name}/items");
+        let mut out = Vec::new();
+        if let Some(items) = root.pointer(&pointer).and_then(Value::as_array) {
+            for item in items {
+                if let Some(releases) = item.pointer("/releases/items").and_then(Value::as_array) {
+                    for release in releases {
+                        if let Some(album) = album_from_browse(release) {
+                            out.push(fill_artist(album));
+                        }
+                    }
+                } else if let Some(album) = album_from_browse(item) {
+                    out.push(fill_artist(album));
+                }
+            }
+        }
+        out
+    };
+    let mut albums = collect_group("albums");
+    let mut singles = collect_group("singles");
+    albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+    singles.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+    let mut all: Vec<Album> = albums.iter().chain(singles.iter()).cloned().collect();
+    all.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+    let latest_release = all.first().cloned();
+    Some(ArtistDetails {
+        artist,
+        popular_tracks,
+        albums,
+        singles,
+        latest_release,
+    })
+}
+
+/// Map `queryShowMetadataV2` into show details with no episode page yet.
+#[must_use]
+pub fn map_show_metadata(value: &Value) -> Option<Show> {
+    let root = value
+        .pointer("/data/podcastUnionV2")
+        .or_else(|| value.pointer("/podcastUnionV2"))?;
+    show_from_union(root)
+}
+
+/// Map one page of `queryPodcastEpisodes`.
+#[must_use]
+pub fn map_show_episodes_page(
+    value: &Value,
+    show_id: &str,
+    page_offset: u32,
+    page_limit: u32,
+) -> Option<ShowEpisodes> {
+    let root = value.pointer("/data/podcastUnionV2")?;
+    let page = root.pointer("/episodesV2").unwrap_or(root);
+    let items: Vec<Episode> = page
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(|item| find_entity(item, "spotify:episode:", 0))
+                .filter_map(episode_from_union)
+                .collect()
+        });
+    let offset = u32_at(page, "/offset").unwrap_or(page_offset);
+    let limit = u32_at(page, "/limit").unwrap_or(page_limit.max(1));
+    let total = u32_at(page, "/totalCount")
+        .unwrap_or_else(|| u32::try_from(items.len()).unwrap_or(u32::MAX));
+    let next_offset = (offset.saturating_add(limit) < total).then_some(offset + limit);
+    Some(ShowEpisodes {
+        show_id: show_id.to_string(),
+        items,
+        total,
+        offset,
+        limit,
+        next_offset,
+    })
+}
+
+/// Map `getEpisodeOrChapter` for podcast episodes.
+#[must_use]
+pub fn map_episode_details(value: &Value) -> Option<EpisodeDetails> {
+    let root = value
+        .pointer("/data/episodeUnionV2")
+        .or_else(|| value.pointer("/data/episode"))
+        .or_else(|| value.pointer("/episodeUnionV2"))?;
+    let episode = episode_from_union(root)?;
+    let show = root
+        .pointer("/podcastV2/data")
+        .or_else(|| root.get("podcast"))
+        .and_then(show_from_union);
+    Some(EpisodeDetails { episode, show })
+}
+
+/// Map `queryShowMetadataV2` audiobook metadata.
+#[must_use]
+pub fn map_audiobook_metadata(value: &Value) -> Option<Audiobook> {
+    let root = value
+        .pointer("/data/podcastUnionV2")
+        .or_else(|| value.pointer("/podcastUnionV2"))?;
+    audiobook_from_union(root)
+}
+
+/// Map `getAudiobooksMetadata` for one audiobook URI. The query returns a
+/// `data.podcasts` list; pick the matching URI or the first audiobook entry.
+#[must_use]
+pub fn map_audiobooks_metadata(value: &Value, uri: &str) -> Option<Audiobook> {
+    let entries = value
+        .pointer("/data/podcasts")
+        .or_else(|| value.get("podcasts"))
+        .and_then(Value::as_array);
+    if let Some(entries) = entries {
+        let mut first = None;
+        for entry in entries {
+            let data = entry.get("data").unwrap_or(entry);
+            if let Some(book) = audiobook_from_union(data) {
+                if book.uri == uri {
+                    return Some(book);
+                }
+                if first.is_none() {
+                    first = Some(book);
+                }
+            }
+        }
+        if first.is_some() {
+            return first;
+        }
+    }
+    map_audiobook_metadata(value)
+}
+
+/// Map one page of `queryBookChapters`.
+#[must_use]
+pub fn map_chapter_page(
+    value: &Value,
+    audiobook_id: &str,
+    page_offset: u32,
+    page_limit: u32,
+) -> Option<ChapterPage> {
+    let root = value.pointer("/data/podcastUnionV2")?;
+    let page = root.pointer("/chaptersV2").unwrap_or(root);
+    let items: Vec<Chapter> = page
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or_default(|items| {
+            items
+                .iter()
+                .filter_map(|item| find_entity(item, "spotify:chapter:", 0))
+                .filter_map(chapter_from_union)
+                .collect()
+        });
+    let offset = u32_at(page, "/offset").unwrap_or(page_offset);
+    let limit = u32_at(page, "/limit").unwrap_or(page_limit.max(1));
+    let total = u32_at(page, "/totalCount")
+        .unwrap_or_else(|| u32::try_from(items.len()).unwrap_or(u32::MAX));
+    let next_offset = (offset.saturating_add(limit) < total).then_some(offset + limit);
+    Some(ChapterPage {
+        audiobook_id: audiobook_id.to_string(),
+        items,
+        total,
+        offset,
+        limit,
+        next_offset,
+    })
+}
+
+/// Map a `getEpisodeOrChapter` response for an audiobook chapter.
+#[must_use]
+pub fn map_chapter_details(value: &Value) -> Option<Chapter> {
+    let root = value
+        .pointer("/data/episodeUnionV2")
+        .or_else(|| value.pointer("/episodeUnionV2"))?;
+    chapter_from_union(root)
+}
+
+/// Map a collection shows payload to shows.
+#[must_use]
+pub fn map_collection_shows(value: &Value) -> Vec<Show> {
+    let mut out = Vec::new();
+    let items = entity_items(
+        value,
+        &["/items", "/shows/items", "/data/items", "/data/shows/items"],
+    );
+    for item in items {
+        let data = find_entity(item, "spotify:show:", 0).unwrap_or(item);
+        if let Some(show) = show_from_union(data) {
+            out.push(show);
+        }
+    }
+    out
+}
+
+/// Map a collection audiobooks payload to audiobooks.
+#[must_use]
+pub fn map_collection_audiobooks(value: &Value) -> Vec<Audiobook> {
+    let mut out = Vec::new();
+    let items = entity_items(
+        value,
+        &[
+            "/items",
+            "/audiobooks/items",
+            "/data/items",
+            "/data/audiobooks/items",
+        ],
+    );
+    for item in items {
+        let data = find_entity(item, "spotify:audiobook:", 0).unwrap_or(item);
+        if let Some(book) = audiobook_from_union(data) {
+            out.push(book);
+        }
+    }
+    out
+}
+
+/// Extract playlist item UIDs from a raw `fetchPlaylist` response by index.
+#[must_use]
+pub fn playlist_item_uids(value: &Value) -> Vec<String> {
+    let root = value
+        .pointer("/data/playlistV2")
+        .or_else(|| value.pointer("/data/playlist"))
+        .or_else(|| value.pointer("/playlistV2"));
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    let items = entity_items(
+        root,
+        &[
+            "/content/items",
+            "/tracks/items",
+            "/items",
+            "/content/items/items",
+        ],
+    );
+    items
+        .into_iter()
+        .map(|item| {
+            let data = unwrap_item_data(item);
+            if text(data, "__typename").as_deref() == Some("NotFound") {
+                return String::new();
+            }
+            text(item, "uid")
+                .or_else(|| text(data, "uid"))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// Map `fetchEntitiesForRecentlyPlayed` lookup entries to optional tracks.
+#[must_use]
+pub fn map_lookup_tracks(value: &Value) -> Vec<Option<Track>> {
+    value
+        .pointer("/data/lookup")
+        .and_then(Value::as_array)
+        .map_or_default(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    let typename = text(entry, "__typename").unwrap_or_default();
+                    if typename == "UnknownTypeWrapper"
+                        || typename == "PreReleaseResponseWrapper"
+                        || typename == "AuthorResponseWrapper"
+                    {
+                        return None;
+                    }
+                    let data = entry.get("data").unwrap_or(entry);
+                    if text(data, "__typename").as_deref() == Some("Track")
+                        || text(data, "uri").is_some_and(|u| u.starts_with("spotify:track:"))
+                    {
+                        let track = track_from_internal(data);
+                        return (!track.uri.is_empty()).then_some(track);
+                    }
+                    None
+                })
+                .collect()
+        })
 }
 
 #[cfg(test)]

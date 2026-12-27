@@ -6,18 +6,19 @@ mod support;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use spline_core::backend::real::RealBackend;
-use spline_core::backend::Backend;
+use spline_core::backend::{Backend, BackendResult};
 use spline_core::models::*;
 use spline_core::spotify::auth::{TOKEN_STORE_KEY, WEB_TOKEN_STORE_KEY};
 use spline_core::spotify::error::SpotifyError;
-use spline_core::spotify::http::RateLimitGate;
+use spline_core::spotify::http::{RateLimitGate, RateLimitPolicy};
 use spline_core::spotify::internal::{
     derive_totp_key, extract_main_bundle_url, parse_bundle_secrets, totp_code, InternalClient,
-    InternalEndpoints, WebToken, WEB_COOKIE_KEY,
+    InternalEndpoints, InternalRateLimitGates, SessionTokenProvider, SessionTokens, WebToken,
+    WEB_COOKIE_KEY,
 };
 use spline_core::spotify::internal_api::*;
 use spline_core::spotify::internal_pq::{
@@ -597,6 +598,7 @@ fn totp_helpers_match_captured_fragment() {
         client_id: "web-client".into(),
         expires_at_ms: 123,
         is_anonymous: true,
+        client_token: None,
     };
     let debug = format!("{token:?}");
     assert!(!debug.contains("secret-access-token"));
@@ -661,7 +663,7 @@ fn internal_test_server() -> (TestServer, ServerState) {
                             200,
                             json!({
                                 "accessToken": "user-token-456",
-                                "clientId": "web-client",
+                                "clientId": "0123456789abcdef0123456789abcdef",
                                 "accessTokenExpirationTimestampMs": expires,
                                 "isAnonymous": false
                             }),
@@ -673,7 +675,7 @@ fn internal_test_server() -> (TestServer, ServerState) {
                     200,
                     json!({
                         "accessToken": "anon-token-123",
-                        "clientId": "web-client",
+                        "clientId": "0123456789abcdef0123456789abcdef",
                         "accessTokenExpirationTimestampMs": expires,
                         "isAnonymous": true
                     }),
@@ -753,20 +755,106 @@ fn internal_test_server() -> (TestServer, ServerState) {
                         Response::json(200, fixture("account_attributes_ok.json"))
                     }
                     "home" => Response::json(200, fixture("home.json")),
-                    "fetchPlaylist" => Response::json(200, fixture("fetch_playlist.json")),
+                    "fetchPlaylist" => {
+                        if vars["uri"]
+                            .as_str()
+                            .is_some_and(|u| u == "spotify:playlist:37i9dQZF1E8NRjNUGTUFgD")
+                        {
+                            Response::json(200, fixture("radio_playlist.json"))
+                        } else {
+                            Response::json(200, fixture("fetch_playlist.json"))
+                        }
+                    }
+                    "fetchLibraryTracks" => Response::json(200, fixture("library_tracks.json")),
+                    "libraryV3" => {
+                        let filter = vars["filters"][0].as_str().unwrap_or_default();
+                        let file = match filter {
+                            "Artists" => "library_artists.json",
+                            "Podcasts & Shows" => "library_shows.json",
+                            "Audiobooks" => "library_audiobooks.json",
+                            _ => "library_albums.json",
+                        };
+                        Response::json(200, fixture(file))
+                    }
                     "getTrack" => Response::json(200, fixture("get_track.json")),
+                    "getAudiobooksMetadata" => {
+                        Response::json(200, fixture("audiobooks_metadata.json"))
+                    }
+                    "getAlbum" | "queryAlbumTracks" => Response::json(200, fixture("album.json")),
+                    "queryArtistOverview" => Response::json(200, fixture("artist_overview.json")),
+                    "queryShowMetadataV2" => {
+                        if vars["uri"]
+                            .as_str()
+                            .is_some_and(|u| u.starts_with("spotify:audiobook:"))
+                        {
+                            Response::json(200, fixture("audiobook.json"))
+                        } else {
+                            Response::json(200, fixture("show.json"))
+                        }
+                    }
+                    "queryPodcastEpisodes" => Response::json(200, fixture("show_episodes.json")),
+                    "queryBookChapters" => Response::json(200, fixture("audiobook_chapters.json")),
+                    "getEpisodeOrChapter" => {
+                        if vars["uri"]
+                            .as_str()
+                            .is_some_and(|u| u.starts_with("spotify:chapter:"))
+                        {
+                            Response::json(
+                                200,
+                                json!({"data": {"episodeUnionV2": {
+                                    "__typename": "Chapter", "id": "c1", "uri": "spotify:chapter:c1",
+                                    "name": "Chapter 1", "duration": {"totalMilliseconds": 120_000},
+                                    "audiobookV2": {"data": {"__typename": "Audiobook", "uri": "spotify:audiobook:b1", "name": "Test Book"}}
+                                }}}),
+                            )
+                        } else {
+                            Response::json(200, fixture("episode.json"))
+                        }
+                    }
+                    "fetchEntitiesForRecentlyPlayed" => {
+                        Response::json(200, fixture("lookup_tracks.json"))
+                    }
+                    "addToLibrary"
+                    | "removeFromLibrary"
+                    | "addToPlaylist"
+                    | "removeFromPlaylist"
+                    | "moveItemsInPlaylist" => Response::json(200, json!({"data": {"ok": true}})),
                     _ => Response::json(200, json!({"data": {}})),
                 }
             }
-            ("GET", "/collection/v1/tracks") => {
-                Response::json(200, fixture("collection_tracks.json"))
+            ("GET", "/connect-state/v1/cluster") => {
+                Response::json(200, fixture("cluster_empty.json"))
             }
-            ("GET", "/collection/v1/albums") => {
-                Response::json(200, fixture("collection_albums.json"))
+            ("POST", "/context-resolve/v1/autoplay") => {
+                Response::text(200, "\x0a\x10spotify:track:t1")
             }
-            ("GET", "/collection/v1/artists") => {
-                Response::json(200, fixture("collection_artists.json"))
+            ("GET", path)
+                if path.starts_with("/recently-played/v3/user/")
+                    && path.ends_with("/recently-played") =>
+            {
+                Response::json(200, fixture("recents.json"))
             }
+            ("POST", "/playlist/v2/playlist") => {
+                Response::json(200, json!({"uri": "spotify:playlist:new1"}))
+            }
+            ("POST", path)
+                if path.starts_with("/playlist/v2/playlist/") && path.ends_with("/changes") =>
+            {
+                Response::json(200, json!({"revision": "1"}))
+            }
+            ("POST", path)
+                if path.starts_with("/playlist/v2/playlist/")
+                    && path.ends_with("/register-image") =>
+            {
+                Response::json(200, json!({"picture": "pic1"}))
+            }
+            ("POST", path)
+                if path.starts_with("/playlist/v2/user/")
+                    && path.ends_with("/rootlist/changes") =>
+            {
+                Response::json(200, json!({"revision": "1"}))
+            }
+            ("POST", "/v4/playlist") => Response::json(200, json!({"uploadToken": "up1"})),
             ("GET", path)
                 if path.starts_with("/playlist/v2/user/") && path.ends_with("/rootlist") =>
             {
@@ -862,6 +950,7 @@ fn endpoints_for(base: &str, cache_dir: Option<PathBuf>) -> InternalEndpoints {
         spclient_base: base.to_string(),
         buddy_base: base.to_string(),
         clienttoken_url: format!("{base}/v1/clienttoken"),
+        image_upload_url: format!("{base}/v4/playlist"),
         cache_dir,
     }
 }
@@ -975,10 +1064,10 @@ fn user_cookie_is_stored_only_in_secret_store_and_mints_user_token() {
         )
         .unwrap_err();
     let text = err.to_string();
-    assert!(text.contains("sp_dc"), "{text}");
+    assert!(text.contains("player session"), "{text}");
     assert!(
-        text.contains("Settings > Account > Advanced account"),
-        "{text}"
+        !text.contains("oauth-fallback"),
+        "bad OAuth fallback client id must be gone: {text}"
     );
     assert!(server
         .requests()
@@ -1242,11 +1331,11 @@ fn real_backend_internal_methods_use_caches_and_route_users_search() {
     assert!(joined.joined);
     backend.blend_leave("spotify:playlist:blend123").unwrap();
 
-    // Autoplay falls back to radio because context-resolve is unhandled by the server.
+    // Autoplay uses the internal context-resolve endpoint.
     let plan = backend
         .autoplay_context("spotify:track:4cOdK2wGLETKBW3PvgPWqT")
         .unwrap();
-    assert_eq!(plan.source, "radio");
+    assert_eq!(plan.source, "context-resolve");
     assert_ne!(plan.tracks.len(), 0);
 
     // Cookie clear and logout remove the stored secret.
@@ -1448,7 +1537,7 @@ fn token_refreshes_before_expiry_and_user_token_has_get_access_token_fallback() 
                     200,
                     json!({
                         "accessToken": "short-lived",
-                        "clientId": "web-client",
+                        "clientId": "0123456789abcdef0123456789abcdef",
                         // Inside the 120 s refresh skew, so every call refreshes.
                         "accessTokenExpirationTimestampMs": now_ms() + 5_000,
                         "isAnonymous": true
@@ -1465,7 +1554,7 @@ fn token_refreshes_before_expiry_and_user_token_has_get_access_token_fallback() 
                         200,
                         json!({
                             "accessToken": "fallback-user-token",
-                            "clientId": "web-client",
+                            "clientId": "0123456789abcdef0123456789abcdef",
                             "accessTokenExpirationTimestampMs": now_ms() + 3_600_000,
                             "isAnonymous": false
                         }),
@@ -1901,9 +1990,9 @@ fn internal_web_token_routes_core_reads_without_web_api() {
         "playlist once and cached: {pathfinder_ops:?}"
     );
     assert_eq!(
-        requests
+        pathfinder_ops
             .iter()
-            .filter(|r| r.path == "/collection/v1/tracks")
+            .filter(|op| *op == "fetchLibraryTracks")
             .count(),
         1,
         "liked tracks cached"
@@ -1946,4 +2035,1112 @@ fn rejected_cookie_cooldown_prevents_token_spam() {
         .iter()
         .all(|r| r.path != "/get_access_token"));
     let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+struct FakeSessionProvider {
+    cached: Mutex<Option<SessionTokens>>,
+    next: Mutex<Vec<SessionTokens>>,
+    refreshes: AtomicUsize,
+    invalidates: AtomicUsize,
+    username: Option<String>,
+}
+
+impl FakeSessionProvider {
+    fn new(tokens: SessionTokens, next: Vec<SessionTokens>) -> Self {
+        Self {
+            cached: Mutex::new(Some(tokens)),
+            next: Mutex::new(next),
+            refreshes: AtomicUsize::new(0),
+            invalidates: AtomicUsize::new(0),
+            username: Some("alex".into()),
+        }
+    }
+}
+
+impl SessionTokenProvider for FakeSessionProvider {
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn cached(&self) -> Option<SessionTokens> {
+        self.cached.lock().unwrap().clone()
+    }
+
+    fn refresh(&self) -> Option<SessionTokens> {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+        let mut next = self.next.lock().unwrap();
+        let tokens = if next.is_empty() {
+            self.cached.lock().unwrap().clone()
+        } else {
+            Some(next.remove(0))
+        };
+        if let Some(tokens) = tokens.clone() {
+            *self.cached.lock().unwrap() = Some(tokens.clone());
+        }
+        tokens
+    }
+
+    fn invalidate(&self) {
+        self.invalidates.fetch_add(1, Ordering::SeqCst);
+        *self.cached.lock().unwrap() = None;
+    }
+
+    fn username(&self) -> Option<String> {
+        self.username.clone()
+    }
+}
+
+fn session_tokens(tag: &str) -> SessionTokens {
+    SessionTokens {
+        bearer: format!("session-bearer-{tag}"),
+        client_token: format!("session-client-{tag}"),
+        expires_at_ms: now_ms() + 3_600_000,
+    }
+}
+
+#[test]
+fn token_bridge_uses_login5_bearer_and_keymaster_client_token_without_clienttoken() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("session-bridge");
+    let store = Arc::new(MemorySecretStore::default());
+    let provider = Arc::new(FakeSessionProvider::new(session_tokens("one"), vec![]));
+    let client =
+        InternalClient::with_endpoints(endpoints_for(&base, Some(cache_dir.clone())), store)
+            .with_session_tokens(provider);
+    let value = client
+        .persisted_query("browseAll", json!({}), true)
+        .expect("session token routes pathfinder");
+    assert!(value.pointer("/data/browseStart").is_some());
+    let result = client
+        .spclient_post_json("/listening-activity/v1/feed", &[], &json!({}), true)
+        .expect("session token routes spclient");
+    assert!(result.is_object());
+
+    let requests = server.requests();
+    assert!(
+        requests.iter().all(|r| r.path != "/v1/clienttoken"
+            && r.path != "/api/token"
+            && !r.path.starts_with("/v1/")),
+        "session tokens must not mint web tokens or call clienttoken: {:?}",
+        requests.iter().map(|r| r.path.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0);
+    assert_eq!(state.clienttokens.load(Ordering::SeqCst), 0);
+    let pathfinder = requests
+        .iter()
+        .find(|r| r.path == "/pathfinder/v2/query")
+        .expect("pathfinder request");
+    assert_eq!(
+        pathfinder.header("authorization"),
+        Some("Bearer session-bearer-one")
+    );
+    assert_eq!(
+        pathfinder.header("client-token"),
+        Some("session-client-one")
+    );
+    assert!(!pathfinder
+        .header("authorization")
+        .unwrap_or_default()
+        .contains("oauth-fallback"));
+    let feed = requests
+        .iter()
+        .find(|r| r.path == "/listening-activity/v1/feed")
+        .expect("spclient request");
+    assert_eq!(
+        feed.header("authorization"),
+        Some("Bearer session-bearer-one")
+    );
+    assert_eq!(feed.header("client-token"), Some("session-client-one"));
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn session_token_401_refreshes_once_and_retries_with_new_bearer() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_handler = Arc::clone(&calls);
+    let server = TestServer::start(move |req: &Request| {
+        if req.path == "/pathfinder/v2/query" {
+            let call = calls_handler.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                return Response::json(
+                    401,
+                    json!({"error": {"status": 401, "message": "expired"}}),
+                );
+            }
+            return Response::json(200, json!({"data": {"ok": true}}));
+        }
+        Response::json(404, json!({"error": "not found"}))
+    });
+    let store = Arc::new(MemorySecretStore::default());
+    let provider = Arc::new(FakeSessionProvider::new(
+        session_tokens("one"),
+        vec![session_tokens("two")],
+    ));
+    let client = InternalClient::with_endpoints(endpoints_for(&server.base_url(), None), store)
+        .with_session_tokens(Arc::clone(&provider) as Arc<dyn SessionTokenProvider>);
+    let value = client
+        .persisted_query("searchUsers", json!({"searchTerm": "x"}), true)
+        .expect("retry after session refresh succeeds");
+    assert!(value.is_object());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(provider.invalidates.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+    let auth: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/pathfinder/v2/query")
+        .map(|r| r.header("authorization").unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        auth,
+        vec!["Bearer session-bearer-one", "Bearer session-bearer-two"]
+    );
+}
+
+#[test]
+fn bad_oauth_fallback_client_id_never_calls_clienttoken() {
+    let server =
+        TestServer::start(
+            |req: &Request| match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/") => {
+                    Response::text(200, r#"<script src="/web-player.abc123.js"></script>"#)
+                }
+                ("GET", "/web-player.abc123.js") => {
+                    Response::text(200, r#"var x={secret:"TESTSECRET",version:61};"#)
+                }
+                ("GET", "/api/server-time") => {
+                    Response::json(200, json!({"serverTime": 1_798_119_954u64}))
+                }
+                ("GET", "/api/token") => Response::json(
+                    200,
+                    json!({
+                        "accessToken": "bad-token",
+                        "clientId": "oauth-fallback",
+                        "accessTokenExpirationTimestampMs": now_ms() + 3_600_000,
+                        "isAnonymous": false
+                    }),
+                ),
+                ("POST", "/pathfinder/v2/query") => {
+                    Response::json(200, json!({"data": {"ok": true}}))
+                }
+                ("POST", "/v1/clienttoken") => {
+                    Response::json(200, json!({"granted_token": {"token": "should-not-mint"}}))
+                }
+                _ => Response::json(404, json!({"error": "not found"})),
+            },
+        );
+    let store = Arc::new(MemorySecretStore::default());
+    let client = InternalClient::with_endpoints(endpoints_for(&server.base_url(), None), store);
+    client.set_web_cookie(Some("sp_dc=cookie123")).unwrap();
+    client
+        .persisted_query("searchUsers", json!({"searchTerm": "x"}), true)
+        .expect("request continues without a bogus client-token");
+    let requests = server.requests();
+    assert!(
+        requests.iter().all(|r| r.path != "/v1/clienttoken"),
+        "bad client id must never reach clienttoken"
+    );
+    let pathfinder = requests
+        .iter()
+        .find(|r| r.path == "/pathfinder/v2/query")
+        .expect("pathfinder request");
+    assert!(
+        pathfinder.header("client-token").is_none(),
+        "no fake client-token header is sent"
+    );
+}
+
+#[test]
+fn session_token_routes_reads_details_mutations_playback_metadata_without_web_api() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("session-routing");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let provider = Arc::new(FakeSessionProvider::new(session_tokens("one"), vec![]));
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    )
+    .with_session_tokens(provider);
+    let mut cfg = test_config(&base);
+    cfg.prefer_internal_search = true;
+    let mut backend = RealBackend::with_config(cfg, Some(store))
+        .with_internal(internal)
+        .with_internal_only(true);
+
+    let profile = backend.profile().expect("profile");
+    assert_eq!(profile.name, "Alex Rivera");
+    let home = backend.home().expect("home");
+    assert_ne!(home.mixes.len(), 0);
+    let library = backend.library_result().expect("library");
+    assert_ne!(library.playlists.len(), 0);
+    let playlists = backend.library_playlists_result().expect("playlists");
+    assert_eq!(playlists[0].name, "Road Trip");
+    let albums = backend.library_albums_result().expect("albums");
+    assert_ne!(albums.len(), 0);
+    let artists = backend.library_artists_result().expect("artists");
+    assert_ne!(artists.len(), 0);
+    let search = backend
+        .search_page("creep", "songs", 0, 10)
+        .expect("search");
+    assert_eq!(search.source.as_deref(), Some("spotify-internal"));
+    assert_ne!(search.items.len(), 0);
+
+    let album = backend.get_album("a1").expect("album");
+    assert_eq!(album.album.name, "Glass Hours");
+    assert_eq!(album.track_list.len(), 1);
+    let artist = backend.get_artist("a1").expect("artist");
+    assert_eq!(artist.artist.name, "Nova Hart");
+    let track = backend
+        .get_track("t1")
+        .expect("track")
+        .expect("track present");
+    assert_eq!(track.name, "Two");
+    let show = backend.show_details("s1").expect("show");
+    assert_eq!(show.show.name, "Test Show");
+    assert_eq!(show.episodes.len(), 1);
+    let episodes = backend.show_episodes("s1", 0, 50).expect("episodes");
+    assert_eq!(episodes.items.len(), 1);
+    let episode = backend.episode("e1").expect("episode");
+    assert_eq!(episode.episode.name, "Ep 1");
+    let book = backend.audiobook("b1").expect("audiobook");
+    assert_eq!(book.name, "Test Book");
+    let book_details = backend.audiobook_details("b1").expect("audiobook details");
+    assert_eq!(book_details.chapters.len(), 1);
+    let chapters = backend.audiobook_chapters("b1", 0, 50).expect("chapters");
+    assert_eq!(chapters.items.len(), 1);
+    assert_eq!(backend.saved_shows().expect("saved shows").len(), 1);
+    assert_eq!(
+        backend.saved_audiobooks().expect("saved audiobooks").len(),
+        1
+    );
+    assert_eq!(backend.recently_played().expect("recents").len(), 1);
+    assert_eq!(backend.devices().expect("devices").len(), 0);
+
+    let queue_err = backend
+        .queue_add(track.clone(), "next")
+        .expect_err("queue add without engine must not silently succeed");
+    assert!(
+        queue_err.contains("integrated Spline player"),
+        "{queue_err}"
+    );
+    let track_arg = track.clone();
+    backend.save_track(track_arg.clone()).expect("save track");
+    backend
+        .remove_track(track_arg.clone())
+        .expect("remove track");
+    backend.set_liked(&track_arg.uri, true).expect("like");
+    backend.set_liked(&track_arg.uri, false).expect("unlike");
+    let album_arg = album.album.clone();
+    backend.save_album(album_arg.clone()).expect("save album");
+    backend.remove_album(album_arg).expect("remove album");
+    let artist_arg = artist.artist.clone();
+    backend.follow_artist(artist_arg.clone()).expect("follow");
+    backend.unfollow_artist(artist_arg).expect("unfollow");
+
+    let created = backend
+        .playlist_create("New List", Some("desc"))
+        .expect("create");
+    assert_eq!(created.uri, "spotify:playlist:new1");
+    backend
+        .playlist_update_details(
+            "new1",
+            PlaylistPatch {
+                name: Some("Renamed".into()),
+                description: Some("new desc".into()),
+            },
+        )
+        .expect("update details");
+    backend
+        .playlist_add_tracks("new1", vec![track_arg.clone()])
+        .expect("add tracks");
+    backend
+        .playlist_remove_tracks("p1", vec![1])
+        .expect("remove tracks");
+    backend.playlist_reorder("p1", 0, 1).expect("reorder");
+    backend.playlist_save("new1").expect("save playlist");
+    backend.playlist_unsave("new1").expect("unsave playlist");
+    backend
+        .playlist_set_visibility("new1", false)
+        .expect("visibility");
+    backend
+        .playlist_set_cover("new1", &[0xFF, 0xD8, 0xFF, 0xE0])
+        .expect("cover");
+    let imported = backend
+        .playlist_import("new1", "spotify:playlist:p1")
+        .expect("import");
+    assert_eq!(imported, 2);
+    backend
+        .playlist_update_details(
+            "p1",
+            PlaylistPatch {
+                name: None,
+                description: Some(String::new()),
+            },
+        )
+        .expect("clear description");
+
+    // Playback metadata never needs Web API: single-track resolve only uses cache/internal.
+    let _ = backend.play_uri("spotify:track:t1", None);
+
+    let requests = server.requests();
+    let paths: Vec<String> = requests.iter().map(|r| r.path.clone()).collect();
+    assert!(
+        paths
+            .iter()
+            .all(|path| !path.starts_with("/v1/") && path != "/api/token"),
+        "normal operation must not call api.spotify.com/v1 or open token: {paths:?}"
+    );
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0, "no web token mint");
+    assert_eq!(
+        state.clienttokens.load(Ordering::SeqCst),
+        0,
+        "no clienttoken call"
+    );
+    for path in [
+        "/pathfinder/v2/query",
+        "/connect-state/v1/cluster",
+        "/playlist/v2/playlist",
+        "/playlist/v2/playlist/new1/changes",
+        "/v4/playlist",
+    ] {
+        assert!(
+            paths.iter().any(|p| p == path),
+            "missing internal path {path} in {paths:?}"
+        );
+    }
+    assert!(
+        paths.iter().all(|path| !path.starts_with("/collection/")),
+        "collection/v1 endpoints are not current: {paths:?}"
+    );
+    let ops: Vec<String> = requests
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query")
+        .filter_map(|r| r.json()["operationName"].as_str().map(str::to_string))
+        .collect();
+    for op in [
+        "fetchLibraryTracks",
+        "libraryV3",
+        "fetchPlaylist",
+        "getTrack",
+        "getAlbum",
+        "queryArtistOverview",
+        "queryShowMetadataV2",
+        "queryPodcastEpisodes",
+        "getAudiobooksMetadata",
+        "getEpisodeOrChapter",
+        "fetchEntitiesForRecentlyPlayed",
+    ] {
+        assert!(
+            ops.iter().any(|item| item == op),
+            "missing internal operation {op} in {ops:?}"
+        );
+    }
+    assert!(paths
+        .iter()
+        .any(|p| p.starts_with("/playlist/v2/user/") && p.ends_with("/rootlist")));
+    assert!(paths
+        .iter()
+        .any(|p| p.starts_with("/playlist/v2/user/") && p.ends_with("/rootlist/changes")));
+    assert!(paths
+        .iter()
+        .any(|p| p.starts_with("/recently-played/v3/user/")));
+    let pathfinder_headers: Vec<_> = requests
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query")
+        .collect();
+    assert!(!pathfinder_headers.is_empty());
+    for req in pathfinder_headers {
+        assert_eq!(
+            req.header("authorization"),
+            Some("Bearer session-bearer-one")
+        );
+        assert_eq!(req.header("client-token"), Some("session-client-one"));
+    }
+    let spclient_reqs: Vec<_> = requests
+        .iter()
+        .filter(|r| {
+            r.path.starts_with("/playlist/v2/")
+                || r.path.starts_with("/recently-played/")
+                || r.path.starts_with("/connect-state/")
+        })
+        .collect();
+    assert!(!spclient_reqs.is_empty());
+    for req in spclient_reqs {
+        assert_eq!(
+            req.header("authorization"),
+            Some("Bearer session-bearer-one")
+        );
+        assert_eq!(req.header("client-token"), Some("session-client-one"));
+    }
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+struct DelayedSessionProvider {
+    ready: std::sync::atomic::AtomicBool,
+    tokens: Mutex<Option<SessionTokens>>,
+}
+
+impl DelayedSessionProvider {
+    fn new() -> Self {
+        Self {
+            ready: std::sync::atomic::AtomicBool::new(false),
+            tokens: Mutex::new(None),
+        }
+    }
+
+    fn start(&self, tokens: SessionTokens) {
+        *self.tokens.lock().unwrap() = Some(tokens);
+        self.ready.store(true, Ordering::SeqCst);
+    }
+}
+
+impl SessionTokenProvider for DelayedSessionProvider {
+    fn is_available(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    fn cached(&self) -> Option<SessionTokens> {
+        self.ready
+            .load(Ordering::SeqCst)
+            .then(|| self.tokens.lock().unwrap().clone())
+            .flatten()
+    }
+
+    fn refresh(&self) -> Option<SessionTokens> {
+        self.cached()
+    }
+
+    fn invalidate(&self) {
+        *self.tokens.lock().unwrap() = None;
+    }
+
+    fn username(&self) -> Option<String> {
+        Some("alex".into())
+    }
+}
+
+#[test]
+fn production_with_internal_attaches_bridge_and_disables_web_api() {
+    let (server, _state) = internal_test_server();
+    let base = server.base_url();
+    let store = Arc::new(MemorySecretStore::default());
+    let typed: Arc<dyn SecretStore> = store;
+    let mut cfg = test_config(&base);
+    cfg.enable_streaming = true;
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(temp_cache_dir("prod-wire"))),
+        typed.clone(),
+    );
+    let backend = RealBackend::with_config(cfg, Some(typed)).production_with_internal(internal);
+    assert!(!backend.web_api_allowed());
+    #[cfg(feature = "streaming")]
+    assert!(backend.has_session_source());
+    #[cfg(not(feature = "streaming"))]
+    assert!(!backend.has_session_source());
+}
+
+#[test]
+fn internal_only_radio_and_autoplay_use_session_tokens_without_web_api() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("radio-autoplay");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let provider = Arc::new(FakeSessionProvider::new(session_tokens("one"), vec![]));
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    )
+    .with_session_tokens(provider);
+    let mut cfg = test_config(&base);
+    cfg.prefer_internal_search = true;
+    let backend = RealBackend::with_config(cfg, Some(store)).production_with_internal(internal);
+    assert!(!backend.web_api_allowed());
+    assert!(backend.has_session_source());
+
+    let radio = backend
+        .radio_for_seed("spotify:track:4cOdK2wGLETKBW3PvgPWqT")
+        .expect("internal radio playlist");
+    assert_eq!(radio.playlist.name, "Radio Mix");
+    assert_eq!(radio.track_list.len(), 1);
+    let plan = backend
+        .autoplay_context("spotify:track:4cOdK2wGLETKBW3PvgPWqT")
+        .expect("internal autoplay");
+    assert_eq!(plan.source, "context-resolve");
+    assert_ne!(plan.tracks.len(), 0);
+
+    let requests = server.requests();
+    let paths: Vec<String> = requests.iter().map(|r| r.path.clone()).collect();
+    assert!(
+        paths
+            .iter()
+            .all(|path| !path.starts_with("/v1/") && path != "/api/token"),
+        "radio and autoplay must not call api.spotify.com/v1: {paths:?}"
+    );
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0);
+    assert_eq!(state.clienttokens.load(Ordering::SeqCst), 0);
+    assert!(paths.iter().any(|p| p == "/pathfinder/v2/query"));
+    assert!(paths.iter().any(|p| p == "/context-resolve/v1/autoplay"));
+    for req in requests
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query" || r.path == "/context-resolve/v1/autoplay")
+    {
+        assert_eq!(
+            req.header("authorization"),
+            Some("Bearer session-bearer-one")
+        );
+        assert_eq!(req.header("client-token"), Some("session-client-one"));
+    }
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn rate_limit_state_is_visible_and_recovers_through_backend() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_handler = Arc::clone(&calls);
+    let search_fixture = fixture("search_desktop_all.json");
+    let server = TestServer::start(move |req: &Request| {
+        if req.path == "/pathfinder/v2/query" {
+            let call = calls_handler.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                return Response::json(
+                    429,
+                    json!({"error": {"status": 429, "message": "slow down"}}),
+                )
+                .with_header("retry-after", "30");
+            }
+            return Response::json(200, search_fixture.clone());
+        }
+        Response::json(404, json!({"error": "not found"}))
+    });
+    let now_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock = Arc::clone(&now_ms);
+    let gate = RateLimitGate::with_clock(
+        RateLimitPolicy {
+            margin_secs: 0,
+            min_backoff_secs: 0,
+            max_backoff_secs: 3600,
+            jitter_ms: 0,
+        },
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let provider = Arc::new(FakeSessionProvider::new(session_tokens("one"), vec![]));
+    let internal =
+        InternalClient::with_endpoints(endpoints_for(&server.base_url(), None), store.clone())
+            .with_session_tokens(provider)
+            .with_rate_limit_gate(gate.clone());
+    let mut cfg = test_config(&server.base_url());
+    cfg.prefer_internal_search = true;
+    let backend = RealBackend::with_config(cfg, Some(store)).production_with_internal(internal);
+
+    let err = backend
+        .search_page("creep", "songs", 0, 10)
+        .expect_err("first request is rate limited");
+    assert!(err.to_lowercase().contains("rate limit"), "{err}");
+    assert!(backend.rate_limit_hold(), "internal hold is visible");
+    assert_eq!(backend.rate_limit_remaining_secs(), 30);
+    assert!(backend.rate_limit_gate().is_some_and(|gate| gate.is_hold()));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // The hold is sticky and manual retry before countdown end stays blocked.
+    backend.retry_failed();
+    let err = backend
+        .search_page("creep", "songs", 0, 10)
+        .expect_err("blocked while countdown runs");
+    assert!(err.to_lowercase().contains("rate limit"), "{err}");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "no HTTP while countdown runs"
+    );
+
+    // Countdown end still holds until retry_failed allows one probe.
+    now_ms.store(30_000, Ordering::SeqCst);
+    assert_eq!(backend.rate_limit_remaining_secs(), 0);
+    assert!(backend.rate_limit_hold(), "sticky hold remains");
+    let err = backend
+        .search_page("creep", "songs", 0, 10)
+        .expect_err("sticky hold blocks background calls");
+    assert!(err.to_lowercase().contains("rate limit"), "{err}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    backend.retry_failed();
+    let result = backend
+        .search_page("creep", "songs", 0, 10)
+        .expect("manual retry request recovers");
+    assert_eq!(result.source.as_deref(), Some("spotify-internal"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(
+        !backend.rate_limit_hold(),
+        "successful probe clears the hold"
+    );
+    assert_eq!(backend.rate_limit_remaining_secs(), 0);
+}
+
+#[test]
+fn internal_host_rate_limits_are_independent() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_handler = Arc::clone(&calls);
+    let users_fixture = fixture("search_users.json");
+    let server = TestServer::start(move |req: &Request| {
+        if req.path == "/pathfinder/v2/query" {
+            let call = calls_handler.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                return Response::json(
+                    429,
+                    json!({"error": {"status": 429, "message": "slow down"}}),
+                )
+                .with_header("retry-after", "30");
+            }
+            return Response::json(200, users_fixture.clone());
+        }
+        if req.path == "/connect-state/v1/cluster" {
+            return Response::json(200, fixture("cluster_empty.json"));
+        }
+        Response::json(404, json!({"error": "not found"}))
+    });
+    let now_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let make_gate = || {
+        let clock = Arc::clone(&now_ms);
+        RateLimitGate::with_clock(
+            RateLimitPolicy {
+                margin_secs: 0,
+                min_backoff_secs: 0,
+                max_backoff_secs: 3600,
+                jitter_ms: 0,
+            },
+            Arc::new(move || clock.load(Ordering::SeqCst)),
+        )
+    };
+    let gates = InternalRateLimitGates {
+        open: make_gate(),
+        partner: make_gate(),
+        spclient: make_gate(),
+        buddy: make_gate(),
+        clienttoken: make_gate(),
+        image_upload: make_gate(),
+    };
+    let partner = gates.partner.clone();
+    let spclient = gates.spclient.clone();
+    let store = Arc::new(MemorySecretStore::default());
+    let client = InternalClient::with_endpoints(endpoints_for(&server.base_url(), None), store)
+        .with_session_tokens(Arc::new(FakeSessionProvider::new(
+            session_tokens("one"),
+            vec![],
+        )))
+        .with_rate_limit_gates(gates);
+
+    let err = client
+        .persisted_query("searchUsers", json!({"searchTerm": "spotify"}), false)
+        .unwrap_err();
+    assert!(matches!(err, SpotifyError::RateLimited { .. }));
+    assert!(partner.is_hold());
+    assert!(!spclient.is_hold(), "partner 429 must not block spclient");
+    assert_eq!(client.rate_limit_remaining_secs(), 30);
+    assert!(client.rate_limit_hold());
+
+    // A request on another internal host still passes.
+    let cluster = client
+        .spclient_get_json("/connect-state/v1/cluster", &[], false)
+        .expect("spclient remains available during partner hold");
+    assert!(cluster.get("devices").is_some());
+
+    // Countdown end plus manual probe recovers the partner host.
+    now_ms.store(30_000, Ordering::SeqCst);
+    assert_eq!(client.begin_manual_retry_all(), 0);
+    let ok = client
+        .persisted_query("searchUsers", json!({"searchTerm": "spotify"}), false)
+        .expect("probe succeeds");
+    assert!(ok.pointer("/data/searchV2/users").is_some());
+    assert!(!partner.is_hold());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn session_source_never_falls_back_to_anonymous_token_and_status_avoids_mint() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("session-delayed");
+    let store = Arc::new(MemorySecretStore::default());
+    let provider = Arc::new(DelayedSessionProvider::new());
+    let client =
+        InternalClient::with_endpoints(endpoints_for(&base, Some(cache_dir.clone())), store)
+            .with_session_tokens(Arc::clone(&provider) as Arc<dyn SessionTokenProvider>);
+    assert_eq!(client.web_token_status(), WebTokenStatus::Missing);
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0);
+    assert_eq!(client.cached_web_token_status(), WebTokenStatus::Missing);
+
+    let err = client
+        .persisted_query("home", json!({}), false)
+        .expect_err("not-ready session must not use an anonymous token");
+    assert!(matches!(err, SpotifyError::Auth(_)), "{err:?}");
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0);
+    assert!(
+        server.requests().iter().all(|r| r.path != "/api/token"),
+        "no anonymous token mint while session bridge is starting"
+    );
+
+    provider.start(session_tokens("ready"));
+    assert_eq!(
+        client.web_token_status(),
+        WebTokenStatus::User {
+            name: Some("alex".into())
+        }
+    );
+    assert_eq!(
+        client.cached_web_token_status(),
+        WebTokenStatus::User {
+            name: Some("alex".into())
+        }
+    );
+    let value = client
+        .persisted_query("home", json!({}), false)
+        .expect("ready session token works");
+    assert!(value.pointer("/data/home").is_some());
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0);
+    assert_eq!(state.clienttokens.load(Ordering::SeqCst), 0);
+    let pathfinder = server
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/pathfinder/v2/query")
+        .expect("pathfinder request");
+    assert_eq!(
+        pathfinder.header("authorization"),
+        Some("Bearer session-bearer-ready")
+    );
+    assert_eq!(
+        pathfinder.header("client-token"),
+        Some("session-client-ready")
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn playlist_remove_and_reorder_error_when_uids_are_missing() {
+    let server = TestServer::start(|req: &Request| {
+        if req.path == "/pathfinder/v2/query"
+            && req.json()["operationName"].as_str() == Some("fetchPlaylist")
+        {
+            return Response::json(
+                200,
+                json!({"data": {"playlistV2": {
+                    "uri": "spotify:playlist:p1",
+                    "name": "No UID Playlist",
+                    "content": {
+                        "totalCount": 1,
+                        "items": [{
+                            "itemV2": {"data": {
+                                "__typename": "Track",
+                                "uri": "spotify:track:t1",
+                                "name": "One",
+                                "duration": {"totalMilliseconds": 1000}
+                            }}
+                        }]
+                    }
+                }}}),
+            );
+        }
+        Response::json(404, json!({"error": "not found"}))
+    });
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let internal =
+        InternalClient::with_endpoints(endpoints_for(&server.base_url(), None), store.clone())
+            .with_session_tokens(Arc::new(FakeSessionProvider::new(
+                session_tokens("one"),
+                vec![],
+            )));
+    let cfg = test_config(&server.base_url());
+    let mut backend = RealBackend::with_config(cfg, Some(store))
+        .with_internal(internal)
+        .with_internal_only(true);
+    let remove_err = backend
+        .playlist_remove_tracks("p1", vec![0])
+        .expect_err("missing UID must fail remove");
+    assert!(remove_err.contains("no removable UID"), "{remove_err}");
+    let reorder_err = backend
+        .playlist_reorder("p1", 0, 0)
+        .expect_err("missing UID must fail reorder");
+    assert!(reorder_err.contains("no movable UID"), "{reorder_err}");
+}
+
+#[test]
+fn internal_devices_map_connect_state_cluster() {
+    let server = TestServer::start(|req: &Request| {
+        if req.path == "/connect-state/v1/cluster" {
+            return Response::json(
+                200,
+                json!({
+                    "active_device_id": "dev1",
+                    "devices": {
+                        "dev1": {"name": "Living Room", "device_type": "SPEAKER", "volume": 32768},
+                        "dev2": {"name": "Phone", "device_type": "SMARTPHONE", "is_restricted": true}
+                    }
+                }),
+            );
+        }
+        Response::json(404, json!({"error": "not found"}))
+    });
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let internal =
+        InternalClient::with_endpoints(endpoints_for(&server.base_url(), None), store.clone())
+            .with_session_tokens(Arc::new(FakeSessionProvider::new(
+                session_tokens("one"),
+                vec![],
+            )));
+    let cfg = test_config(&server.base_url());
+    let backend = RealBackend::with_config(cfg, Some(store))
+        .with_internal(internal)
+        .with_internal_only(true);
+    let devices = backend.devices().expect("cluster devices");
+    assert_eq!(devices.len(), 2);
+    let living = devices.iter().find(|d| d.id == "dev1").expect("dev1");
+    assert_eq!(living.name, "Living Room");
+    assert_eq!(living.kind, "Speaker");
+    assert!(living.active);
+    assert_eq!(living.volume_percent, Some(50));
+    let phone = devices.iter().find(|d| d.id == "dev2").expect("dev2");
+    assert_eq!(phone.kind, "Smartphone");
+    assert!(!phone.active);
+    assert_eq!(phone.is_restricted, Some(true));
+}
+
+#[test]
+fn delayed_session_home_waits_for_bridge_instead_of_caching_anonymous() {
+    let (server, state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("delayed-home");
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let provider = Arc::new(DelayedSessionProvider::new());
+    let internal = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    )
+    .with_session_tokens(Arc::clone(&provider) as Arc<dyn SessionTokenProvider>);
+    let mut cfg = test_config(&base);
+    cfg.prefer_internal_search = true;
+    let backend = RealBackend::with_config(cfg, Some(store)).production_with_internal(internal);
+    let err = backend
+        .home()
+        .expect_err("not-ready session must not fetch anonymous home");
+    assert!(
+        err.contains("not ready") || err.contains("session"),
+        "{err}"
+    );
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0);
+    assert!(server.requests().iter().all(|r| r.path != "/api/token"));
+
+    provider.start(session_tokens("late"));
+    let home = backend.home().expect("home after session ready");
+    assert_ne!(home.shelves.len(), 0);
+    let requests = server.requests();
+    assert_eq!(state.tokens.load(Ordering::SeqCst), 0);
+    let home_req = requests
+        .iter()
+        .find(|r| {
+            r.path == "/pathfinder/v2/query" && r.json()["operationName"].as_str() == Some("home")
+        })
+        .expect("home query after session ready");
+    assert_eq!(
+        home_req.header("authorization"),
+        Some("Bearer session-bearer-late")
+    );
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[test]
+fn session_tokens_win_over_rejected_cookie_and_valid_cookie_works_alone() {
+    let (server, _state) = internal_test_server();
+    let base = server.base_url();
+    let cache_dir = temp_cache_dir("session-cookie-priority");
+    let store = Arc::new(MemorySecretStore::default());
+    let client = InternalClient::with_endpoints(
+        endpoints_for(&base, Some(cache_dir.clone())),
+        store.clone(),
+    );
+    client.set_web_cookie(Some("sp_dc=badcookie")).unwrap();
+    let err = client.user_token().expect_err("bad cookie primes cooldown");
+    assert!(err.to_string().contains("sp_dc"), "{err}");
+    let token_calls_after_bad = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/api/token" || r.path == "/get_access_token")
+        .count();
+    assert!(token_calls_after_bad >= 1, "bad cookie tried token mint");
+
+    // Attach a live session while the rejected cookie is still in cooldown.
+    let provider = Arc::new(FakeSessionProvider::new(session_tokens("live"), vec![]));
+    let client = client.with_session_tokens(provider);
+    assert_eq!(
+        client.cached_user_token().map(|t| t.access_token),
+        Some("session-bearer-live".to_string())
+    );
+    assert_eq!(
+        client.web_token_status(),
+        WebTokenStatus::User {
+            name: Some("alex".into())
+        }
+    );
+    let token = client
+        .user_token()
+        .expect("live session must work during cookie cooldown");
+    assert_eq!(token.access_token, "session-bearer-live");
+    assert_eq!(token.client_token.as_deref(), Some("session-client-live"));
+
+    let home = client
+        .persisted_query("home", json!({}), true)
+        .expect("require_user read works with live session");
+    assert!(home.pointer("/data/home").is_some());
+    let cluster = client
+        .spclient_get_json("/connect-state/v1/cluster", &[], false)
+        .expect("non-user read works with live session");
+    assert!(cluster.get("devices").is_some());
+    let token_calls = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/api/token" || r.path == "/get_access_token")
+        .count();
+    assert_eq!(
+        token_calls, token_calls_after_bad,
+        "session token must not mint the stale cookie token"
+    );
+    for req in server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query" || r.path == "/connect-state/v1/cluster")
+    {
+        assert_eq!(
+            req.header("authorization"),
+            Some("Bearer session-bearer-live")
+        );
+        assert_eq!(req.header("client-token"), Some("session-client-live"));
+    }
+
+    // Without a session source, a valid cookie is still the user token source.
+    let store2 = Arc::new(MemorySecretStore::default());
+    let cookie_only =
+        InternalClient::with_endpoints(endpoints_for(&base, Some(cache_dir.clone())), store2);
+    cookie_only.set_web_cookie(Some("sp_dc=cookie123")).unwrap();
+    let cookie_token = cookie_only
+        .user_token()
+        .expect("valid cookie works without a session");
+    assert_eq!(cookie_token.access_token, "user-token-456");
+    let home = cookie_only
+        .persisted_query("home", json!({}), true)
+        .expect("cookie user read");
+    assert!(home.pointer("/data/home").is_some());
+    let cluster = cookie_only
+        .spclient_get_json("/connect-state/v1/cluster", &[], false)
+        .expect("cookie non-user read");
+    assert!(cluster.get("devices").is_some());
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+struct FallbackProbeProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+impl SessionTokenProvider for FallbackProbeProvider {
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn cached(&self) -> Option<SessionTokens> {
+        Some(session_tokens("probe"))
+    }
+
+    fn refresh(&self) -> Option<SessionTokens> {
+        self.cached()
+    }
+
+    fn invalidate(&self) {}
+
+    fn username(&self) -> Option<String> {
+        Some("probe".into())
+    }
+
+    fn session_track(&self, _id: &str) -> Option<Track> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+
+    fn session_album_details(&self, _id: &str) -> Option<AlbumDetails> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+
+    fn session_artist_details(&self, _id: &str) -> Option<ArtistDetails> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+
+    fn session_show_details(&self, _id: &str) -> Option<ShowDetails> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+
+    fn session_episode(&self, _id: &str) -> Option<EpisodeDetails> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+
+    fn session_playlist_details(&self, _id: &str, _me_id: &str) -> Option<PlaylistDetails> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+}
+
+#[test]
+fn rate_limited_details_skip_blocking_session_fallbacks() {
+    let server = TestServer::start(|req: &Request| {
+        if req.path == "/pathfinder/v2/query" {
+            Response::json(
+                429,
+                json!({"error": {"status": 429, "message": "slow down"}}),
+            )
+            .with_header("retry-after", "30")
+        } else {
+            Response::json(200, json!({"data": {}}))
+        }
+    });
+    let store = support::memory_store_with_token(&valid_token("oauth-token", None));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(FallbackProbeProvider {
+        calls: Arc::clone(&calls),
+    });
+    let internal =
+        InternalClient::with_endpoints(endpoints_for(&server.base_url(), None), store.clone())
+            .with_session_tokens(provider)
+            .with_rate_limit_gate(RateLimitGate::new());
+    let backend = RealBackend::with_config(test_config(&server.base_url()), Some(store))
+        .with_internal(internal)
+        .with_internal_only(true);
+
+    let errors: [BackendResult<()>; 7] = [
+        backend.playlist_get("p1").map(|_| ()),
+        backend.get_track("t1").map(|_| ()),
+        backend.get_album("al1").map(|_| ()),
+        backend.get_artist("ar1").map(|_| ()),
+        backend.show_details("s1").map(|_| ()),
+        backend.show_episodes("s1", 0, 50).map(|_| ()),
+        backend.episode("e1").map(|_| ()),
+    ];
+    for result in errors {
+        let err = result.expect_err("internal 429 must stay an error");
+        assert!(err.to_lowercase().contains("rate limit"), "{err}");
+    }
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "RateLimited detail errors must not run session metadata fallbacks"
+    );
+    let pathfinder_calls = server
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/pathfinder/v2/query")
+        .count();
+    assert_eq!(
+        pathfinder_calls, 1,
+        "one 429 arms the hold; later calls stay local"
+    );
 }

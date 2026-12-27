@@ -83,6 +83,9 @@ pub struct RateLimitGate {
     state: Arc<Mutex<GateState>>,
     policy: RateLimitPolicy,
     now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// Optional child gates. A combined gate reports the strictest state of
+    /// its children and forwards manual retry probes to all of them.
+    members: Vec<RateLimitGate>,
 }
 
 impl Default for RateLimitGate {
@@ -111,7 +114,22 @@ impl RateLimitGate {
             state: Arc::new(Mutex::new(GateState::default())),
             policy,
             now_ms,
+            members: Vec::new(),
         }
+    }
+
+    /// Build a gate that aggregates several host gates. Reads report hold if
+    /// any child holds and the maximum remaining time. Manual retry probes
+    /// every child at once.
+    #[must_use]
+    pub fn combined(members: Vec<RateLimitGate>) -> Self {
+        let mut gate = Self::new();
+        gate.members = members;
+        gate
+    }
+
+    fn is_combined(&self) -> bool {
+        !self.members.is_empty()
     }
 
     /// Return the process-wide gate shared by all HTTP clients.
@@ -138,6 +156,9 @@ impl RateLimitGate {
     /// countdown reaches zero until a manual retry succeeds.
     #[must_use]
     pub fn is_hold(&self) -> bool {
+        if self.is_combined() {
+            return self.members.iter().any(Self::is_hold);
+        }
         self.lock().hold
     }
 
@@ -145,6 +166,14 @@ impl RateLimitGate {
     /// finished; zero also when no hold is active.
     #[must_use]
     pub fn remaining(&self) -> Duration {
+        if self.is_combined() {
+            return self
+                .members
+                .iter()
+                .map(Self::remaining)
+                .max()
+                .unwrap_or(Duration::ZERO);
+        }
         let state = self.lock();
         if !state.hold {
             return Duration::ZERO;
@@ -156,12 +185,28 @@ impl RateLimitGate {
     /// Whole seconds left, rounded up. Returns 0 when the countdown is done.
     #[must_use]
     pub fn retry_after_secs(&self) -> u64 {
+        if self.is_combined() {
+            return self
+                .members
+                .iter()
+                .map(Self::retry_after_secs)
+                .max()
+                .unwrap_or(0);
+        }
         ceil_secs(self.remaining().as_millis().try_into().unwrap_or(u64::MAX))
     }
 
     /// Current exponential backoff in whole seconds.
     #[must_use]
     pub fn backoff_secs(&self) -> u64 {
+        if self.is_combined() {
+            return self
+                .members
+                .iter()
+                .map(Self::backoff_secs)
+                .max()
+                .unwrap_or(0);
+        }
         ceil_secs(self.lock().backoff_ms)
     }
 
@@ -169,6 +214,14 @@ impl RateLimitGate {
     /// Returns the new wait in seconds (0 for a zero-delay test response).
     #[must_use]
     pub fn arm(&self, retry_after_secs: u64) -> u64 {
+        if self.is_combined() {
+            return self
+                .members
+                .iter()
+                .map(|gate| gate.arm(retry_after_secs))
+                .max()
+                .unwrap_or(0);
+        }
         let now = (self.now_ms)();
         let mut state = self.lock();
         if retry_after_secs == 0 && !state.hold {
@@ -206,12 +259,24 @@ impl RateLimitGate {
 
     /// Clear the hold and backoff (used by tests and explicit recovery).
     pub fn clear(&self) {
+        if self.is_combined() {
+            for gate in &self.members {
+                gate.clear();
+            }
+            return;
+        }
         *self.lock() = GateState::default();
     }
 
     /// Remember a successful non-429 response. While a probe is in flight,
     /// only a response after the old deadline clears the hold.
     pub fn record_success(&self) {
+        if self.is_combined() {
+            for gate in &self.members {
+                gate.record_success();
+            }
+            return;
+        }
         let now = (self.now_ms)();
         let mut state = self.lock();
         if state.hold && now >= state.blocked_until_ms {
@@ -222,6 +287,24 @@ impl RateLimitGate {
     /// Allow one probe after the countdown finished. While the countdown is
     /// still running this returns the remaining seconds and allows no probe.
     pub fn begin_manual_retry(&self) -> SpotifyResult<()> {
+        if self.is_combined() {
+            let mut wait = 0u64;
+            for gate in &self.members {
+                if let Err(SpotifyError::RateLimited {
+                    retry_after_secs, ..
+                }) = gate.begin_manual_retry()
+                {
+                    wait = wait.max(retry_after_secs);
+                }
+            }
+            if wait > 0 {
+                return Err(SpotifyError::RateLimited {
+                    status: 429,
+                    retry_after_secs: wait,
+                });
+            }
+            return Ok(());
+        }
         let now = (self.now_ms)();
         let mut state = self.lock();
         if !state.hold {
@@ -242,6 +325,12 @@ impl RateLimitGate {
     /// hold, including after the countdown reaches zero. One manually
     /// permitted probe is allowed to proceed.
     pub fn wait_or_rate_limited(&self) -> SpotifyResult<()> {
+        if self.is_combined() {
+            for gate in &self.members {
+                gate.wait_or_rate_limited()?;
+            }
+            return Ok(());
+        }
         let now = (self.now_ms)();
         let mut state = self.lock();
         if !state.hold {

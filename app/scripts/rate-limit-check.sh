@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Persistent rate-limit regression check: every Spotify Web API request answers
-# 429 with Retry-After: 59. Spline must fail fast, show the countdown, stay
-# sticky after it reaches 0, and make no secondary request burst over 71 seconds.
-# The UI may auto-retry once when the countdown ends (one repeat /v1/me); the
-# repeated 429 re-arms the hold and no other endpoints fire.
+# Persistent internal rate-limit regression check: every internal data request
+# answers 429 with Retry-After: 59 while token setup succeeds. Spline must fail
+# fast, show the countdown, stay sticky after it reaches 0, and make no secondary
+# request burst over 71 seconds. The UI may auto-retry once when the countdown
+# ends (one repeat pathfinder `profileAttributes`); the repeated 429 re-arms the hold and no
+# other endpoints fire. Public Web API calls must stay at zero.
 # Usage: scripts/rate-limit-check.sh [binary]
 # Optional: SPLINE_RATE_SHOT=/path/expired.png captures the expired-state screen.
 set -euo pipefail
@@ -31,12 +32,35 @@ PY
 )"
 
 python3 - "$PORT" "$TMP/requests.log" >"$TMP/server.out" 2>&1 <<'PY' &
-import json, sys
+import json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 PORT = int(sys.argv[1])
 LOGFILE = sys.argv[2]
+
+def setup_payload(path):
+    if path == "/":
+        return "<!doctype html><script src=\"/web-player.abc123.js\"></script>", "text/html"
+    if path == "/web-player.abc123.js":
+        return "var x={secret:\"TESTSECRET\",version:61};", "application/javascript"
+    if path == "/api/server-time":
+        return json.dumps({"serverTime": int(time.time())}), "application/json"
+    if path == "/api/token":
+        return json.dumps({
+            "accessToken": "rate-user-token",
+            "clientId": "0123456789abcdef0123456789abcdef",
+            "accessTokenExpirationTimestampMs": int(time.time() * 1000) + 3_600_000,
+            "isAnonymous": False,
+        }), "application/json"
+    if path == "/v1/clienttoken":
+        return json.dumps({
+            "granted_token": {
+                "token": "rate-client-token",
+                "refreshAfterTimestampMs": int(time.time() * 1000) + 3_600_000,
+            }
+        }), "application/json"
+    return None
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -52,23 +76,40 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("DELETE")
     def _handle(self, method):
         length = int(self.headers.get("content-length", "0") or "0")
-        if length:
-            self.rfile.read(length)
+        body = self.rfile.read(length) if length else b""
+        operation = ""
+        if self.path.split("?", 1)[0] == "/pathfinder/v2/query":
+            try:
+                operation = json.loads(body.decode()).get("operationName", "")
+            except Exception:
+                operation = ""
         path = urlparse(self.path).path
-        body = json.dumps({"error": {"status": 429, "message": "rate limited"}}).encode()
+        setup = setup_payload(path)
+        if setup is not None:
+            text, content_type = setup
+            status = 200
+            extra = {}
+        else:
+            text = json.dumps({"error": {"status": 429, "message": "rate limited"}})
+            content_type = "application/json"
+            status = 429
+            extra = {"retry-after": "59"}
+        data = text.encode()
         try:
-            self.send_response(429)
-            self.send_header("content-type", "application/json")
-            self.send_header("retry-after", "59")
-            self.send_header("content-length", str(len(body)))
+            self.send_response(status)
+            self.send_header("content-type", content_type)
+            for name, value in extra.items():
+                self.send_header(name, value)
+            self.send_header("content-length", str(len(data)))
             self.send_header("connection", "close")
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(data)
             self.wfile.flush()
         except BrokenPipeError:
             pass
         with open(LOGFILE, "a") as log:
-            log.write(f"{method} {path}\n")
+            suffix = f" op={operation}" if operation else ""
+            log.write(f"{status} {method} {path}{suffix}\n")
 
 class Server(ThreadingHTTPServer):
     allow_reuse_address = True
@@ -112,7 +153,12 @@ web_token = {
     "redirect_uri": "http://127.0.0.1:8989/ncspot_login",
 }
 # Legacy streaming token shape (no client_id) proves upgrade migration in the app.
-store.write_text(json.dumps({"spotify.oauth.token": json.dumps(stream_token), "spotify.web.token": json.dumps(web_token)}))
+# The sp_dc cookie lets the internal client mint a first-party user token.
+store.write_text(json.dumps({
+    "spotify.oauth.token": json.dumps(stream_token),
+    "spotify.web.token": json.dumps(web_token),
+    "spotify.web.sp_dc": "rate-cookie",
+}))
 PY
 
 SHOT="${SPLINE_RATE_SHOT:-}"
@@ -121,6 +167,8 @@ timeout 95 xvfb-run -a -s "-screen 0 1280x800x24" bash -c "
   env SPLINE_BACKEND=real SPLINE_DISABLE_NATIVE=1 SPLINE_DISABLE_EFFECTS=1 \
     SPLINE_SPOTIFY_STREAMING=0 SPLINE_SPOTIFY_STORE='$TMP/store.json' \
     SPLINE_SPOTIFY_API_BASE='http://127.0.0.1:${PORT}/v1' \
+    SPLINE_INTERNAL_BASE='http://127.0.0.1:${PORT}' \
+    SPLINE_INTERNAL_CACHE='$TMP/internal-cache' \
     SPLINE_EXIT_AFTER_MS='$RUN_MS' SPLINE_FRAME_LOG=1 \
     '$BIN' >'$TMP/app.log' 2>&1 &
   pid=\$!
@@ -152,29 +200,49 @@ if [ -z "$WARMUP_MS" ] || ! python3 -c 'import sys; sys.exit(0 if float(sys.argv
   echo "FAIL: startup warmup frame suggests a blocking call (warmup_max_ms=$WARMUP_MS)" >&2
   exit 1
 fi
-REQ_COUNT="$(wc -l <"$TMP/requests.log" 2>/dev/null || echo 0)"
-if [ "$REQ_COUNT" -lt 1 ] || [ "$REQ_COUNT" -gt 2 ]; then
-  echo "FAIL: expected 1-2 rate-limited HTTP requests over 71 s, got $REQ_COUNT" >&2
-  exit 1
-fi
-if grep -q '^GET /v1/me$' "$TMP/requests.log"; then
-  :
-else
-  echo "FAIL: Home did not try the profile/home bootstrap endpoint" >&2
-  exit 1
-fi
-if [ -n "$(grep -v '^GET /v1/me$' "$TMP/requests.log" || true)" ]; then
-  echo "FAIL: unexpected request during hold or after auto retry" >&2
-  exit 1
-fi
-if [ "$(grep -c '^GET /v1/me$' "$TMP/requests.log")" -gt 2 ]; then
-  echo "FAIL: more than one auto retry for /v1/me" >&2
-  exit 1
-fi
-for path in '/v1/me/tracks' '/v1/me/albums' '/v1/me/following' '/v1/me/shows' '/v1/me/audiobooks' '/v1/me/player' '/v1/me/player/queue'; do
-  if grep -q " ${path}$" "$TMP/requests.log"; then
-    echo "FAIL: startup fired secondary/background endpoint $path under rate limit" >&2
-    exit 1
-  fi
-done
-echo "PASS: persistent 429 with Retry-After: 59 failed fast (requests=$REQ_COUNT over 71 s, warmup_max_ms=$WARMUP_MS); hold stayed sticky, at most one auto retry when the countdown ended, no secondary requests, frames stayed under 100 ms"
+python3 - "$TMP/requests.log" <<'PY'
+import sys
+path = sys.argv[1]
+rows = []
+for line in open(path):
+    parts = line.split()
+    if len(parts) < 3:
+        continue
+    status, method, request_path = parts[0], parts[1], parts[2]
+    op = ""
+    for part in parts[3:]:
+        if part.startswith("op="):
+            op = part[3:]
+    rows.append((status, method, request_path, op))
+web_api = [
+    f"{method} {p}"
+    for status, method, p, _ in rows
+    if p.startswith("/v1/") and p != "/v1/clienttoken"
+]
+if web_api:
+    print(f"FAIL: public Web API was called under rate limit: {web_api}", file=sys.stderr)
+    sys.exit(1)
+data = [row for row in rows if row[2].startswith("/pathfinder/") or row[2].startswith("/playlist/") or row[2].startswith("/recently-played/") or row[2].startswith("/connect-state/")]
+if not data:
+    print("FAIL: Home did not try an internal data endpoint", file=sys.stderr)
+    sys.exit(1)
+if any(status != "429" for status, _, _, _ in data):
+    print(f"FAIL: internal data endpoints did not answer 429: {data}", file=sys.stderr)
+    sys.exit(1)
+unexpected = [
+    row for row in data
+    if not (
+        row[1] == "POST"
+        and row[2] == "/pathfinder/v2/query"
+        and row[3] == "profileAttributes"
+    )
+]
+if unexpected:
+    print(f"FAIL: unexpected data request during hold or after auto retry: {unexpected}", file=sys.stderr)
+    sys.exit(1)
+if len(data) < 1 or len(data) > 2:
+    print(f"FAIL: expected 1-2 internal 429 requests over 71 s, got {len(data)}: {data}", file=sys.stderr)
+    sys.exit(1)
+print(f"internal_429_requests={len(data)} pathfinder_profile_requests={sum(1 for row in data if row[3] == 'profileAttributes')}")
+PY
+echo "PASS: persistent internal 429 with Retry-After: 59 failed fast (warmup_max_ms=$WARMUP_MS); zero public Web API calls; hold stayed sticky, at most one auto retry when the countdown ended, no secondary requests, frames stayed under 100 ms"

@@ -27,11 +27,13 @@ use crate::spotify::config::SpotifyConfig;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
 use crate::spotify::http::{ApiClient, RateLimitGate};
 use crate::spotify::internal::InternalClient;
+#[cfg(feature = "streaming")]
+use crate::spotify::internal::SessionTokenProvider;
 use crate::spotify::internal_api;
 use crate::spotify::lyrics::{self, LyricsService};
 #[cfg(feature = "streaming")]
 use crate::spotify::streaming::{
-    EngineQueuePushEntry, EngineQueueSnapshot, EngineStatus, StreamingEngine,
+    EngineQueuePushEntry, EngineQueueSnapshot, EngineStatus, EngineTokenBridge, StreamingEngine,
 };
 use crate::storage::{FileSecretStore, MemorySecretStore, SecretStore};
 
@@ -199,6 +201,14 @@ struct PendingContextFallback {
     /// True after the one allowed resolved-track `PlayQueue` retry was sent.
     retrying: bool,
     /// Retry fallback resolution only after this instant (rate-limit hold).
+    resolve_after: Option<Instant>,
+}
+
+#[cfg(feature = "streaming")]
+#[derive(Clone, Debug)]
+struct PendingLikedPlay {
+    uri: String,
+    /// Retry after this instant (rate-limit hold countdown).
     resolve_after: Option<Instant>,
 }
 
@@ -391,8 +401,15 @@ pub struct RealBackend {
     state: Mutex<BackendState>,
     internal: InternalClient,
     internal_cache: Mutex<InternalCache>,
+    /// Tracks the last session-ready transition so caches clear when the live
+    /// librespot token bridge becomes available.
+    session_ready_seen: AtomicBool,
+    /// When true, never call the public Web API. Set by the production constructor.
+    internal_only: bool,
     login_task: Option<LoginTask>,
     queue_visible: AtomicBool,
+    #[cfg(feature = "streaming")]
+    token_bridge: Arc<EngineTokenBridge>,
     #[cfg(feature = "streaming")]
     engine: Option<Box<dyn EngineBackend>>,
     #[cfg(feature = "streaming")]
@@ -401,6 +418,8 @@ pub struct RealBackend {
     prewarm_attempts: u32,
     #[cfg(feature = "streaming")]
     context_fallback: Option<PendingContextFallback>,
+    #[cfg(feature = "streaming")]
+    pending_liked_play: Option<PendingLikedPlay>,
     local_audio: LocalPlayer,
 }
 
@@ -409,17 +428,58 @@ impl RealBackend {
     pub fn new() -> Self {
         let config = SpotifyConfig::from_env().normalized();
         let store: Arc<dyn SecretStore> = default_secret_store();
-        let mut backend = Self::with_config(config, Some(store));
-        let auth = Arc::clone(&backend.auth);
-        backend.internal = backend
-            .internal
-            .with_oauth_bearer(Arc::new(move || auth.streaming_access_token().ok()));
-        backend
+        let backend = Self::with_config(config, Some(store));
+        backend.finish_production_wiring()
+    }
+
+    /// Use the internal endpoints for all normal operation. Tests use this to
+    /// prove no public Web API request is sent when a session token is present.
+    #[must_use]
+    pub fn with_internal_only(mut self, internal_only: bool) -> Self {
+        self.internal_only = internal_only;
+        self
+    }
+
+    /// True when normal operation may use the public Web API. Production sets
+    /// `internal_only = true`, so this is false there.
+    #[must_use]
+    pub fn web_api_allowed(&self) -> bool {
+        !self.internal_only && !self.internal.has_session_source()
+    }
+
+    /// True when the internal client has a live session token source attached.
+    #[must_use]
+    pub fn has_session_source(&self) -> bool {
+        self.internal.has_session_source()
+    }
+
+    /// Clear personalized caches when the session bridge becomes ready.
+    fn sync_session_cache(&self) {
+        let ready = self.internal.session_ready();
+        let was_ready = self.session_ready_seen.swap(ready, Ordering::SeqCst);
+        if ready && !was_ready {
+            self.internal_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
     }
 
     /// True when user-scoped internal Spotify endpoints are available.
     fn prefer_internal(&self) -> bool {
-        self.internal.has_user_access()
+        self.sync_session_cache();
+        self.internal_only || self.internal.has_user_access() || self.internal.has_session_source()
+    }
+
+    /// Combined view over the Web API, auth, lyrics, and internal per-host gates.
+    fn combined_rate_limit_gate(&self) -> RateLimitGate {
+        let mut gates = vec![
+            self.api.rate_limit_gate(),
+            self.auth.rate_limit_gate(),
+            self.lyrics.rate_limit_gate(),
+        ];
+        gates.extend(self.internal.rate_limit_gates());
+        RateLimitGate::combined(gates)
     }
 
     /// Drop cached read data after a mutation or account change.
@@ -438,6 +498,8 @@ impl RealBackend {
         let store: Arc<dyn SecretStore> = store.unwrap_or_else(default_secret_store);
         let auth = Arc::new(AuthManager::new(config.clone(), Arc::clone(&store)));
         let api = ApiClient::new(config.clone(), Arc::clone(&auth));
+        #[cfg(feature = "streaming")]
+        let token_bridge = Arc::new(EngineTokenBridge::new());
         let internal = InternalClient::new(Arc::clone(&store));
         let lyrics = LyricsService::new(config.clone());
         let mut state = BackendState::new();
@@ -461,8 +523,12 @@ impl RealBackend {
             state: Mutex::new(state),
             internal,
             internal_cache: Mutex::new(InternalCache::default()),
+            session_ready_seen: AtomicBool::new(false),
+            internal_only: false,
             login_task: None,
             queue_visible: AtomicBool::new(true),
+            #[cfg(feature = "streaming")]
+            token_bridge,
             #[cfg(feature = "streaming")]
             engine: None,
             #[cfg(feature = "streaming")]
@@ -471,6 +537,8 @@ impl RealBackend {
             prewarm_attempts: 0,
             #[cfg(feature = "streaming")]
             context_fallback: None,
+            #[cfg(feature = "streaming")]
+            pending_liked_play: None,
             local_audio: LocalPlayer::new(),
         }
     }
@@ -485,6 +553,28 @@ impl RealBackend {
     #[must_use]
     pub fn with_internal(mut self, internal: InternalClient) -> Self {
         self.internal = internal;
+        self.session_ready_seen.store(false, Ordering::SeqCst);
+        self
+    }
+
+    /// Production-like constructor for tests: use the internal client and
+    /// attach the live session token bridge when the client has no other source.
+    #[must_use]
+    pub fn production_with_internal(mut self, internal: InternalClient) -> Self {
+        self.internal = internal;
+        self.finish_production_wiring()
+    }
+
+    fn finish_production_wiring(mut self) -> Self {
+        #[cfg(feature = "streaming")]
+        if !self.internal.has_session_source() {
+            let bridge = Arc::clone(&self.token_bridge);
+            self.internal = self
+                .internal
+                .with_session_tokens(bridge as Arc<dyn SessionTokenProvider>);
+        }
+        self.internal_only = true;
+        self.session_ready_seen.store(false, Ordering::SeqCst);
         self
     }
 
@@ -589,11 +679,22 @@ impl RealBackend {
         self.auth.has_token()
     }
 
+    fn require_authed(&self) -> SpotifyResult<()> {
+        if self.is_authed() {
+            Ok(())
+        } else {
+            Err(SpotifyError::NotConfigured(
+                "Spotify credentials are missing. Log in with Spotify first.".into(),
+            ))
+        }
+    }
+
     fn me_id(&self) -> SpotifyResult<String> {
         self.me_profile().map(|user| user.id)
     }
 
     fn me_profile(&self) -> SpotifyResult<User> {
+        self.require_authed()?;
         if let Some(user) = self.lock().me.clone() {
             return Ok(user);
         }
@@ -629,6 +730,9 @@ impl RealBackend {
                     });
                 }
                 Err(err) => {
+                    if !self.web_api_allowed() {
+                        return Err(err);
+                    }
                     eprintln!("spline: internal profile failed ({err}); using Web API");
                 }
             }
@@ -639,9 +743,31 @@ impl RealBackend {
     }
 
     fn internal_profile(&self) -> SpotifyResult<User> {
-        let profile = self
+        let profile = match self
             .internal
-            .persisted_query("profileAttributes", json!({}), true)?;
+            .persisted_query("profileAttributes", json!({}), true)
+        {
+            Ok(value) => value,
+            Err(err) => {
+                if let Some(username) = self.internal.session_username() {
+                    if let Ok(public) = self.fetch_internal_profile_json(&username) {
+                        let info = internal_api::map_account_info(None, None, Some(&public));
+                        return Ok(User {
+                            id: info.id,
+                            uri: info.uri,
+                            name: info.name,
+                            avatar: info.avatar,
+                            bio: None,
+                            followers: info.followers,
+                            product: info.product,
+                            top_artists: None,
+                            top_tracks: None,
+                        });
+                    }
+                }
+                return Err(err);
+            }
+        };
         let account = self
             .internal
             .persisted_query("accountAttributes", json!({}), true)
@@ -706,6 +832,7 @@ impl RealBackend {
         let cache = cache_path.as_deref().map(PathBuf::from);
         let config = self.config.clone();
         let auth = Arc::clone(&self.auth);
+        let bridge = Arc::clone(&self.token_bridge);
         let (tx, rx) = std::sync::mpsc::channel();
         eprintln!(
             "spline: playback: prewarming engine in background (cache={})",
@@ -715,8 +842,14 @@ impl RealBackend {
             .name("spline-engine-prewarm".into())
             .spawn(move || {
                 let started = Instant::now();
-                let result = StreamingEngine::start(&config, &auth, &settings, cache)
-                    .map_err(|err| err.to_string());
+                let result = StreamingEngine::start_with_bridge(
+                    &config,
+                    &auth,
+                    &settings,
+                    cache,
+                    Some(Arc::clone(&bridge)),
+                )
+                .map_err(|err| err.to_string());
                 match &result {
                     Ok(_) => eprintln!(
                         "spline: playback: prewarm finished in {} ms",
@@ -820,6 +953,7 @@ impl RealBackend {
         self.engine_warmer = None;
         self.prewarm_attempts = 0;
         self.context_fallback = None;
+        self.pending_liked_play = None;
     }
 
     #[cfg_attr(
@@ -849,7 +983,13 @@ impl RealBackend {
                     cache.is_some()
                 );
                 let started = Instant::now();
-                match StreamingEngine::start(&self.config, &self.auth, &settings, cache) {
+                match StreamingEngine::start_with_bridge(
+                    &self.config,
+                    &self.auth,
+                    &settings,
+                    cache,
+                    Some(Arc::clone(&self.token_bridge)),
+                ) {
                     Ok(engine) => {
                         eprintln!(
                             "spline: playback: local streaming engine ready in {} ms",
@@ -881,6 +1021,7 @@ impl RealBackend {
         #[cfg(feature = "streaming")]
         {
             self.context_fallback = None;
+            self.pending_liked_play = None;
             if let Some(mut engine) = self.engine.take() {
                 eprintln!("spline: playback: shutting down local engine");
                 engine.shutdown();
@@ -889,6 +1030,10 @@ impl RealBackend {
     }
 
     fn poll_player(&self, force: bool) -> SpotifyResult<bool> {
+        if !self.web_api_allowed() {
+            // Production uses the local engine and internal metadata only.
+            return Ok(false);
+        }
         if !self.is_authed() || self.api.rate_limit_gate().is_hold() {
             return Ok(false);
         }
@@ -1016,25 +1161,18 @@ impl RealBackend {
     }
 
     fn track_by_id(&self, id: &str) -> SpotifyResult<Option<Track>> {
+        self.require_authed()?;
         if self.prefer_internal() {
-            return self.internal_or_web("track", self.internal_track(id), || {
-                self.api.track(bare_id(id, "track"))
-            });
+            return self.internal_track(id);
         }
         self.api.track(bare_id(id, "track"))
     }
 
     fn playlist_details_data(&self, id: &str) -> SpotifyResult<PlaylistDetails> {
+        self.require_authed()?;
         let playlist_id = bare_id(id, "playlist");
         if self.prefer_internal() {
-            return self.internal_or_web(
-                "playlist details",
-                self.internal_playlist_details(playlist_id),
-                || {
-                    let me = self.me_id().ok();
-                    self.api.playlist_get(playlist_id, me.as_deref())
-                },
-            );
+            return self.internal_playlist_details(playlist_id);
         }
         let me = self.me_id().ok();
         self.api.playlist_get(playlist_id, me.as_deref())
@@ -1052,6 +1190,27 @@ impl RealBackend {
                     return Some(track.name);
                 }
             }
+            if let Some(id) = uri.strip_prefix("spotify:album:") {
+                if let Ok(details) = self.internal_album_details(id) {
+                    return Some(details.album.name);
+                }
+            }
+            if let Some(id) = uri.strip_prefix("spotify:artist:") {
+                if let Ok(details) = self.internal_artist_details(id) {
+                    return Some(details.artist.name);
+                }
+            }
+            if let Some(id) = uri.strip_prefix("spotify:show:") {
+                if let Ok(show) = self.internal_show_metadata(id) {
+                    return Some(show.name);
+                }
+            }
+            if let Some(id) = uri.strip_prefix("spotify:audiobook:") {
+                if let Ok(book) = self.internal_audiobook(id) {
+                    return Some(book.name);
+                }
+            }
+            return None;
         }
         self.api.context_name(uri)
     }
@@ -1062,11 +1221,12 @@ impl RealBackend {
             return self.track_by_id(id).ok().flatten();
         }
         if let Some(id) = uri.strip_prefix("spotify:episode:") {
-            return self
-                .api
-                .episode(id)
-                .ok()
-                .map(|details| episode_to_track(&details.episode));
+            let details = if self.prefer_internal() {
+                self.internal_episode(id).ok()
+            } else {
+                self.api.episode(id).ok()
+            };
+            return details.map(|details| episode_to_track(&details.episode));
         }
         None
     }
@@ -1078,7 +1238,11 @@ impl RealBackend {
     }
 
     fn refresh_queue(&self, force: bool) -> SpotifyResult<bool> {
-        if !self.is_authed() || self.api.rate_limit_gate().is_hold() {
+        if !self.web_api_allowed() {
+            if !self.is_authed() || self.internal.spclient_gate().is_hold() {
+                return Ok(false);
+            }
+        } else if !self.is_authed() || self.api.rate_limit_gate().is_hold() {
             return Ok(false);
         }
         if !force {
@@ -1088,7 +1252,30 @@ impl RealBackend {
             }
         }
         self.lock().last_queue_poll = Some(Instant::now());
-        let (current, next) = self.api.queue()?;
+        let (current, next) = if self.web_api_allowed() {
+            self.api.queue()?
+        } else {
+            #[cfg(feature = "streaming")]
+            {
+                let Some(snapshot) = self.engine_queue_snapshot() else {
+                    return Ok(false);
+                };
+                let current = snapshot
+                    .current
+                    .as_ref()
+                    .and_then(|entry| self.resolve_engine_track(&entry.uri));
+                let next = snapshot
+                    .next
+                    .iter()
+                    .filter_map(|entry| self.resolve_engine_track(&entry.uri))
+                    .collect();
+                (current, next)
+            }
+            #[cfg(not(feature = "streaming"))]
+            {
+                return Ok(false);
+            }
+        };
         let (context_name, context_uri) = {
             let st = self.lock();
             st.player
@@ -1446,11 +1633,10 @@ impl RealBackend {
             return false;
         }
         let (enabled, seeded, next_empty, last_uri) = {
-            let mut st = self.lock();
+            let st = self.lock();
             if st.autoplay_handled_seq == status.seq {
                 return false;
             }
-            st.autoplay_handled_seq = status.seq;
             let last_uri = st
                 .queue_overlay
                 .current
@@ -1470,6 +1656,12 @@ impl RealBackend {
         let Some(last_uri) = last_uri else {
             return false;
         };
+        // Tick must never mint a cookie token with synchronous HTTP. Wait for
+        // a cached session/cookie token; the next tick retries when ready.
+        if self.internal.cached_user_token().is_none() {
+            return false;
+        }
+        self.lock().autoplay_handled_seq = status.seq;
         let Ok(plan) = self.autoplay_context(&last_uri) else {
             return false;
         };
@@ -1576,7 +1768,7 @@ impl RealBackend {
         offset: u32,
         limit: u32,
     ) -> BackendResult<SearchResultSet> {
-        let require_user = self.internal.has_web_cookie();
+        let require_user = self.internal.has_user_access();
         map_err(self.search_internal(query, "tracks", offset, limit, require_user))
     }
 
@@ -1647,21 +1839,20 @@ impl RealBackend {
 
     fn internal_saved_tracks(&self) -> SpotifyResult<Vec<Track>> {
         let mut all = Vec::new();
-        for page in 0..10u32 {
+        for page in 0..50u32 {
             let offset = page * 100;
-            let value = self.internal.spclient_get_json(
-                "/collection/v1/tracks",
-                &[
-                    ("market", "from_token".into()),
-                    ("limit", "100".into()),
-                    ("offset", offset.to_string()),
-                ],
+            let value = self.internal.persisted_query(
+                "fetchLibraryTracks",
+                json!({"offset": offset, "limit": 100}),
                 true,
             )?;
             let items = internal_api::map_collection_tracks(&value);
             let count = items.len();
+            let total = value
+                .pointer("/data/me/library/tracks/totalCount")
+                .and_then(Value::as_u64);
             all.extend(items);
-            if count < 100 {
+            if count < 100 || total.is_some_and(|total| all.len() as u64 >= total) {
                 break;
             }
         }
@@ -1682,33 +1873,51 @@ impl RealBackend {
         Ok(internal_api::map_rootlist_playlists(&value, me_id))
     }
 
+    fn fetch_library_v3_pages<T>(
+        &self,
+        filter: &str,
+        map: impl Fn(&Value) -> Vec<T>,
+    ) -> SpotifyResult<Vec<T>> {
+        let mut all = Vec::new();
+        for page in 0..50u32 {
+            let offset = page * 100;
+            let value = self.internal.persisted_query(
+                "libraryV3",
+                json!({
+                    "filters": [filter],
+                    "order": null,
+                    "textFilter": null,
+                    "features": [],
+                    "limit": 100,
+                    "offset": offset,
+                    "flatten": false,
+                    "expandedFolders": null,
+                    "folderUri": null,
+                    "includeFoldersWhenFlattening": true
+                }),
+                true,
+            )?;
+            let items = map(&value);
+            let count = items.len();
+            let total = value
+                .pointer("/data/me/libraryV3/totalCount")
+                .and_then(Value::as_u64);
+            all.extend(items);
+            if count < 100 || total.is_some_and(|total| all.len() as u64 >= total) {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
     fn internal_saved_albums(&self) -> SpotifyResult<Vec<Album>> {
-        let value = self.internal.spclient_get_json(
-            "/collection/v1/albums",
-            &[
-                ("market", "from_token".into()),
-                ("limit", "100".into()),
-                ("offset", "0".into()),
-            ],
-            true,
-        )?;
-        Ok(internal_api::map_collection_albums(&value))
+        self.fetch_library_v3_pages("Albums", internal_api::map_library_v3_albums)
     }
 
     fn internal_followed_artists(&self) -> SpotifyResult<Vec<Artist>> {
-        let value = self.internal.spclient_get_json(
-            "/collection/v1/artists",
-            &[
-                ("market", "from_token".into()),
-                ("limit", "100".into()),
-                ("offset", "0".into()),
-            ],
-            true,
-        )?;
-        Ok(internal_api::map_collection_artists(&value))
+        self.fetch_library_v3_pages("Artists", internal_api::map_library_v3_artists)
     }
 
-    #[allow(clippy::unused_self)]
     fn internal_or_web<T>(
         &self,
         label: &str,
@@ -1725,6 +1934,10 @@ impl RealBackend {
                 retry_after_secs,
             }),
             Err(err) => {
+                if !self.web_api_allowed() {
+                    eprintln!("spline: internal {label} failed ({err}); Web API fallback disabled");
+                    return Err(err);
+                }
                 eprintln!("spline: internal {label} failed ({err}); using Web API fallback");
                 web()
             }
@@ -1745,14 +1958,29 @@ impl RealBackend {
             if let Some(tracks) = self.cached_liked_tracks() {
                 return Ok(tracks);
             }
+            let stale = self
+                .internal_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .liked_tracks
+                .as_ref()
+                .map(|(_, tracks)| tracks.clone());
             let result = self.internal_or_web("liked songs", self.internal_saved_tracks(), || {
                 self.api.saved_tracks()
             });
-            if let Ok(tracks) = &result {
-                self.internal_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .liked_tracks = Some((Instant::now(), tracks.clone()));
+            match &result {
+                Ok(tracks) => {
+                    self.internal_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .liked_tracks = Some((Instant::now(), tracks.clone()));
+                }
+                Err(SpotifyError::RateLimited { .. }) => {
+                    if let Some(stale) = stale {
+                        return Ok(stale);
+                    }
+                }
+                Err(_) => {}
             }
             return result;
         }
@@ -1772,14 +2000,29 @@ impl RealBackend {
                     return Ok(list);
                 }
             }
+            let stale = self
+                .internal_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .library_playlists
+                .as_ref()
+                .map(|(_, list)| list.clone());
             let result = self.internal_or_web("playlists", self.internal_playlists(me_id), || {
                 self.api.playlists(me_id)
             });
-            if let Ok(list) = &result {
-                self.internal_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .library_playlists = Some((Instant::now(), list.clone()));
+            match &result {
+                Ok(list) => {
+                    self.internal_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .library_playlists = Some((Instant::now(), list.clone()));
+                }
+                Err(SpotifyError::RateLimited { .. }) => {
+                    if let Some(stale) = stale {
+                        return Ok(stale);
+                    }
+                }
+                Err(_) => {}
             }
             return result;
         }
@@ -1799,14 +2042,29 @@ impl RealBackend {
                     return Ok(list);
                 }
             }
+            let stale = self
+                .internal_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .library_albums
+                .as_ref()
+                .map(|(_, list)| list.clone());
             let result = self.internal_or_web("saved albums", self.internal_saved_albums(), || {
                 self.api.saved_albums()
             });
-            if let Ok(list) = &result {
-                self.internal_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .library_albums = Some((Instant::now(), list.clone()));
+            match &result {
+                Ok(list) => {
+                    self.internal_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .library_albums = Some((Instant::now(), list.clone()));
+                }
+                Err(SpotifyError::RateLimited { .. }) => {
+                    if let Some(stale) = stale {
+                        return Ok(stale);
+                    }
+                }
+                Err(_) => {}
             }
             return result;
         }
@@ -1826,15 +2084,30 @@ impl RealBackend {
                     return Ok(list);
                 }
             }
+            let stale = self
+                .internal_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .library_artists
+                .as_ref()
+                .map(|(_, list)| list.clone());
             let result =
                 self.internal_or_web("followed artists", self.internal_followed_artists(), || {
                     self.api.followed_artists()
                 });
-            if let Ok(list) = &result {
-                self.internal_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .library_artists = Some((Instant::now(), list.clone()));
+            match &result {
+                Ok(list) => {
+                    self.internal_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .library_artists = Some((Instant::now(), list.clone()));
+                }
+                Err(SpotifyError::RateLimited { .. }) => {
+                    if let Some(stale) = stale {
+                        return Ok(stale);
+                    }
+                }
+                Err(_) => {}
             }
             return result;
         }
@@ -1873,20 +2146,42 @@ impl RealBackend {
                 return Ok(details);
             }
         }
-        let value = self.internal.persisted_query(
-            "fetchPlaylist",
-            json!({
-                "uri": uri,
-                "offset": 0,
-                "limit": 100,
-                "enableWatchFeedEntrypoint": false,
-                "includeEpisodeContentRatingsV2": true
-            }),
-            self.internal.has_user_access(),
-        )?;
         let me_id = self.me_id().unwrap_or_default();
-        let details = internal_api::map_playlist_details(&value, playlist_id, &me_id)
-            .ok_or_else(|| SpotifyError::Parse("internal playlist details are empty".into()))?;
+        let value = match self.internal_playlist_raw(playlist_id) {
+            Ok(value) => value,
+            Err(err) => {
+                if internal_fallback_allowed(&err) {
+                    if let Some(provider) = self.internal.session_provider() {
+                        if let Some(details) =
+                            provider.session_playlist_details(playlist_id, &me_id)
+                        {
+                            self.internal_cache
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .playlist_details
+                                .insert(uri.clone(), (Instant::now(), details.clone()));
+                            return Ok(details);
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
+        let Some(details) = internal_api::map_playlist_details(&value, playlist_id, &me_id) else {
+            if let Some(provider) = self.internal.session_provider() {
+                if let Some(details) = provider.session_playlist_details(playlist_id, &me_id) {
+                    self.internal_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .playlist_details
+                        .insert(uri, (Instant::now(), details.clone()));
+                    return Ok(details);
+                }
+            }
+            return Err(SpotifyError::Parse(
+                "internal playlist details are empty".into(),
+            ));
+        };
         self.internal_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1910,7 +2205,7 @@ impl RealBackend {
                 return Ok(track);
             }
         }
-        let value = self.internal.persisted_query(
+        let value = match self.internal.persisted_query(
             "getTrack",
             json!({
                 "uri": uri,
@@ -1918,7 +2213,24 @@ impl RealBackend {
                 "includeMusicVideoPreviews": false
             }),
             self.internal.has_user_access(),
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(err) => {
+                if internal_fallback_allowed(&err) {
+                    if let Some(provider) = self.internal.session_provider() {
+                        if let Some(track) = provider.session_track(track_id) {
+                            self.internal_cache
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .tracks
+                                .insert(uri, (Instant::now(), Some(track.clone())));
+                            return Ok(Some(track));
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
         let track = internal_api::map_track_details(&value);
         self.internal_cache
             .lock()
@@ -1926,6 +2238,795 @@ impl RealBackend {
             .tracks
             .insert(uri, (Instant::now(), track.clone()));
         Ok(track)
+    }
+
+    fn internal_album_details(&self, id: &str) -> SpotifyResult<AlbumDetails> {
+        let album_id = bare_id(id, "album");
+        let uri = format!("spotify:album:{album_id}");
+        let result = self.internal.persisted_query(
+            "getAlbum",
+            json!({"uri": uri, "locale": "", "offset": 0, "limit": 50}),
+            self.internal.has_user_access(),
+        );
+        match result {
+            Ok(value) => {
+                if let Some(details) = internal_api::map_album_details(&value) {
+                    return Ok(details);
+                }
+                if let Some(provider) = self.internal.session_provider() {
+                    if let Some(details) = provider.session_album_details(album_id) {
+                        return Ok(details);
+                    }
+                }
+                Err(SpotifyError::Parse(
+                    "internal album details are empty".into(),
+                ))
+            }
+            Err(err) => {
+                if internal_fallback_allowed(&err) {
+                    if let Some(provider) = self.internal.session_provider() {
+                        if let Some(details) = provider.session_album_details(album_id) {
+                            return Ok(details);
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn internal_artist_details(&self, id: &str) -> SpotifyResult<ArtistDetails> {
+        let artist_id = bare_id(id, "artist");
+        let uri = format!("spotify:artist:{artist_id}");
+        let result = self.internal.persisted_query(
+            "queryArtistOverview",
+            json!({
+                "uri": uri,
+                "locale": "",
+                "preReleaseV2": false,
+                "includeMusicVideoPreviews": false
+            }),
+            self.internal.has_user_access(),
+        );
+        match result {
+            Ok(value) => {
+                if let Some(details) = internal_api::map_artist_details(&value) {
+                    return Ok(details);
+                }
+                if let Some(provider) = self.internal.session_provider() {
+                    if let Some(details) = provider.session_artist_details(artist_id) {
+                        return Ok(details);
+                    }
+                }
+                Err(SpotifyError::Parse(
+                    "internal artist details are empty".into(),
+                ))
+            }
+            Err(err) => {
+                if internal_fallback_allowed(&err) {
+                    if let Some(provider) = self.internal.session_provider() {
+                        if let Some(details) = provider.session_artist_details(artist_id) {
+                            return Ok(details);
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn internal_show_metadata(&self, id: &str) -> SpotifyResult<Show> {
+        let show_id = bare_id(id, "show");
+        let uri = format!("spotify:show:{show_id}");
+        let result = self.internal.persisted_query(
+            "queryShowMetadataV2",
+            json!({
+                "uri": uri,
+                "includeContentCapabilityTrait": false,
+                "includeEpisodeContentRatingsV2": true
+            }),
+            self.internal.has_user_access(),
+        );
+        match result {
+            Ok(value) => internal_api::map_show_metadata(&value)
+                .ok_or_else(|| SpotifyError::Parse("internal show metadata is empty".into())),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn internal_show_episodes(
+        &self,
+        id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> SpotifyResult<ShowEpisodes> {
+        let show_id = bare_id(id, "show");
+        let effective = limit.clamp(1, 50);
+        let uri = format!("spotify:show:{show_id}");
+        let result = self.internal.persisted_query(
+            "queryPodcastEpisodes",
+            json!({
+                "uri": uri,
+                "offset": offset,
+                "limit": effective,
+                "includeEpisodeContentRatingsV2": true
+            }),
+            self.internal.has_user_access(),
+        );
+        match result {
+            Ok(value) => internal_api::map_show_episodes_page(&value, show_id, offset, effective)
+                .ok_or_else(|| SpotifyError::Parse("internal show episodes are empty".into())),
+            Err(err) => {
+                if internal_fallback_allowed(&err) {
+                    if let Some(provider) = self.internal.session_provider() {
+                        if let Some(details) = provider.session_show_details(show_id) {
+                            let start = offset as usize;
+                            let end = start.saturating_add(effective as usize);
+                            let items = details
+                                .episodes
+                                .into_iter()
+                                .skip(start)
+                                .take(end.saturating_sub(start))
+                                .collect();
+                            let total = details.total_episodes;
+                            let next_offset =
+                                (offset + effective < total).then_some(offset + effective);
+                            return Ok(ShowEpisodes {
+                                show_id: show_id.to_string(),
+                                items,
+                                total,
+                                offset,
+                                limit: effective,
+                                next_offset,
+                            });
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn internal_show_details(&self, id: &str) -> SpotifyResult<ShowDetails> {
+        let show_id = bare_id(id, "show");
+        let show = match self.internal_show_metadata(show_id) {
+            Ok(show) => show,
+            Err(err) => {
+                if internal_fallback_allowed(&err) {
+                    if let Some(provider) = self.internal.session_provider() {
+                        if let Some(details) = provider.session_show_details(show_id) {
+                            return Ok(details);
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
+        let page = match self.internal_show_episodes(show_id, 0, 50) {
+            Ok(page) => page,
+            Err(err) => {
+                if internal_fallback_allowed(&err) {
+                    if let Some(provider) = self.internal.session_provider() {
+                        if let Some(details) = provider.session_show_details(show_id) {
+                            return Ok(details);
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
+        Ok(ShowDetails {
+            show: Show {
+                total_episodes: page.total,
+                ..show
+            },
+            episodes: page.items,
+            total_episodes: page.total,
+            offset: page.offset,
+            limit: page.limit,
+            next_offset: page.next_offset,
+            saved: None,
+        })
+    }
+
+    fn internal_episode(&self, id: &str) -> SpotifyResult<EpisodeDetails> {
+        let episode_id = bare_id(id, "episode");
+        let uri = format!("spotify:episode:{episode_id}");
+        let result = self.internal.persisted_query(
+            "getEpisodeOrChapter",
+            json!({"uri": uri, "includeEpisodeContentRatingsV2": true}),
+            self.internal.has_user_access(),
+        );
+        match result {
+            Ok(value) => {
+                if let Some(details) = internal_api::map_episode_details(&value) {
+                    return Ok(details);
+                }
+                if let Some(provider) = self.internal.session_provider() {
+                    if let Some(details) = provider.session_episode(episode_id) {
+                        return Ok(details);
+                    }
+                }
+                Err(SpotifyError::Parse(
+                    "internal episode details are empty".into(),
+                ))
+            }
+            Err(err) => {
+                if internal_fallback_allowed(&err) {
+                    if let Some(provider) = self.internal.session_provider() {
+                        if let Some(details) = provider.session_episode(episode_id) {
+                            return Ok(details);
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn internal_audiobook(&self, id: &str) -> SpotifyResult<Audiobook> {
+        let book_id = bare_id(id, "audiobook");
+        let uri = format!("spotify:audiobook:{book_id}");
+        let value =
+            self.internal
+                .persisted_query("getAudiobooksMetadata", json!({"uris": [uri]}), true)?;
+        internal_api::map_audiobooks_metadata(&value, &uri)
+            .ok_or_else(|| SpotifyError::Parse("internal audiobook metadata is empty".into()))
+    }
+
+    fn internal_audiobook_chapters(
+        &self,
+        id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> SpotifyResult<ChapterPage> {
+        let book_id = bare_id(id, "audiobook");
+        let effective = limit.clamp(1, 50);
+        let uri = format!("spotify:audiobook:{book_id}");
+        let value = self.internal.persisted_query(
+            "queryBookChapters",
+            json!({"uri": uri, "offset": offset, "limit": effective}),
+            self.internal.has_user_access(),
+        )?;
+        internal_api::map_chapter_page(&value, book_id, offset, effective)
+            .ok_or_else(|| SpotifyError::Parse("internal audiobook chapters are empty".into()))
+    }
+
+    fn internal_audiobook_details(&self, id: &str) -> SpotifyResult<AudiobookDetails> {
+        let book_id = bare_id(id, "audiobook");
+        let audiobook = self.internal_audiobook(book_id)?;
+        let page = self.internal_audiobook_chapters(book_id, 0, 50)?;
+        Ok(AudiobookDetails {
+            audiobook: Audiobook {
+                total_chapters: page.total,
+                ..audiobook
+            },
+            chapters: page.items,
+            total_chapters: page.total,
+            offset: page.offset,
+            limit: page.limit,
+            next_offset: page.next_offset,
+            saved: None,
+        })
+    }
+
+    fn internal_saved_shows(&self) -> SpotifyResult<Vec<Show>> {
+        self.fetch_library_v3_pages("Podcasts & Shows", internal_api::map_library_v3_shows)
+    }
+
+    fn internal_saved_audiobooks(&self) -> SpotifyResult<Vec<Audiobook>> {
+        self.fetch_library_v3_pages("Audiobooks", internal_api::map_library_v3_audiobooks)
+    }
+
+    fn internal_library_mutate(&self, uri: &str, save: bool) -> SpotifyResult<()> {
+        let label = if save {
+            "addToLibrary"
+        } else {
+            "removeFromLibrary"
+        };
+        self.internal.persisted_query(
+            label,
+            json!({"libraryItemUris": [uri], "interactionId": null}),
+            true,
+        )?;
+        Ok(())
+    }
+
+    fn internal_rootlist_change(&self, ops: Vec<Value>) -> SpotifyResult<()> {
+        let username = self.internal_own_username().map_err(SpotifyError::Auth)?;
+        let body = json!({
+            "deltas": [{
+                "ops": ops,
+                "info": {"source": {"client": "WEBPLAYER"}}
+            }],
+            "wantResultingRevisions": false,
+            "wantSyncResult": false,
+            "nonces": []
+        });
+        let path = format!(
+            "/playlist/v2/user/{}/rootlist/changes",
+            encode_path_segment(&username)
+        );
+        self.internal.spclient_post_json(&path, &[], &body, true)?;
+        Ok(())
+    }
+
+    fn internal_library_save_remove(&self, uri: &str, save: bool) -> SpotifyResult<()> {
+        if let Some(playlist_id) = uri.strip_prefix("spotify:playlist:") {
+            let full = format!("spotify:playlist:{}", bare_id(playlist_id, "playlist"));
+            let ops = if save {
+                vec![json!({
+                    "kind": "ADD",
+                    "add": {"addFirst": true, "items": [{"uri": full}]}
+                })]
+            } else {
+                vec![json!({
+                    "kind": "REM",
+                    "rem": {"itemsAsKey": true, "items": [{"uri": full}]}
+                })]
+            };
+            return self.internal_rootlist_change(ops);
+        }
+        self.internal_library_mutate(uri, save)
+    }
+
+    fn internal_playlist_changes(&self, id: &str, ops: Vec<Value>) -> SpotifyResult<()> {
+        let playlist_id = bare_id(id, "playlist");
+        let body = json!({
+            "deltas": [{
+                "ops": ops,
+                "info": {"source": {"client": "WEBPLAYER"}}
+            }],
+            "wantResultingRevisions": false,
+            "wantSyncResult": false,
+            "nonces": []
+        });
+        let path = format!(
+            "/playlist/v2/playlist/{}/changes",
+            encode_path_segment(playlist_id)
+        );
+        self.internal.spclient_post_json(&path, &[], &body, true)?;
+        Ok(())
+    }
+
+    fn internal_playlist_raw(&self, id: &str) -> SpotifyResult<Value> {
+        const PAGE_LIMIT: u32 = 100;
+        let playlist_id = bare_id(id, "playlist");
+        let uri = format!("spotify:playlist:{playlist_id}");
+        let mut merged: Option<Value> = None;
+        let mut all_items: Vec<Value> = Vec::new();
+        let mut total: Option<u64> = None;
+        for page in 0..100u32 {
+            let offset = page * PAGE_LIMIT;
+            let value = self.internal.persisted_query(
+                "fetchPlaylist",
+                json!({
+                    "uri": uri,
+                    "offset": offset,
+                    "limit": PAGE_LIMIT,
+                    "enableWatchFeedEntrypoint": false,
+                    "includeEpisodeContentRatingsV2": true
+                }),
+                self.internal.has_user_access(),
+            )?;
+            let pointer_items = value
+                .pointer("/data/playlistV2/content/items")
+                .or_else(|| value.pointer("/data/playlistV2/tracks/items"))
+                .or_else(|| value.pointer("/data/playlistV2/items"))
+                .or_else(|| value.pointer("/data/playlist/content/items"))
+                .or_else(|| value.pointer("/data/playlist/tracks/items"))
+                .or_else(|| value.pointer("/playlistV2/content/items"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let count = pointer_items.len();
+            if total.is_none() {
+                total = value
+                    .pointer("/data/playlistV2/content/totalCount")
+                    .or_else(|| value.pointer("/data/playlist/content/totalCount"))
+                    .or_else(|| value.pointer("/playlistV2/content/totalCount"))
+                    .or_else(|| value.pointer("/data/playlistV2/totalCount"))
+                    .and_then(Value::as_u64);
+            }
+            all_items.extend(pointer_items);
+            if merged.is_none() {
+                merged = Some(value);
+            }
+            if count < PAGE_LIMIT as usize || total.is_some_and(|t| all_items.len() as u64 >= t) {
+                break;
+            }
+        }
+        let Some(mut merged) = merged else {
+            return Err(SpotifyError::Parse(
+                "internal playlist details are empty".into(),
+            ));
+        };
+        let items_value = Value::Array(all_items);
+        let root_path = if merged.pointer("/data/playlistV2").is_some() {
+            Some("/data/playlistV2")
+        } else if merged.pointer("/data/playlist").is_some() {
+            Some("/data/playlist")
+        } else if merged.pointer("/playlistV2").is_some() {
+            Some("/playlistV2")
+        } else {
+            None
+        };
+        if let Some(root) = root_path.and_then(|path| merged.pointer_mut(path)) {
+            if let Some(content) = root.get_mut("content").and_then(Value::as_object_mut) {
+                content.insert("items".into(), items_value.clone());
+            } else if let Some(tracks) = root.get_mut("tracks").and_then(Value::as_object_mut) {
+                tracks.insert("items".into(), items_value.clone());
+            } else if let Some(object) = root.as_object_mut() {
+                object.insert("items".into(), items_value);
+            }
+        } else if let Some(data) = merged.get_mut("data").and_then(Value::as_object_mut) {
+            data.insert("items".into(), items_value);
+        } else if let Some(object) = merged.as_object_mut() {
+            object.insert("items".into(), items_value);
+        }
+        Ok(merged)
+    }
+
+    fn internal_playlist_create(
+        &self,
+        me_id: &str,
+        name: &str,
+        description: Option<&str>,
+    ) -> SpotifyResult<Playlist> {
+        let mut values = serde_json::Map::new();
+        values.insert("name".into(), Value::String(name.to_string()));
+        if let Some(desc) = description.filter(|d| !d.is_empty()) {
+            values.insert("description".into(), Value::String(desc.to_string()));
+        }
+        values.insert("formatAttributes".into(), json!([]));
+        values.insert("pictureSize".into(), json!([]));
+        let body = json!({
+            "deltas": [{
+                "ops": [{
+                    "kind": "UPDATE_LIST_ATTRIBUTES",
+                    "updateListAttributes": {
+                        "newAttributes": {"values": values, "noValue": []}
+                    }
+                }],
+                "info": {"source": {"client": "WEBPLAYER"}}
+            }],
+            "wantResultingRevisions": false,
+            "wantSyncResult": false,
+            "nonces": []
+        });
+        let value = self.internal.spclient_post_json(
+            "/playlist/v2/playlist",
+            &[("base-permission", "BLOCKED".into())],
+            &body,
+            true,
+        )?;
+        let uri = value
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|u| u.starts_with("spotify:playlist:"))
+            .map(str::to_string)
+            .ok_or_else(|| SpotifyError::Parse("playlist create returned no URI".into()))?;
+        let id = uri
+            .split(":playlist:")
+            .nth(1)
+            .map_or_else(String::new, str::to_string);
+        let username = internal_api::user_username(me_id);
+        let me = self.lock().me.clone();
+        Ok(Playlist {
+            id,
+            uri,
+            name: name.to_string(),
+            description: description.filter(|d| !d.is_empty()).map(str::to_string),
+            owner: UserRef {
+                id: username.clone(),
+                uri: format!("spotify:user:{username}"),
+                name: me
+                    .as_ref()
+                    .map_or_else(|| username.clone(), |u| u.name.clone()),
+                avatar: me.as_ref().map_or_else(String::new, |u| u.avatar.clone()),
+            },
+            cover: String::new(),
+            track_count: 0,
+            duration_ms: Some(0),
+            is_owned: true,
+            is_public: Some(false),
+            is_external: None,
+            is_liked: None,
+            is_local_files: None,
+        })
+    }
+
+    fn internal_playlist_update(&self, id: &str, patch: &PlaylistPatch) -> SpotifyResult<()> {
+        let mut values = serde_json::Map::new();
+        let mut no_value = Vec::new();
+        if let Some(name) = patch.name.as_deref() {
+            if name.trim().is_empty() {
+                return Err(SpotifyError::Parse("playlist name cannot be empty".into()));
+            }
+            values.insert("name".into(), Value::String(name.to_string()));
+        }
+        if let Some(desc) = patch.description.as_deref() {
+            if desc.trim().is_empty() {
+                no_value.push("LIST_DESCRIPTION");
+            } else {
+                values.insert("description".into(), Value::String(desc.to_string()));
+            }
+        }
+        if values.is_empty() && no_value.is_empty() {
+            return Ok(());
+        }
+        values.insert("formatAttributes".into(), json!([]));
+        values.insert("pictureSize".into(), json!([]));
+        let ops = vec![json!({
+            "kind": "UPDATE_LIST_ATTRIBUTES",
+            "updateListAttributes": {
+                "newAttributes": {"values": values, "noValue": no_value}
+            }
+        })];
+        self.internal_playlist_changes(id, ops)
+    }
+
+    fn internal_playlist_add_tracks(&self, id: &str, uris: &[String]) -> SpotifyResult<()> {
+        if uris.is_empty() {
+            return Ok(());
+        }
+        let playlist_uri = format!("spotify:playlist:{}", bare_id(id, "playlist"));
+        for chunk in uris.chunks(100) {
+            self.internal.persisted_query(
+                "addToPlaylist",
+                json!({
+                    "playlistUri": playlist_uri,
+                    "playlistItemUris": chunk,
+                    "newPosition": {
+                        "moveType": "BOTTOM_OF_PLAYLIST",
+                        "fromUid": null
+                    },
+                    "interactionId": null
+                }),
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn internal_playlist_remove_indices(&self, id: &str, indices: &[usize]) -> SpotifyResult<()> {
+        if indices.is_empty() {
+            return Ok(());
+        }
+        let raw = self.internal_playlist_raw(id)?;
+        let uids = internal_api::playlist_item_uids(&raw);
+        let mut selected = Vec::new();
+        let mut seen = HashSet::new();
+        for index in indices {
+            if !seen.insert(*index) {
+                continue;
+            }
+            let uid = uids
+                .get(*index)
+                .filter(|uid| !uid.is_empty())
+                .ok_or_else(|| {
+                    SpotifyError::Unsupported(format!(
+                    "Playlist item {index} has no removable UID. Reload the playlist and retry."
+                ))
+                })?;
+            selected.push(uid.clone());
+        }
+        let playlist_uri = format!("spotify:playlist:{}", bare_id(id, "playlist"));
+        self.internal.persisted_query(
+            "removeFromPlaylist",
+            json!({"playlistUri": playlist_uri, "uids": selected}),
+            true,
+        )?;
+        Ok(())
+    }
+
+    fn internal_playlist_reorder(&self, id: &str, from: usize, to: usize) -> SpotifyResult<()> {
+        let raw = self.internal_playlist_raw(id)?;
+        let uids = internal_api::playlist_item_uids(&raw);
+        let from_uid = uids
+            .get(from)
+            .filter(|uid| !uid.is_empty())
+            .ok_or_else(|| {
+                SpotifyError::Unsupported(format!(
+                    "Playlist item {from} has no movable UID. Reload the playlist and retry."
+                ))
+            })?;
+        let to_uid = uids.get(to).filter(|uid| !uid.is_empty()).ok_or_else(|| {
+            SpotifyError::Unsupported(format!(
+                "Playlist target {to} has no movable UID. Reload the playlist and retry."
+            ))
+        })?;
+        if from == to {
+            return Ok(());
+        }
+        let moved = from_uid.clone();
+        let new_position = if to == 0 && from > 0 {
+            json!({"moveType": "TOP_OF_PLAYLIST", "fromUid": null})
+        } else if from < to {
+            json!({"moveType": "AFTER_UID", "fromUid": to_uid})
+        } else {
+            json!({"moveType": "BEFORE_UID", "fromUid": to_uid})
+        };
+        let playlist_uri = format!("spotify:playlist:{}", bare_id(id, "playlist"));
+        self.internal.persisted_query(
+            "moveItemsInPlaylist",
+            json!({
+                "playlistUri": playlist_uri,
+                "uids": [moved],
+                "newPosition": new_position
+            }),
+            true,
+        )?;
+        Ok(())
+    }
+
+    fn internal_playlist_set_cover(&self, id: &str, image: &[u8]) -> SpotifyResult<()> {
+        let _ = crate::spotify::api::validate_playlist_cover(image)?;
+        let upload_token = self.internal.upload_playlist_cover_image(image)?;
+        let playlist_id = bare_id(id, "playlist");
+        let response = self.internal.spclient_post_json(
+            &format!(
+                "/playlist/v2/playlist/{}/register-image",
+                encode_path_segment(playlist_id)
+            ),
+            &[],
+            &json!({"uploadToken": upload_token}),
+            true,
+        )?;
+        let picture = response
+            .get("picture")
+            .or_else(|| response.get("image"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                SpotifyError::Parse("playlist image registration returned no picture".into())
+            })?
+            .to_string();
+        let ops = vec![json!({
+            "kind": "UPDATE_LIST_ATTRIBUTES",
+            "updateListAttributes": {
+                "newAttributes": {
+                    "values": {
+                        "picture": picture,
+                        "formatAttributes": [],
+                        "pictureSize": []
+                    },
+                    "noValue": []
+                }
+            }
+        })];
+        self.internal_playlist_changes(playlist_id, ops)
+    }
+
+    fn internal_playlist_set_visibility(&self, id: &str, public: bool) -> SpotifyResult<()> {
+        let uri = format!("spotify:playlist:{}", bare_id(id, "playlist"));
+        let ops = vec![json!({
+            "kind": "UPDATE_ITEM_ATTRIBUTES",
+            "updateItemAttributes": {
+                "newAttributes": {
+                    "values": {"public": public},
+                    "noValue": []
+                },
+                "item": {"uri": uri}
+            }
+        })];
+        self.internal_rootlist_change(ops)
+    }
+
+    fn internal_recently_played(&self) -> SpotifyResult<Vec<Track>> {
+        let username = self.internal_own_username().map_err(SpotifyError::Auth)?;
+        let path = format!(
+            "/recently-played/v3/user/{}/recently-played",
+            encode_path_segment(&username)
+        );
+        let value = self.internal.spclient_get_json(
+            &path,
+            &[
+                ("format", "json".into()),
+                ("offset", "0".into()),
+                ("limit", "50".into()),
+                ("filter", "default,collection-new-episodes".into()),
+            ],
+            true,
+        )?;
+        let rows = value
+            .get("playContexts")
+            .or_else(|| value.pointer("/data/playContexts"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut uris = Vec::new();
+        let mut seen = HashSet::new();
+        for row in rows {
+            let uri = row
+                .get("uri")
+                .or_else(|| row.get("contextUri"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if uri.starts_with("spotify:track:") && seen.insert(uri.to_string()) {
+                uris.push(uri.to_string());
+            }
+        }
+        if uris.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lookup = self.internal.persisted_query(
+            "fetchEntitiesForRecentlyPlayed",
+            json!({"uris": uris}),
+            self.internal.has_user_access(),
+        )?;
+        Ok(internal_api::map_lookup_tracks(&lookup)
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    fn internal_devices(&self) -> SpotifyResult<Vec<Device>> {
+        let value = self
+            .internal
+            .spclient_get_json("/connect-state/v1/cluster", &[], true)?;
+        let active_id = value
+            .get("active_device_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mut devices = Vec::new();
+        if let Some(map) = value.get("devices").and_then(Value::as_object) {
+            for (id, device) in map {
+                let name = device
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(id);
+                let kind = match device
+                    .get("device_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                {
+                    "COMPUTER" => "Computer",
+                    "SMARTPHONE" => "Smartphone",
+                    "SPEAKER" => "Speaker",
+                    "TV" => "TV",
+                    "GAME_CONSOLE" => "GameConsole",
+                    "CAST_AUDIO" => "CastAudio",
+                    "AUDIO_DONGLE" => "AudioDongle",
+                    "AUTOMOBILE" => "Automobile",
+                    _ => "Unknown",
+                };
+                let volume_percent = device
+                    .get("volume")
+                    .and_then(Value::as_u64)
+                    .map(|value| u8::try_from((value.saturating_mul(100)) / 65_535).unwrap_or(100));
+                devices.push(Device {
+                    id: id.clone(),
+                    name: name.to_string(),
+                    kind: kind.to_string(),
+                    active: *id == active_id,
+                    volume_percent,
+                    is_private_session: device.get("is_private_session").and_then(Value::as_bool),
+                    is_restricted: device.get("is_restricted").and_then(Value::as_bool),
+                });
+            }
+        }
+        #[cfg(feature = "streaming")]
+        if let Some(engine) = self.engine.as_ref() {
+            let id = engine.device_id();
+            if !devices.iter().any(|device| device.id == id) {
+                let status = engine.status();
+                let volume = status
+                    .volume
+                    .map(|value| u8::try_from((u32::from(value) * 100) / 65_535).unwrap_or(100));
+                devices.push(Device {
+                    id,
+                    name: self.config.device_name.clone(),
+                    kind: "Computer".into(),
+                    active: active_id.is_empty(),
+                    volume_percent: volume,
+                    is_private_session: Some(false),
+                    is_restricted: Some(false),
+                });
+            }
+        }
+        Ok(devices)
     }
 
     fn empty_library_state(&self) -> LibraryData {
@@ -1985,6 +3086,9 @@ impl RealBackend {
     }
 
     fn internal_own_username(&self) -> BackendResult<String> {
+        if let Some(name) = self.internal.session_username() {
+            return Ok(name);
+        }
         let value = map_err(
             self.internal
                 .persisted_query("profileAttributes", json!({}), true),
@@ -2062,7 +3166,12 @@ impl RealBackend {
             return Ok((details.track_list, details.playlist.name));
         }
         if let Some(id) = uri.strip_prefix("spotify:album:") {
-            let details = self.api.album_details(bare_id(id, "album"))?;
+            let album_id = bare_id(id, "album");
+            let details = if self.prefer_internal() {
+                self.internal_album_details(album_id)?
+            } else {
+                self.api.album_details(album_id)?
+            };
             if details.track_list.is_empty() {
                 return Err(SpotifyError::Unsupported(
                     "This album has no tracks to play".into(),
@@ -2071,7 +3180,12 @@ impl RealBackend {
             return Ok((details.track_list, details.album.name));
         }
         if let Some(id) = uri.strip_prefix("spotify:artist:") {
-            let details = self.api.artist_details(bare_id(id, "artist"))?;
+            let artist_id = bare_id(id, "artist");
+            let details = if self.prefer_internal() {
+                self.internal_artist_details(artist_id)?
+            } else {
+                self.api.artist_details(artist_id)?
+            };
             if details.popular_tracks.is_empty() {
                 return Err(SpotifyError::Unsupported(
                     "This artist has no playable tracks".into(),
@@ -2080,7 +3194,12 @@ impl RealBackend {
             return Ok((details.popular_tracks, details.artist.name));
         }
         if let Some(id) = uri.strip_prefix("spotify:show:") {
-            let details = self.api.show_details(bare_id(id, "show"))?;
+            let show_id = bare_id(id, "show");
+            let details = if self.prefer_internal() {
+                self.internal_show_details(show_id)?
+            } else {
+                self.api.show_details(show_id)?
+            };
             let tracks: Vec<Track> = details.episodes.iter().map(episode_to_track).collect();
             if tracks.is_empty() {
                 return Err(SpotifyError::Unsupported(
@@ -2090,7 +3209,12 @@ impl RealBackend {
             return Ok((tracks, details.show.name));
         }
         if let Some(id) = uri.strip_prefix("spotify:audiobook:") {
-            let details = self.api.audiobook_details(bare_id(id, "audiobook"))?;
+            let book_id = bare_id(id, "audiobook");
+            let details = if self.prefer_internal() {
+                self.internal_audiobook_details(book_id)?
+            } else {
+                self.api.audiobook_details(book_id)?
+            };
             let tracks: Vec<Track> = details.chapters.iter().map(chapter_to_track).collect();
             if tracks.is_empty() {
                 return Err(SpotifyError::Unsupported(
@@ -2357,6 +3481,47 @@ impl RealBackend {
         true
     }
 
+    /// Retry a deferred liked-songs play after the internal rate-limit
+    /// countdown finishes. The error text never contains rate-limit wording.
+    #[cfg(feature = "streaming")]
+    fn maybe_retry_pending_liked(&mut self) -> bool {
+        let Some(mut pending) = self.pending_liked_play.clone() else {
+            return false;
+        };
+        if let Some(after) = pending.resolve_after {
+            if Instant::now() < after {
+                return false;
+            }
+            let wait = self.internal.begin_manual_retry_all();
+            if wait > 0 {
+                pending.resolve_after = Some(Instant::now() + Duration::from_secs(wait));
+                self.pending_liked_play = Some(pending);
+                return false;
+            }
+            pending.resolve_after = None;
+        }
+        let uri = pending.uri.clone();
+        self.pending_liked_play = None;
+        match self.play_uri(&uri, None) {
+            Ok(()) => {
+                if self.pending_liked_play.is_some() {
+                    return true;
+                }
+                self.lock().last_playback_error = None;
+                true
+            }
+            Err(err) => {
+                let message = context_failure_message(&err);
+                let mut st = self.lock();
+                st.player.loading = false;
+                st.player.buffering = false;
+                st.player.paused = true;
+                st.last_playback_error = Some(message);
+                true
+            }
+        }
+    }
+
     /// Retry once with an explicit Web API track list when a Connect context
     /// load fails, reports Unavailable, or stalls before loading. The second
     /// failure clears the loading state and keeps the real error for the UI.
@@ -2370,7 +3535,9 @@ impl RealBackend {
                 return false;
             }
             let mut wait = Duration::ZERO;
-            for gate in [self.api.rate_limit_gate(), self.internal.rate_limit_gate()] {
+            let mut gates = vec![self.api.rate_limit_gate()];
+            gates.extend(self.internal.rate_limit_gates());
+            for gate in gates {
                 if gate.is_hold() {
                     if let Err(SpotifyError::RateLimited {
                         retry_after_secs, ..
@@ -2550,6 +3717,20 @@ impl RealBackend {
     }
 }
 
+fn internal_fallback_allowed(err: &SpotifyError) -> bool {
+    !matches!(err, SpotifyError::RateLimited { .. })
+}
+
+fn sanitize_playback_error(error: Option<String>) -> Option<String> {
+    error.map(|message| {
+        if message.to_ascii_lowercase().contains("rate limit") {
+            "Spotify is not ready yet. Spline will retry shortly.".into()
+        } else {
+            message
+        }
+    })
+}
+
 #[cfg(feature = "streaming")]
 fn context_failure_message(detail: &str) -> String {
     let trimmed = detail.trim();
@@ -2569,6 +3750,14 @@ fn is_placeholder_context(uri: &str) -> bool {
         uri,
         "" | "-" | "spotify:webapi" | "spotify:web-api" | "spotify:unknown"
     ) || uri.starts_with("spotify:webapi:")
+}
+
+#[cfg(feature = "streaming")]
+fn is_liked_uri(uri: &str) -> bool {
+    matches!(
+        uri,
+        "spotify:collection:tracks" | "spotify:liked" | "spotify:collection:liked"
+    )
 }
 
 fn normalize_track_uri(input: &str) -> String {
@@ -2815,6 +4004,25 @@ impl Backend for RealBackend {
             self.lock().player.paused = false;
             return Ok(());
         }
+        if !self.web_api_allowed() {
+            self.require_authed().map_err(|e| e.to_string())?;
+            #[cfg(feature = "streaming")]
+            {
+                self.ensure_streaming_engine()?;
+                if let Some(engine) = self.engine.as_ref() {
+                    map_err(engine.resume())?;
+                }
+                self.lock().player.paused = false;
+                return Ok(());
+            }
+            #[cfg(not(feature = "streaming"))]
+            {
+                return Err(
+                    "The Spline Spotify player is not available. Enable streaming playback and sign in with Spotify."
+                        .into(),
+                );
+            }
+        }
         let device = self.target_device();
         map_err(self.api.player_play(device.as_deref(), None))?;
         self.lock().player.paused = false;
@@ -2832,6 +4040,10 @@ impl Backend for RealBackend {
             if let Some(engine) = self.engine.as_ref() {
                 map_err(engine.pause())?;
             }
+            self.lock().player.paused = true;
+            return Ok(());
+        }
+        if !self.web_api_allowed() {
             self.lock().player.paused = true;
             return Ok(());
         }
@@ -2882,6 +4094,9 @@ impl Backend for RealBackend {
                 return Ok(());
             }
         }
+        if !self.web_api_allowed() {
+            return Err("The Spline Spotify player is not running. Start a track first.".into());
+        }
         let device = self.target_device();
         map_err(self.api.player_next(device.as_deref()))?;
         self.lock().player.progress_ms = 0;
@@ -2923,6 +4138,9 @@ impl Backend for RealBackend {
             self.lock().player.progress_ms = 0;
             return Ok(());
         }
+        if !self.web_api_allowed() {
+            return Err("The Spline Spotify player is not running. Start a track first.".into());
+        }
         let device = self.target_device();
         map_err(self.api.player_previous(device.as_deref()))?;
         self.lock().player.progress_ms = 0;
@@ -2947,6 +4165,9 @@ impl Backend for RealBackend {
             self.lock().player.progress_ms = clamped;
             return Ok(());
         }
+        if !self.web_api_allowed() {
+            return Err("The Spline Spotify player is not running. Start a track first.".into());
+        }
         let device = self.target_device();
         map_err(self.api.player_seek(ms, device.as_deref()))?;
         let mut st = self.lock();
@@ -2969,6 +4190,17 @@ impl Backend for RealBackend {
             if let Some(engine) = self.engine.as_ref() {
                 map_err(engine.set_volume(clamped))?;
             }
+            let mut st = self.lock();
+            st.player.volume = clamped;
+            if clamped > 0.0 {
+                st.player.muted = false;
+                st.last_volume = clamped;
+            } else {
+                st.player.muted = true;
+            }
+            return Ok(());
+        }
+        if !self.web_api_allowed() {
             let mut st = self.lock();
             st.player.volume = clamped;
             if clamped > 0.0 {
@@ -3023,6 +4255,10 @@ impl Backend for RealBackend {
             self.lock().player.shuffle = on;
             return Ok(());
         }
+        if !self.web_api_allowed() {
+            self.lock().player.shuffle = on;
+            return Ok(());
+        }
         let device = self.target_device();
         map_err(self.api.player_shuffle(on, device.as_deref()))?;
         self.lock().player.shuffle = on;
@@ -3041,6 +4277,10 @@ impl Backend for RealBackend {
             self.lock().player.repeat = mode.to_string();
             return Ok(());
         }
+        if !self.web_api_allowed() {
+            self.lock().player.repeat = mode.to_string();
+            return Ok(());
+        }
         let device = self.target_device();
         map_err(self.api.player_repeat(mode, device.as_deref()))?;
         self.lock().player.repeat = mode.to_string();
@@ -3048,17 +4288,21 @@ impl Backend for RealBackend {
     }
 
     fn set_liked(&mut self, uri: &str, liked: bool) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(uri, "track").to_string();
-        if liked {
+        let full = format!("spotify:track:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&full, liked))?;
+        } else if liked {
             map_err(self.api.save_track(&id))?;
-            self.invalidate_data_caches();
-            self.lock().liked_uris.insert(format!("spotify:track:{id}"));
         } else {
             map_err(self.api.remove_track(&id))?;
-            self.invalidate_data_caches();
-            self.lock()
-                .liked_uris
-                .remove(&format!("spotify:track:{id}"));
+        }
+        self.invalidate_data_caches();
+        if liked {
+            self.lock().liked_uris.insert(full);
+        } else {
+            self.lock().liked_uris.remove(&full);
             self.lock().liked_uris.remove(uri);
         }
         Ok(())
@@ -3084,10 +4328,10 @@ impl Backend for RealBackend {
         if let Some(engine) = self.engine.as_ref() {
             let status = engine.status();
             if let Some(err) = status.error.or(status.last_command_error) {
-                return Some(err);
+                return sanitize_playback_error(Some(err));
             }
         }
-        self.lock().last_playback_error.clone()
+        sanitize_playback_error(self.lock().last_playback_error.clone())
     }
 
     fn play_uri(&mut self, uri: &str, context: Option<&str>) -> BackendResult<()> {
@@ -3103,6 +4347,31 @@ impl Backend for RealBackend {
         #[cfg(feature = "streaming")]
         if self.config.enable_streaming {
             self.context_fallback = None;
+            self.pending_liked_play = None;
+            if is_liked_uri(uri) && self.prefer_internal() {
+                if let Err(SpotifyError::RateLimited {
+                    retry_after_secs, ..
+                }) = self.saved_tracks_data()
+                {
+                    let wait = Duration::from_secs(retry_after_secs.max(1));
+                    self.pending_liked_play = Some(PendingLikedPlay {
+                        uri: uri.to_string(),
+                        resolve_after: Some(Instant::now() + wait),
+                    });
+                    let mut st = self.lock();
+                    st.player.loading = false;
+                    st.player.buffering = false;
+                    st.player.paused = true;
+                    st.last_playback_error = Some(
+                        "Liked Songs will start when Spotify is ready. Spline will retry shortly."
+                            .into(),
+                    );
+                    eprintln!(
+                        "spline: playback: liked songs deferred for rate-limit hold retry_after={retry_after_secs}s"
+                    );
+                    return Ok(());
+                }
+            }
             let plan = match self.resolve_local_play_plan(uri, context) {
                 Ok(plan) => plan,
                 Err(err) => {
@@ -3176,6 +4445,12 @@ impl Backend for RealBackend {
                 }
                 return Ok(());
             }
+        }
+        if !self.web_api_allowed() {
+            return Err(
+                "The Spline Spotify player is not available. Enable streaming playback and sign in with Spotify."
+                    .into(),
+            );
         }
         let body = if uri == "spotify:collection:tracks" || uri == "spotify:liked" {
             let tracks = map_err(self.saved_tracks_data())?;
@@ -3294,6 +4569,12 @@ impl Backend for RealBackend {
             }
             return Ok(());
         }
+        if !self.web_api_allowed() {
+            return Err(SpotifyError::Unsupported(
+                "Queue add needs the integrated Spline player as the active device".into(),
+            )
+            .to_string());
+        }
         map_err(self.api.player_queue_add(&track.uri))?;
         let mut st = self.lock();
         if st.queue_valid {
@@ -3404,58 +4685,86 @@ impl Backend for RealBackend {
     }
 
     fn save_track(&mut self, track: Track) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = Self::track_id_arg(&track.id, &track.uri).to_string();
-        map_err(self.api.save_track(&id))?;
-        self.lock().liked_uris.insert(format!("spotify:track:{id}"));
+        let uri = format!("spotify:track:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, true))?;
+        } else {
+            map_err(self.api.save_track(&id))?;
+        }
+        self.invalidate_data_caches();
+        self.lock().liked_uris.insert(uri);
         Ok(())
     }
 
     fn remove_track(&mut self, track: Track) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = Self::track_id_arg(&track.id, &track.uri).to_string();
-        map_err(self.api.remove_track(&id))?;
-        self.lock()
-            .liked_uris
-            .remove(&format!("spotify:track:{id}"));
+        let uri = format!("spotify:track:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, false))?;
+        } else {
+            map_err(self.api.remove_track(&id))?;
+        }
+        self.invalidate_data_caches();
+        self.lock().liked_uris.remove(&uri);
         Ok(())
     }
 
     fn save_album(&mut self, album: Album) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&album.id, "album").to_string();
-        map_err(self.api.save_album(&id))?;
+        let uri = format!("spotify:album:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, true))?;
+        } else {
+            map_err(self.api.save_album(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_album_uris
-            .insert(format!("spotify:album:{id}"));
+        self.lock().saved_album_uris.insert(uri);
         Ok(())
     }
 
     fn remove_album(&mut self, album: Album) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&album.id, "album").to_string();
-        map_err(self.api.remove_album(&id))?;
+        let uri = format!("spotify:album:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, false))?;
+        } else {
+            map_err(self.api.remove_album(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_album_uris
-            .remove(&format!("spotify:album:{id}"));
+        self.lock().saved_album_uris.remove(&uri);
         Ok(())
     }
 
     fn follow_artist(&mut self, artist: Artist) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&artist.id, "artist").to_string();
-        map_err(self.api.follow_artist(&id))?;
+        let uri = format!("spotify:artist:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, true))?;
+        } else {
+            map_err(self.api.follow_artist(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .followed_artist_uris
-            .insert(format!("spotify:artist:{id}"));
+        self.lock().followed_artist_uris.insert(uri);
         Ok(())
     }
 
     fn unfollow_artist(&mut self, artist: Artist) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&artist.id, "artist").to_string();
-        map_err(self.api.unfollow_artist(&id))?;
+        let uri = format!("spotify:artist:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, false))?;
+        } else {
+            map_err(self.api.unfollow_artist(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .followed_artist_uris
-            .remove(&format!("spotify:artist:{id}"));
+        self.lock().followed_artist_uris.remove(&uri);
         Ok(())
     }
 
@@ -3478,62 +4787,96 @@ impl Backend for RealBackend {
         name: &str,
         description: Option<&str>,
     ) -> BackendResult<Playlist> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let me = map_err(self.me_id())?;
-        let created = map_err(self.api.playlist_create(&me, name, description))?;
+        let created = if self.prefer_internal() {
+            map_err(self.internal_playlist_create(&me, name, description))?
+        } else {
+            map_err(self.api.playlist_create(&me, name, description))?
+        };
         self.invalidate_data_caches();
         Ok(created)
     }
 
     fn playlist_update_details(&mut self, id: &str, patch: PlaylistPatch) -> BackendResult<()> {
-        map_err(self.api.playlist_update(bare_id(id, "playlist"), &patch))?;
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_playlist_update(id, &patch))?;
+        } else {
+            map_err(self.api.playlist_update(bare_id(id, "playlist"), &patch))?;
+        }
         self.invalidate_data_caches();
         Ok(())
     }
 
     fn playlist_add_tracks(&mut self, id: &str, tracks: Vec<Track>) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let uris: Vec<String> = tracks.into_iter().map(|t| t.uri).collect();
-        map_err(self.api.playlist_add_tracks(bare_id(id, "playlist"), &uris))?;
+        if self.prefer_internal() {
+            map_err(self.internal_playlist_add_tracks(id, &uris))?;
+        } else {
+            map_err(self.api.playlist_add_tracks(bare_id(id, "playlist"), &uris))?;
+        }
         self.invalidate_data_caches();
         Ok(())
     }
 
     fn playlist_remove_tracks(&mut self, id: &str, indices: Vec<usize>) -> BackendResult<()> {
-        let me = map_err(self.me_id())?;
-        map_err(
-            self.api
-                .playlist_remove_indices(bare_id(id, "playlist"), &me, &indices),
-        )?;
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_playlist_remove_indices(id, &indices))?;
+        } else {
+            let me = map_err(self.me_id())?;
+            map_err(
+                self.api
+                    .playlist_remove_indices(bare_id(id, "playlist"), &me, &indices),
+            )?;
+        }
         self.invalidate_data_caches();
         Ok(())
     }
 
     fn playlist_reorder(&mut self, id: &str, from: usize, to: usize) -> BackendResult<()> {
-        map_err(self.api.playlist_reorder(bare_id(id, "playlist"), from, to))?;
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_playlist_reorder(id, from, to))?;
+        } else {
+            map_err(self.api.playlist_reorder(bare_id(id, "playlist"), from, to))?;
+        }
         self.invalidate_data_caches();
         Ok(())
     }
 
     fn playlist_save(&mut self, id: &str) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let key = bare_id(id, "playlist").to_string();
-        map_err(self.api.playlist_save(&key))?;
+        let uri = format!("spotify:playlist:{key}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, true))?;
+        } else {
+            map_err(self.api.playlist_save(&key))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_playlist_uris
-            .insert(format!("spotify:playlist:{key}"));
+        self.lock().saved_playlist_uris.insert(uri);
         Ok(())
     }
 
     fn playlist_unsave(&mut self, id: &str) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let key = bare_id(id, "playlist").to_string();
-        map_err(self.api.playlist_unsave(&key))?;
+        let uri = format!("spotify:playlist:{key}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, false))?;
+        } else {
+            map_err(self.api.playlist_unsave(&key))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_playlist_uris
-            .remove(&format!("spotify:playlist:{key}"));
+        self.lock().saved_playlist_uris.remove(&uri);
         Ok(())
     }
 
     fn liked_details(&self) -> BackendResult<PlaylistDetails> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let me = map_err(self.me_id())?;
         let details = if self.prefer_internal() {
             match self.saved_tracks_data() {
@@ -3547,6 +4890,9 @@ impl Backend for RealBackend {
                 }
                 Err(err @ SpotifyError::RateLimited { .. }) => return Err(err.to_string()),
                 Err(err) => {
+                    if !self.web_api_allowed() {
+                        return Err(err.to_string());
+                    }
                     eprintln!("spline: internal liked songs failed ({err}); using Web API");
                     map_err(self.api.liked_details(&me))?
                 }
@@ -3581,11 +4927,21 @@ impl Backend for RealBackend {
     }
 
     fn get_album(&self, id: &str) -> BackendResult<AlbumDetails> {
-        map_err(self.api.album_details(bare_id(id, "album")))
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_album_details(id))
+        } else {
+            map_err(self.api.album_details(bare_id(id, "album")))
+        }
     }
 
     fn get_artist(&self, id: &str) -> BackendResult<ArtistDetails> {
-        map_err(self.api.artist_details(bare_id(id, "artist")))
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_artist_details(id))
+        } else {
+            map_err(self.api.artist_details(bare_id(id, "artist")))
+        }
     }
 
     fn get_track(&self, id: &str) -> BackendResult<Option<Track>> {
@@ -3593,7 +4949,12 @@ impl Backend for RealBackend {
     }
 
     fn show_details(&self, id: &str) -> BackendResult<ShowDetails> {
-        let details = map_err(self.api.show_details(bare_id(id, "show")))?;
+        self.require_authed().map_err(|e| e.to_string())?;
+        let details = if self.prefer_internal() {
+            map_err(self.internal_show_details(id))?
+        } else {
+            map_err(self.api.show_details(bare_id(id, "show")))?
+        };
         let saved = self
             .lock()
             .saved_show_uris
@@ -3605,62 +4966,99 @@ impl Backend for RealBackend {
     }
 
     fn show_episodes(&self, id: &str, offset: u32, limit: u32) -> BackendResult<ShowEpisodes> {
-        map_err(
-            self.api
-                .show_episodes_page(bare_id(id, "show"), offset, limit),
-        )
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_show_episodes(id, offset, limit))
+        } else {
+            map_err(
+                self.api
+                    .show_episodes_page(bare_id(id, "show"), offset, limit),
+            )
+        }
     }
 
     fn episode(&self, id: &str) -> BackendResult<EpisodeDetails> {
-        map_err(self.api.episode(bare_id(id, "episode")))
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_episode(id))
+        } else {
+            map_err(self.api.episode(bare_id(id, "episode")))
+        }
     }
 
     fn saved_shows(&self) -> BackendResult<Vec<Show>> {
-        let shows = map_err(self.api.saved_shows())?;
+        self.require_authed().map_err(|e| e.to_string())?;
+        let shows = if self.prefer_internal() {
+            map_err(self.internal_saved_shows())?
+        } else {
+            map_err(self.api.saved_shows())?
+        };
         let mut st = self.lock();
         st.saved_show_uris = shows.iter().map(|s| s.uri.clone()).collect();
         Ok(shows)
     }
 
     fn save_show(&mut self, show: Show) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&show.id, "show").to_string();
-        map_err(self.api.save_show(&id))?;
+        let uri = format!("spotify:show:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, true))?;
+        } else {
+            map_err(self.api.save_show(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_show_uris
-            .insert(format!("spotify:show:{id}"));
+        self.lock().saved_show_uris.insert(uri);
         Ok(())
     }
 
     fn remove_show(&mut self, show: Show) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&show.id, "show").to_string();
-        map_err(self.api.remove_show(&id))?;
+        let uri = format!("spotify:show:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, false))?;
+        } else {
+            map_err(self.api.remove_show(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_show_uris
-            .remove(&format!("spotify:show:{id}"));
+        self.lock().saved_show_uris.remove(&uri);
         Ok(())
     }
 
     fn save_episode(&mut self, episode: Episode) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&episode.id, "episode").to_string();
-        map_err(self.api.save_episode(&id))?;
+        let uri = format!("spotify:episode:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, true))?;
+        } else {
+            map_err(self.api.save_episode(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_episode_uris
-            .insert(format!("spotify:episode:{id}"));
-        self.lock().saved_episode_uris.insert(episode.uri);
+        {
+            let mut st = self.lock();
+            st.saved_episode_uris.insert(uri);
+            st.saved_episode_uris.insert(episode.uri);
+        }
         Ok(())
     }
 
     fn remove_episode(&mut self, episode: Episode) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&episode.id, "episode").to_string();
-        map_err(self.api.remove_episode(&id))?;
+        let uri = format!("spotify:episode:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, false))?;
+        } else {
+            map_err(self.api.remove_episode(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_episode_uris
-            .remove(&format!("spotify:episode:{id}"));
-        self.lock().saved_episode_uris.remove(&episode.uri);
+        {
+            let mut st = self.lock();
+            st.saved_episode_uris.remove(&uri);
+            st.saved_episode_uris.remove(&episode.uri);
+        }
         Ok(())
     }
 
@@ -3669,11 +5067,21 @@ impl Backend for RealBackend {
     }
 
     fn audiobook(&self, id: &str) -> BackendResult<Audiobook> {
-        map_err(self.api.audiobook(bare_id(id, "audiobook")))
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_audiobook(id))
+        } else {
+            map_err(self.api.audiobook(bare_id(id, "audiobook")))
+        }
     }
 
     fn audiobook_details(&self, id: &str) -> BackendResult<AudiobookDetails> {
-        let details = map_err(self.api.audiobook_details(bare_id(id, "audiobook")))?;
+        self.require_authed().map_err(|e| e.to_string())?;
+        let details = if self.prefer_internal() {
+            map_err(self.internal_audiobook_details(id))?
+        } else {
+            map_err(self.api.audiobook_details(bare_id(id, "audiobook")))?
+        };
         let saved = self
             .lock()
             .saved_audiobook_uris
@@ -3685,48 +5093,76 @@ impl Backend for RealBackend {
     }
 
     fn audiobook_chapters(&self, id: &str, offset: u32, limit: u32) -> BackendResult<ChapterPage> {
-        map_err(
-            self.api
-                .audiobook_chapters_page(bare_id(id, "audiobook"), offset, limit),
-        )
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_audiobook_chapters(id, offset, limit))
+        } else {
+            map_err(
+                self.api
+                    .audiobook_chapters_page(bare_id(id, "audiobook"), offset, limit),
+            )
+        }
     }
 
     fn saved_audiobooks(&self) -> BackendResult<Vec<Audiobook>> {
-        let books = map_err(self.api.saved_audiobooks())?;
+        self.require_authed().map_err(|e| e.to_string())?;
+        let books = if self.prefer_internal() {
+            map_err(self.internal_saved_audiobooks())?
+        } else {
+            map_err(self.api.saved_audiobooks())?
+        };
         let mut st = self.lock();
         st.saved_audiobook_uris = books.iter().map(|b| b.uri.clone()).collect();
         Ok(books)
     }
 
     fn save_audiobook(&mut self, audiobook: Audiobook) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&audiobook.id, "audiobook").to_string();
-        map_err(self.api.save_audiobook(&id))?;
+        let uri = format!("spotify:audiobook:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, true))?;
+        } else {
+            map_err(self.api.save_audiobook(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_audiobook_uris
-            .insert(format!("spotify:audiobook:{id}"));
+        self.lock().saved_audiobook_uris.insert(uri);
         Ok(())
     }
 
     fn remove_audiobook(&mut self, audiobook: Audiobook) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let id = bare_id(&audiobook.id, "audiobook").to_string();
-        map_err(self.api.remove_audiobook(&id))?;
+        let uri = format!("spotify:audiobook:{id}");
+        if self.prefer_internal() {
+            map_err(self.internal_library_save_remove(&uri, false))?;
+        } else {
+            map_err(self.api.remove_audiobook(&id))?;
+        }
         self.invalidate_data_caches();
-        self.lock()
-            .saved_audiobook_uris
-            .remove(&format!("spotify:audiobook:{id}"));
+        self.lock().saved_audiobook_uris.remove(&uri);
         Ok(())
     }
 
     fn playlist_set_cover(&mut self, id: &str, image: &[u8]) -> BackendResult<()> {
-        map_err(self.api.playlist_set_cover(bare_id(id, "playlist"), image))
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_playlist_set_cover(id, image))
+        } else {
+            map_err(self.api.playlist_set_cover(bare_id(id, "playlist"), image))
+        }
     }
 
     fn playlist_set_visibility(&mut self, id: &str, public: bool) -> BackendResult<()> {
-        map_err(
-            self.api
-                .playlist_set_visibility(bare_id(id, "playlist"), public),
-        )
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_playlist_set_visibility(id, public))
+        } else {
+            map_err(
+                self.api
+                    .playlist_set_visibility(bare_id(id, "playlist"), public),
+            )
+        }
     }
 
     fn playlist_delete(&mut self, id: &str) -> BackendResult<()> {
@@ -3734,12 +5170,44 @@ impl Backend for RealBackend {
     }
 
     fn playlist_import(&mut self, id: &str, reference: &str) -> BackendResult<usize> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let parsed = parse_spotify_reference(reference)
             .ok_or_else(|| format!("Not a Spotify playlist, album, or track link: {reference}"))?;
         let me = map_err(self.me_id())?;
-        let uris = map_err(self.api.resolve_import_reference(&parsed, Some(&me)))?;
+        let uris = if self.prefer_internal() {
+            match parsed.kind.as_str() {
+                "playlist" => {
+                    let details = map_err(self.playlist_details_data(&parsed.id))?;
+                    details
+                        .track_list
+                        .into_iter()
+                        .map(|t| t.uri)
+                        .filter(|uri| !uri.is_empty())
+                        .collect::<Vec<_>>()
+                }
+                "album" => {
+                    let details = map_err(self.internal_album_details(&parsed.id))?;
+                    details
+                        .track_list
+                        .into_iter()
+                        .map(|t| t.uri)
+                        .filter(|uri| !uri.is_empty())
+                        .collect::<Vec<_>>()
+                }
+                "track" => {
+                    map_err(self.track_by_id(&parsed.id))?.map_or_default(|track| vec![track.uri])
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            map_err(self.api.resolve_import_reference(&parsed, Some(&me)))?
+        };
         let count = uris.len();
-        map_err(self.api.playlist_add_tracks(bare_id(id, "playlist"), &uris))?;
+        if self.prefer_internal() {
+            map_err(self.internal_playlist_add_tracks(id, &uris))?;
+        } else {
+            map_err(self.api.playlist_add_tracks(bare_id(id, "playlist"), &uris))?;
+        }
         self.invalidate_data_caches();
         Ok(count)
     }
@@ -3749,6 +5217,7 @@ impl Backend for RealBackend {
     }
 
     fn home(&self) -> BackendResult<HomeData> {
+        self.require_authed().map_err(|e| e.to_string())?;
         if self.prefer_internal() {
             if let Some((at, home)) = self
                 .internal_cache
@@ -3771,6 +5240,9 @@ impl Backend for RealBackend {
                 }
                 Err(err @ SpotifyError::RateLimited { .. }) => return Err(err.to_string()),
                 Err(err) => {
+                    if !self.web_api_allowed() {
+                        return Err(err.to_string());
+                    }
                     eprintln!("spline: internal home failed ({err}); using Web API");
                 }
             }
@@ -3800,6 +5272,7 @@ impl Backend for RealBackend {
         offset: u32,
         limit: u32,
     ) -> BackendResult<SearchResultSet> {
+        self.require_authed().map_err(|e| e.to_string())?;
         let q = query.trim();
         if q.is_empty() {
             return Ok(SearchResultSet {
@@ -3820,8 +5293,11 @@ impl Backend for RealBackend {
                 partial_warning: None,
                 source: Some("spotify-internal".into()),
             })
-        } else if self.config.prefer_internal_search && self.internal.has_user_access() {
-            match self.search_internal(q, filter, offset, limit, true) {
+        } else if self.prefer_internal()
+            && (self.config.prefer_internal_search || !self.web_api_allowed())
+        {
+            let require_user = self.internal.has_user_access();
+            match self.search_internal(q, filter, offset, limit, require_user) {
                 Ok(result) => Ok(result),
                 Err(SpotifyError::RateLimited {
                     retry_after_secs, ..
@@ -3831,6 +5307,9 @@ impl Backend for RealBackend {
                 }
                 .to_string()),
                 Err(internal_err) => {
+                    if !self.web_api_allowed() {
+                        return Err(internal_err.to_string());
+                    }
                     eprintln!(
                         "spline: search: internal search failed ({internal_err}); using Web API"
                     );
@@ -3919,12 +5398,58 @@ impl Backend for RealBackend {
     }
 
     fn devices(&self) -> BackendResult<Vec<Device>> {
-        let devices = map_err(self.api.devices())?;
+        self.require_authed().map_err(|e| e.to_string())?;
+        let devices = if self.prefer_internal() {
+            map_err(self.internal_devices())?
+        } else {
+            map_err(self.api.devices())?
+        };
         self.lock().devices = devices.clone();
         Ok(devices)
     }
 
     fn transfer_playback(&mut self, device_id: &str, play: bool) -> BackendResult<()> {
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            let local_id = self.target_device();
+            if local_id.as_deref() != Some(device_id) {
+                if let Some(from) = local_id {
+                    let path = format!(
+                        "/connect-state/v1/connect/transfer/from/{}/to/{}",
+                        encode_path_segment(&from),
+                        encode_path_segment(device_id)
+                    );
+                    map_err(self.internal.spclient_post_json(
+                        &path,
+                        &[],
+                        &json!({"transfer_options": {}}),
+                        true,
+                    ))
+                    .map_err(|err| format!("Could not transfer playback: {err}"))?;
+                } else {
+                    return Err(
+                        "The Spline Spotify player is not running. Start it first and retry."
+                            .into(),
+                    );
+                }
+            }
+            if play {
+                #[cfg(feature = "streaming")]
+                if let Some(engine) = self.engine.as_ref() {
+                    let _ = engine.resume();
+                }
+            }
+            let devices = map_err(self.internal_devices())?;
+            let mut st = self.lock();
+            st.devices = devices;
+            for device in &mut st.devices {
+                device.active = device.id == device_id;
+            }
+            if play {
+                st.player.paused = false;
+            }
+            return Ok(());
+        }
         map_err(self.api.transfer_playback(device_id, play))?;
         {
             let mut st = self.lock();
@@ -3948,7 +5473,12 @@ impl Backend for RealBackend {
     }
 
     fn recently_played(&self) -> BackendResult<Vec<Track>> {
-        map_err(self.api.recently_played())
+        self.require_authed().map_err(|e| e.to_string())?;
+        if self.prefer_internal() {
+            map_err(self.internal_recently_played())
+        } else {
+            map_err(self.api.recently_played())
+        }
     }
 
     fn auth_status(&self) -> AuthStatus {
@@ -3968,12 +5498,9 @@ impl Backend for RealBackend {
         self.lock().reset_session();
         self.invalidate_data_caches();
         #[cfg(feature = "streaming")]
-        self.reset_engine_prewarm();
-        if !self.internal.has_web_cookie() {
-            self.auth.record_event(
-                "web_cookie_hint",
-                crate::spotify::internal::user_token_hint(),
-            );
+        {
+            self.reset_engine_prewarm();
+            self.warm_playback();
         }
         Ok(())
     }
@@ -4032,8 +5559,12 @@ impl Backend for RealBackend {
         match outcome {
             Ok(()) => {
                 self.lock().reset_session();
+                self.invalidate_data_caches();
                 #[cfg(feature = "streaming")]
-                self.reset_engine_prewarm();
+                {
+                    self.reset_engine_prewarm();
+                    self.warm_playback();
+                }
                 LoginPoll::Succeeded
             }
             Err(message) => {
@@ -4131,16 +5662,20 @@ impl Backend for RealBackend {
         self.internal.cached_web_token_status()
     }
 
+    fn retry_failed(&self) {
+        let _ = self.combined_rate_limit_gate().begin_manual_retry();
+    }
+
     fn rate_limit_gate(&self) -> Option<RateLimitGate> {
-        Some(self.api.rate_limit_gate())
+        Some(self.combined_rate_limit_gate())
     }
 
     fn rate_limit_remaining_secs(&self) -> u64 {
-        self.api.rate_limit_gate().retry_after_secs()
+        self.combined_rate_limit_gate().retry_after_secs()
     }
 
     fn rate_limit_hold(&self) -> bool {
-        self.api.rate_limit_gate().is_hold()
+        self.combined_rate_limit_gate().is_hold()
     }
 
     fn browse_all(&self) -> BackendResult<BrowseAll> {
@@ -4264,15 +5799,16 @@ impl Backend for RealBackend {
         ))?;
         let playlist_uri = internal_api::map_radio_seed(&value)
             .ok_or_else(|| format!("Spotify returned no radio playlist for {seed}"))?;
+        let playlist_id = bare_id(&playlist_uri, "playlist");
+        if self.prefer_internal() {
+            return map_err(self.internal_playlist_details(playlist_id));
+        }
         let me = if self.is_authed() {
             self.me_id().ok()
         } else {
             None
         };
-        map_err(
-            self.api
-                .playlist_get(bare_id(&playlist_uri, "playlist"), me.as_deref()),
-        )
+        map_err(self.api.playlist_get(playlist_id, me.as_deref()))
     }
 
     fn playlist_recommendations(
@@ -4758,7 +6294,7 @@ impl Backend for RealBackend {
         if uri == "spotify:track:" {
             return Err("Autoplay needs a track URI".into());
         }
-        if self.internal.has_web_cookie() && self.internal.user_token().is_ok() {
+        if self.internal.cached_user_token().is_some() {
             let body = internal_api::encode_autoplay_request(&uri, std::slice::from_ref(&uri));
             if let Ok(bytes) =
                 self.internal
@@ -4933,10 +6469,12 @@ impl Backend for RealBackend {
         #[cfg(feature = "streaming")]
         if let Some(engine) = self.engine.as_ref() {
             let status = engine.status();
-            let error = status
-                .error
-                .clone()
-                .or_else(|| self.lock().last_playback_error.clone());
+            let error = sanitize_playback_error(
+                status
+                    .error
+                    .clone()
+                    .or_else(|| self.lock().last_playback_error.clone()),
+            );
             if status.connected {
                 return OfflineState {
                     offline: false,
@@ -4964,7 +6502,7 @@ impl Backend for RealBackend {
         }
         OfflineState {
             offline: false,
-            reason: self.lock().last_playback_error.clone(),
+            reason: sanitize_playback_error(self.lock().last_playback_error.clone()),
             engine_connected: None,
             can_play_streaming: self.is_authed(),
             can_play_local: true,
@@ -5030,6 +6568,10 @@ impl Backend for RealBackend {
         if self.engine_running() && self.maybe_retry_context_fallback() {
             player_changed = true;
         }
+        #[cfg(feature = "streaming")]
+        if self.maybe_retry_pending_liked() {
+            player_changed = true;
+        }
         if self.engine_running() {
             queue_changed |= self.sync_engine_overlay();
             if self.maybe_autoplay() {
@@ -5046,18 +6588,18 @@ impl Backend for RealBackend {
             }
         }
         let interval = self.poll_interval();
-        let gate_hold = self.api.rate_limit_gate().is_hold();
+        let api_hold = self.api.rate_limit_gate().is_hold();
         let due = {
             let st = self.lock();
             st.last_poll.is_none_or(|t| t.elapsed() >= interval)
         };
-        if due && !gate_hold {
+        if due && !api_hold {
             if let Ok(changed) = self.poll_player(true) {
                 player_changed |= changed;
             }
         }
         let queue_visible = self.queue_visible.load(Ordering::Relaxed);
-        let queue_due = queue_visible && !gate_hold && {
+        let queue_due = queue_visible && !self.internal.spclient_gate().is_hold() && {
             let st = self.lock();
             st.last_queue_poll.is_none_or(|t| t.elapsed() >= QUEUE_POLL)
         };
@@ -5085,7 +6627,9 @@ mod playback_tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicBool as TestAtomicBool, Ordering as TestOrdering};
+    use std::sync::atomic::{
+        AtomicBool as TestAtomicBool, AtomicU64, AtomicUsize, Ordering as TestOrdering,
+    };
     use std::sync::Mutex as TestMutex;
 
     use crate::spotify::auth::{unix_now, Token, TOKEN_STORE_KEY, WEB_TOKEN_STORE_KEY};
@@ -5093,7 +6637,37 @@ mod playback_tests {
         SpotifyConfig, STREAMING_CLIENT_ID, STREAMING_REDIRECT_URI, WEB_API_CLIENT_ID,
         WEB_API_REDIRECT_URI,
     };
+    use crate::spotify::http::RateLimitPolicy;
+    use crate::spotify::internal::{
+        InternalEndpoints, SessionTokenProvider, SessionTokens, WEB_COOKIE_KEY,
+    };
     use crate::storage::{MemorySecretStore, SecretStore};
+
+    struct StaticSessionProvider;
+
+    impl SessionTokenProvider for StaticSessionProvider {
+        fn is_available(&self) -> bool {
+            true
+        }
+
+        fn cached(&self) -> Option<SessionTokens> {
+            Some(SessionTokens {
+                bearer: "session-bearer-test".into(),
+                client_token: "session-client-test".into(),
+                expires_at_ms: u64::MAX,
+            })
+        }
+
+        fn refresh(&self) -> Option<SessionTokens> {
+            self.cached()
+        }
+
+        fn invalidate(&self) {}
+
+        fn username(&self) -> Option<String> {
+            Some("alex".into())
+        }
+    }
 
     struct MiniServer {
         base: String,
@@ -5164,8 +6738,13 @@ mod playback_tests {
                                 404 => "Not Found",
                                 _ => "Status",
                             };
+                            let retry_header = if status == 429 {
+                                "retry-after: 2\r\n"
+                            } else {
+                                ""
+                            };
                             let response = format!(
-                                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\n{retry_header}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                                 body.len()
                             );
                             let _ = stream.write_all(response.as_bytes());
@@ -5977,6 +7556,333 @@ mod playback_tests {
         assert!(
             server.requests().is_empty(),
             "no Web API request, especially no remote device play: {:?}",
+            server.requests()
+        );
+    }
+
+    #[test]
+    fn internal_only_play_429_still_attempts_spirc_and_keeps_librespot_error() {
+        let server = MiniServer::start(|path| {
+            if path.starts_with("/v1/") {
+                (
+                    429,
+                    json!({"error": {"status": 429, "message": "web api blocked"}}).to_string(),
+                )
+            } else {
+                (
+                    429,
+                    json!({"error": {"status": 429, "message": "slow down"}}).to_string(),
+                )
+            }
+        });
+        let state = Arc::new(FakeEngineState::default());
+        let mut backend = backend_with_fake_engine(&server.base, Arc::clone(&state));
+        let endpoints = InternalEndpoints {
+            open_base: server.base.clone(),
+            pathfinder_url: format!("{}/pathfinder/v2/query", server.base),
+            spclient_base: server.base.clone(),
+            buddy_base: server.base.clone(),
+            clienttoken_url: format!("{}/v1/clienttoken", server.base),
+            image_upload_url: format!("{}/v4/playlist", server.base),
+            cache_dir: None,
+        };
+        let internal =
+            InternalClient::with_endpoints(endpoints, Arc::new(MemorySecretStore::default()))
+                .with_session_tokens(Arc::new(StaticSessionProvider));
+        backend = backend.with_internal(internal).with_internal_only(true);
+
+        // Single-track play starts Spirc with no network request at all, even
+        // while every HTTP endpoint answers 429.
+        backend.play_uri("spotify:track:t1", None).unwrap();
+        assert_eq!(state.play_count(), 1, "Spirc load was attempted");
+        assert_eq!(state.last_play().0, vec!["spotify:track:t1".to_string()]);
+        assert!(
+            server.requests().is_empty(),
+            "single-track play must not call the network: {:?}",
+            server.requests()
+        );
+
+        {
+            let mut status = state.status.lock().unwrap();
+            status.seq = 1;
+            status.last_event = Some("unavailable".into());
+            status.error = Some(
+                "Spotify could not play this track: Unable to load encrypted file: Connection refused"
+                    .into(),
+            );
+        }
+        let _ = backend.tick(0);
+        let error = backend.playback_error().expect("playback error");
+        assert!(error.contains("Connection refused"), "{error}");
+        assert!(!error.to_lowercase().contains("rate limit"), "{error}");
+        assert!(
+            server.requests().is_empty(),
+            "tick must not poll the Web API: {:?}",
+            server.requests()
+        );
+
+        // Context play still attempts Spirc. A later internal 429 defers the
+        // fallback and keeps the real librespot error visible.
+        backend.play_uri("spotify:playlist:p1", None).unwrap();
+        assert_eq!(state.context_count(), 1, "context Spirc load was attempted");
+        {
+            let mut status = state.status.lock().unwrap();
+            status.seq = 2;
+            status.last_event = Some("unavailable".into());
+            status.error = Some(
+                "Spotify could not play this track: Fetching https://cdn failed with error StatusCode(403)"
+                    .into(),
+            );
+        }
+        let _ = backend.tick(0);
+        let error = backend.playback_error().expect("fallback error");
+        assert!(error.contains("StatusCode(403)"), "{error}");
+        assert!(
+            !error.to_lowercase().contains("spotify rate limit"),
+            "rate-limit text must not reach the user: {error}"
+        );
+        assert!(
+            backend
+                .context_fallback
+                .as_ref()
+                .is_some_and(|pending| pending.resolve_after.is_some()),
+            "internal 429 defers fallback resolution"
+        );
+        let paths: Vec<String> = server.requests();
+        assert!(
+            paths.iter().all(|path| !path.starts_with("/v1/")),
+            "playback fallback must not call api.spotify.com/v1: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn tick_autoplay_defers_when_only_uncached_cookie_token_exists() {
+        let server = MiniServer::start(|_| (200, "{}".to_string()));
+        let state = Arc::new(FakeEngineState::default());
+        {
+            let mut status = state.status.lock().unwrap();
+            status.seq = 1;
+            status.last_event = Some("stopped".into());
+            status.connected = true;
+        }
+        let mut config = SpotifyConfig::default().normalized();
+        config.api_base = format!("{}/v1", server.base);
+        config.enable_streaming = true;
+        config.prefer_internal_search = false;
+        let store = Arc::new(MemorySecretStore::default());
+        store
+            .set(
+                WEB_TOKEN_STORE_KEY,
+                &serde_json::to_string(&token_for(WEB_API_CLIENT_ID, WEB_API_REDIRECT_URI))
+                    .unwrap(),
+            )
+            .unwrap();
+        store
+            .set(
+                TOKEN_STORE_KEY,
+                &serde_json::to_string(&token_for(STREAMING_CLIENT_ID, STREAMING_REDIRECT_URI))
+                    .unwrap(),
+            )
+            .unwrap();
+        store.set(WEB_COOKIE_KEY, "stale-cookie").unwrap();
+        let typed: Arc<dyn SecretStore> = store;
+        let endpoints = InternalEndpoints {
+            open_base: server.base.clone(),
+            pathfinder_url: format!("{}/pathfinder/v2/query", server.base),
+            spclient_base: server.base.clone(),
+            buddy_base: server.base.clone(),
+            clienttoken_url: format!("{}/v1/clienttoken", server.base),
+            image_upload_url: format!("{}/v4/playlist", server.base),
+            cache_dir: None,
+        };
+        let internal = InternalClient::with_endpoints(endpoints, Arc::clone(&typed));
+        let mut backend = RealBackend::with_config(config, Some(typed))
+            .with_internal(internal)
+            .with_internal_only(true);
+        backend.engine = Some(Box::new(FakeEngine {
+            state: Arc::clone(&state),
+        }));
+        let track = Track {
+            id: "t1".into(),
+            uri: "spotify:track:t1".into(),
+            name: "One".into(),
+            artists: vec![],
+            album: TrackAlbum {
+                id: String::new(),
+                uri: String::new(),
+                name: String::new(),
+                cover: String::new(),
+            },
+            cover: String::new(),
+            duration_ms: 1000,
+            explicit: false,
+            is_local: false,
+            is_playable: true,
+            added_at: None,
+            popularity: None,
+            is_liked: None,
+        };
+        {
+            let mut st = backend.lock();
+            st.queue_overlay.seed(
+                Some(QueueEntry::new("cur".into(), track, PROVIDER_CONTEXT)),
+                vec![],
+                vec![],
+                "spotify:track:t1",
+                "One",
+            );
+        }
+        let _ = backend.tick(0);
+        assert!(
+            server.requests().is_empty(),
+            "worker tick must not mint a cookie token: {:?}",
+            server.requests()
+        );
+        assert_eq!(
+            backend.lock().autoplay_handled_seq,
+            0,
+            "deferred autoplay retries when a cached token is ready"
+        );
+    }
+
+    #[test]
+    fn internal_only_liked_429_defers_retry_then_starts_without_rate_limit_text() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_handler = Arc::clone(&calls);
+        let ok_body = json!({
+            "data": {"me": {"library": {"tracks": {
+                "totalCount": 1,
+                "pagingInfo": {"offset": 0, "limit": 100},
+                "items": [{
+                    "addedAt": "2026-01-01T00:00:00Z",
+                    "track": {"_uri": "spotify:track:t1", "data": {
+                        "__typename": "Track", "id": "t1", "uri": "spotify:track:t1",
+                        "name": "Liked One",
+                        "artists": {"items": [{"uri": "spotify:artist:a1", "profile": {"name": "Nova Hart"}}]},
+                        "albumOfTrack": {"uri": "spotify:album:al1", "name": "Glass Hours",
+                            "coverArt": {"sources": [{"url": "https://img/a.jpg", "width": 300, "height": 300}]}},
+                        "duration": {"totalMilliseconds": 180_000},
+                        "contentRating": {"label": "NONE"},
+                        "playability": {"playable": true}
+                    }}
+                }]
+            }}}}
+        })
+        .to_string();
+        let server = MiniServer::start(move |path| {
+            if path == "/pathfinder/v2/query" {
+                let call = calls_handler.fetch_add(1, TestOrdering::SeqCst);
+                if call == 0 {
+                    return (
+                        429,
+                        json!({"error": {"status": 429, "message": "slow down"}}).to_string(),
+                    );
+                }
+                return (200, ok_body.clone());
+            }
+            (404, "{}".to_string())
+        });
+        let state = Arc::new(FakeEngineState::default());
+        let now_ms = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&now_ms);
+        let gate = RateLimitGate::with_clock(
+            RateLimitPolicy {
+                margin_secs: 0,
+                min_backoff_secs: 0,
+                max_backoff_secs: 3600,
+                jitter_ms: 0,
+            },
+            Arc::new(move || clock.load(TestOrdering::SeqCst)),
+        );
+        let mut config = SpotifyConfig::default().normalized();
+        config.api_base = format!("{}/v1", server.base);
+        config.enable_streaming = true;
+        config.prefer_internal_search = false;
+        let store = Arc::new(MemorySecretStore::default());
+        store
+            .set(
+                WEB_TOKEN_STORE_KEY,
+                &serde_json::to_string(&token_for(WEB_API_CLIENT_ID, WEB_API_REDIRECT_URI))
+                    .unwrap(),
+            )
+            .unwrap();
+        store
+            .set(
+                TOKEN_STORE_KEY,
+                &serde_json::to_string(&token_for(STREAMING_CLIENT_ID, STREAMING_REDIRECT_URI))
+                    .unwrap(),
+            )
+            .unwrap();
+        let typed: Arc<dyn SecretStore> = store;
+        let endpoints = InternalEndpoints {
+            open_base: server.base.clone(),
+            pathfinder_url: format!("{}/pathfinder/v2/query", server.base),
+            spclient_base: server.base.clone(),
+            buddy_base: server.base.clone(),
+            clienttoken_url: format!("{}/v1/clienttoken", server.base),
+            image_upload_url: format!("{}/v4/playlist", server.base),
+            cache_dir: None,
+        };
+        let internal = InternalClient::with_endpoints(endpoints, Arc::clone(&typed))
+            .with_session_tokens(Arc::new(StaticSessionProvider))
+            .with_rate_limit_gate(gate.clone());
+        let mut backend = RealBackend::with_config(config, Some(typed))
+            .with_internal(internal)
+            .with_internal_only(true);
+        backend.engine = Some(Box::new(FakeEngine {
+            state: Arc::clone(&state),
+        }));
+
+        backend
+            .play_uri("spotify:collection:tracks", None)
+            .expect("deferred liked play returns without error");
+        assert_eq!(calls.load(TestOrdering::SeqCst), 1);
+        assert_eq!(
+            state.play_count(),
+            0,
+            "no Spirc load before liked tracks resolve"
+        );
+        assert!(!backend.player_state().loading, "loading is not stuck");
+        let error = backend.playback_error().expect("non-rate-limit message");
+        assert!(!error.to_lowercase().contains("rate limit"), "{error}");
+        assert!(backend.pending_liked_play.is_some());
+        assert!(gate.is_hold());
+
+        // Before the hold ends, tick must not retry or call the network.
+        let _ = backend.tick(0);
+        assert_eq!(calls.load(TestOrdering::SeqCst), 1);
+        assert_eq!(state.play_count(), 0);
+
+        // End the countdown and let the deferred retry probe once and start.
+        now_ms.store(5_000, TestOrdering::SeqCst);
+        backend
+            .pending_liked_play
+            .as_mut()
+            .expect("deferred liked play")
+            .resolve_after = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .expect("test clock supports subtraction"),
+        );
+        let _ = backend.tick(0);
+        assert_eq!(calls.load(TestOrdering::SeqCst), 2);
+        assert_eq!(state.play_count(), 1, "deferred liked play starts Spirc");
+        let (uris, index, playing) = state.last_play();
+        assert_eq!(uris, vec!["spotify:track:t1".to_string()]);
+        assert_eq!(index, 0);
+        assert!(playing);
+        assert!(backend.pending_liked_play.is_none());
+        assert!(!backend.player_state().loading);
+        assert!(
+            backend.playback_error().is_none(),
+            "deferred retry clears error"
+        );
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|path| !path.starts_with("/v1/")),
+            "liked retry must not call api.spotify.com/v1: {:?}",
             server.requests()
         );
     }

@@ -21,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::Sha1;
 
-use crate::models::WebTokenStatus;
+use crate::models::{
+    AlbumDetails, ArtistDetails, EpisodeDetails, PlaylistDetails, ShowDetails, Track,
+    WebTokenStatus,
+};
 use crate::spotify::error::{SpotifyError, SpotifyResult};
 use crate::spotify::http::{parse_error_message, RateLimitGate};
 use crate::spotify::internal_pq::{
@@ -33,6 +36,8 @@ use crate::storage::SecretStore;
 pub const WEB_COOKIE_KEY: &str = "spotify.web.sp_dc";
 /// Default web-player bundle build shown in request headers.
 pub const DEFAULT_WEB_APP_VERSION: &str = "1.3.16.2457.g754b8193fabf";
+/// Keymaster client id used by librespot on Linux and as the token bridge identity.
+pub const SESSION_KEYMASTER_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 /// Browser-like user agent used for web-player endpoints.
 pub const WEB_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// Bundle cache lifetime (12 hours). A 400/403 token answer refetches it early.
@@ -61,6 +66,8 @@ pub struct InternalEndpoints {
     pub buddy_base: String,
     /// `https://clienttoken.spotify.com/v1/clienttoken`
     pub clienttoken_url: String,
+    /// `https://image-upload.spotify.com/v4/playlist`
+    pub image_upload_url: String,
     /// Folder for cached web-player bundle files. `None` uses the default cache dir.
     pub cache_dir: Option<PathBuf>,
 }
@@ -73,8 +80,105 @@ impl Default for InternalEndpoints {
             spclient_base: "https://spclient.wg.spotify.com".into(),
             buddy_base: "https://guc-spclient.spotify.com".into(),
             clienttoken_url: "https://clienttoken.spotify.com/v1/clienttoken".into(),
+            image_upload_url: "https://image-upload.spotify.com/v4/playlist".into(),
             cache_dir: Some(default_internal_cache_dir()),
         }
+    }
+}
+
+fn env_internal(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+}
+
+impl InternalEndpoints {
+    /// Build endpoints from environment overrides. `SPLINE_INTERNAL_BASE`
+    /// points every internal service at one local stub. The specific variables
+    /// override one service at a time when needed.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let mut endpoints = Self::default();
+        if let Some(base) = env_internal("SPLINE_INTERNAL_BASE") {
+            endpoints.open_base = base.clone();
+            endpoints.pathfinder_url = format!("{base}/pathfinder/v2/query");
+            endpoints.spclient_base = base.clone();
+            endpoints.buddy_base = base.clone();
+            endpoints.clienttoken_url = format!("{base}/v1/clienttoken");
+            endpoints.image_upload_url = format!("{base}/v4/playlist");
+        }
+        if let Some(value) = env_internal("SPLINE_INTERNAL_OPEN_BASE") {
+            endpoints.open_base = value;
+        }
+        if let Some(value) = env_internal("SPLINE_INTERNAL_PATHFINDER_URL") {
+            endpoints.pathfinder_url = value;
+        }
+        if let Some(value) = env_internal("SPLINE_INTERNAL_SPCLIENT_BASE") {
+            endpoints.spclient_base = value;
+        }
+        if let Some(value) = env_internal("SPLINE_INTERNAL_BUDDY_BASE") {
+            endpoints.buddy_base = value;
+        }
+        if let Some(value) = env_internal("SPLINE_INTERNAL_CLIENTTOKEN_URL") {
+            endpoints.clienttoken_url = value;
+        }
+        if let Some(value) = env_internal("SPLINE_INTERNAL_IMAGE_UPLOAD_URL") {
+            endpoints.image_upload_url = value;
+        }
+        endpoints
+    }
+}
+
+/// Per-host rate-limit gates used by the internal client. A 429 on one host
+/// must not block requests to another host.
+#[derive(Clone)]
+pub struct InternalRateLimitGates {
+    pub open: RateLimitGate,
+    pub partner: RateLimitGate,
+    pub spclient: RateLimitGate,
+    /// Desktop buddy-list host (`guc-spclient.spotify.com`).
+    pub buddy: RateLimitGate,
+    pub clienttoken: RateLimitGate,
+    pub image_upload: RateLimitGate,
+}
+
+impl Default for InternalRateLimitGates {
+    fn default() -> Self {
+        Self {
+            open: RateLimitGate::for_host("open.spotify.com"),
+            partner: RateLimitGate::for_host("api-partner.spotify.com"),
+            spclient: RateLimitGate::for_host("spclient.wg.spotify.com"),
+            buddy: RateLimitGate::for_host("guc-spclient.spotify.com"),
+            clienttoken: RateLimitGate::for_host("clienttoken.spotify.com"),
+            image_upload: RateLimitGate::for_host("image-upload.spotify.com"),
+        }
+    }
+}
+
+impl InternalRateLimitGates {
+    /// Share one gate across all internal hosts (used by tests).
+    #[must_use]
+    pub fn shared(gate: RateLimitGate) -> Self {
+        Self {
+            open: gate.clone(),
+            partner: gate.clone(),
+            spclient: gate.clone(),
+            buddy: gate.clone(),
+            clienttoken: gate.clone(),
+            image_upload: gate,
+        }
+    }
+
+    fn all(&self) -> [RateLimitGate; 6] {
+        [
+            self.open.clone(),
+            self.partner.clone(),
+            self.spclient.clone(),
+            self.buddy.clone(),
+            self.clienttoken.clone(),
+            self.image_upload.clone(),
+        ]
     }
 }
 
@@ -115,6 +219,66 @@ impl std::fmt::Debug for BundleSecret {
     }
 }
 
+/// First-party tokens from the live librespot session.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionTokens {
+    pub bearer: String,
+    pub client_token: String,
+    pub expires_at_ms: u64,
+}
+
+impl std::fmt::Debug for SessionTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionTokens")
+            .field("bearer", &"<redacted>")
+            .field("client_token", &"<redacted>")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+/// Synchronous bridge to the live librespot session.
+///
+/// `cached` must never block. `refresh` may block briefly to fetch a new token.
+pub trait SessionTokenProvider: Send + Sync {
+    /// True when a connected session can supply first-party tokens.
+    fn is_available(&self) -> bool;
+    /// Last cached tokens, or `None` when missing or expired.
+    fn cached(&self) -> Option<SessionTokens>;
+    /// Fetch fresh tokens from the live session.
+    fn refresh(&self) -> Option<SessionTokens>;
+    /// Drop the cached tokens after an auth failure.
+    fn invalidate(&self);
+    /// Spotify username of the connected session, when known.
+    fn username(&self) -> Option<String> {
+        None
+    }
+    /// Session-backed fallback for track details when pathfinder rejects the session token.
+    fn session_track(&self, _id: &str) -> Option<Track> {
+        None
+    }
+    /// Session-backed fallback for album details.
+    fn session_album_details(&self, _id: &str) -> Option<AlbumDetails> {
+        None
+    }
+    /// Session-backed fallback for artist details.
+    fn session_artist_details(&self, _id: &str) -> Option<ArtistDetails> {
+        None
+    }
+    /// Session-backed fallback for show details.
+    fn session_show_details(&self, _id: &str) -> Option<ShowDetails> {
+        None
+    }
+    /// Session-backed fallback for episode details.
+    fn session_episode(&self, _id: &str) -> Option<EpisodeDetails> {
+        None
+    }
+    /// Session-backed fallback for playlist details.
+    fn session_playlist_details(&self, _id: &str, _me_id: &str) -> Option<PlaylistDetails> {
+        None
+    }
+}
+
 /// An access token from the web-player token endpoint. `Debug` hides the token.
 #[derive(Clone, PartialEq, Eq)]
 pub struct WebToken {
@@ -122,6 +286,8 @@ pub struct WebToken {
     pub client_id: String,
     pub expires_at_ms: u64,
     pub is_anonymous: bool,
+    /// Real first-party client token supplied by the live librespot session.
+    pub client_token: Option<String>,
 }
 
 impl std::fmt::Debug for WebToken {
@@ -131,6 +297,10 @@ impl std::fmt::Debug for WebToken {
             .field("client_id", &self.client_id)
             .field("expires_at_ms", &self.expires_at_ms)
             .field("is_anonymous", &self.is_anonymous)
+            .field(
+                "client_token",
+                &self.client_token.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -152,6 +322,7 @@ struct BundleCacheEntry {
 
 #[derive(Clone, Debug)]
 struct ClientTokenEntry {
+    client_id: String,
     token: String,
     refresh_after_ms: u64,
 }
@@ -191,8 +362,8 @@ pub struct InternalClient {
     http: Client,
     store: Arc<dyn SecretStore>,
     state: Mutex<InternalState>,
-    rate_limit: RateLimitGate,
-    oauth_bearer: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
+    gates: InternalRateLimitGates,
+    session_tokens: Option<Arc<dyn SessionTokenProvider>>,
 }
 
 impl std::fmt::Debug for InternalClient {
@@ -207,7 +378,7 @@ impl InternalClient {
     /// Build a client for production Spotify with the default bundle cache dir.
     #[must_use]
     pub fn new(store: Arc<dyn SecretStore>) -> Self {
-        Self::with_endpoints(InternalEndpoints::default(), store)
+        Self::with_endpoints(InternalEndpoints::from_env(), store)
     }
 
     /// Build a client with explicit endpoints (also used by tests).
@@ -225,42 +396,116 @@ impl InternalClient {
             http,
             store,
             state: Mutex::new(InternalState::default()),
-            rate_limit: RateLimitGate::for_host("internal.spotify.com"),
-            oauth_bearer: None,
+            gates: InternalRateLimitGates::default(),
+            session_tokens: None,
         }
     }
 
-    /// Use the OAuth streaming token as a fallback first-party bearer when no
-    /// `sp_dc` web cookie is configured. Normal sign-in can then reach the
-    /// internal endpoints without a manual cookie step.
+    /// Attach the live librespot session token bridge. Normal operation uses
+    /// the first-party session tokens when no `sp_dc` web cookie is set.
     #[must_use]
-    pub fn with_oauth_bearer(
-        mut self,
-        provider: Arc<dyn Fn() -> Option<String> + Send + Sync>,
-    ) -> Self {
-        self.oauth_bearer = Some(provider);
+    pub fn with_session_tokens(mut self, provider: Arc<dyn SessionTokenProvider>) -> Self {
+        self.session_tokens = Some(provider);
         self
     }
 
-    /// True when user-scoped internal calls can use a user web token or an
-    /// OAuth bearer fallback.
+    /// True when a librespot session token bridge is attached.
+    #[must_use]
+    pub fn has_session_source(&self) -> bool {
+        self.session_tokens.is_some()
+    }
+
+    /// Attached session token provider, when present.
+    #[must_use]
+    pub fn session_provider(&self) -> Option<Arc<dyn SessionTokenProvider>> {
+        self.session_tokens.clone()
+    }
+
+    /// True when user-scoped internal calls can use a web cookie or a live
+    /// librespot session.
     #[must_use]
     pub fn has_user_access(&self) -> bool {
-        self.has_web_cookie() || self.oauth_bearer.is_some()
+        self.has_web_cookie()
+            || self
+                .session_tokens
+                .as_ref()
+                .is_some_and(|p| p.is_available())
     }
 
-    fn oauth_fallback_token(&self) -> Option<String> {
-        self.oauth_bearer
+    fn session_web_token(tokens: SessionTokens) -> Option<WebToken> {
+        if tokens.bearer.trim().is_empty() || tokens.client_token.trim().is_empty() {
+            return None;
+        }
+        let now = unix_now_ms();
+        let expires = if tokens.expires_at_ms > now {
+            tokens.expires_at_ms
+        } else {
+            now.saturating_add(300_000)
+        };
+        Some(WebToken {
+            access_token: tokens.bearer,
+            client_id: SESSION_KEYMASTER_CLIENT_ID.into(),
+            expires_at_ms: expires,
+            is_anonymous: false,
+            client_token: Some(tokens.client_token),
+        })
+    }
+
+    fn session_token(&self) -> Option<WebToken> {
+        let provider = self.session_tokens.as_ref()?;
+        let tokens = provider.cached().or_else(|| provider.refresh())?;
+        Self::session_web_token(tokens)
+    }
+
+    fn cached_session_token(&self) -> Option<WebToken> {
+        let provider = self.session_tokens.as_ref()?;
+        let tokens = provider.cached()?;
+        Self::session_web_token(tokens)
+    }
+
+    fn cached_cookie_user_token(&self) -> Option<WebToken> {
+        let now = unix_now_ms();
+        let st = self.state();
+        st.user_token
             .as_ref()
-            .and_then(|provider| provider())
-            .map(|token| token.trim().to_string())
-            .filter(|token| !token.is_empty())
+            .filter(|token| !token.is_anonymous && token.is_fresh(now))
+            .cloned()
     }
 
-    /// Use an explicit rate-limit gate (for tests or shared backend clients).
+    /// Return a user token only from caches or a synchronous session cache.
+    /// This never mints an `sp_dc` token and never starts network work.
+    #[must_use]
+    pub fn cached_user_token(&self) -> Option<WebToken> {
+        if let Some(token) = self.cached_session_token() {
+            return Some(token);
+        }
+        self.cached_cookie_user_token()
+    }
+
+    fn has_session_token(&self) -> bool {
+        self.session_tokens
+            .as_ref()
+            .is_some_and(|p| p.is_available())
+    }
+
+    /// True when the live session bridge is ready to supply tokens.
+    #[must_use]
+    pub fn session_ready(&self) -> bool {
+        self.has_session_token()
+    }
+
+    /// Use one explicit rate-limit gate for all internal hosts (tests or
+    /// shared backend override).
     #[must_use]
     pub fn with_rate_limit_gate(mut self, gate: RateLimitGate) -> Self {
-        self.rate_limit = gate;
+        self.gates = InternalRateLimitGates::shared(gate);
+        self
+    }
+
+    /// Use explicit per-host rate-limit gates.
+    #[must_use]
+    pub fn with_rate_limit_gates(mut self, gates: InternalRateLimitGates) -> Self {
+        self.gates = gates;
         self
     }
 
@@ -269,10 +514,54 @@ impl InternalClient {
         &self.endpoints
     }
 
-    /// Shared rate-limit gate for this client.
+    /// Shared rate-limit gate for pathfinder (compatibility handle).
     #[must_use]
     pub fn rate_limit_gate(&self) -> RateLimitGate {
-        self.rate_limit.clone()
+        self.gates.partner.clone()
+    }
+
+    /// All internal per-host rate-limit gates.
+    #[must_use]
+    pub fn rate_limit_gates(&self) -> Vec<RateLimitGate> {
+        self.gates.all().to_vec()
+    }
+
+    /// Gate for spclient requests.
+    #[must_use]
+    pub fn spclient_gate(&self) -> RateLimitGate {
+        self.gates.spclient.clone()
+    }
+
+    /// True when any internal host is under a rate-limit hold.
+    #[must_use]
+    pub fn rate_limit_hold(&self) -> bool {
+        self.gates.all().iter().any(RateLimitGate::is_hold)
+    }
+
+    /// Maximum countdown seconds across all internal host holds.
+    #[must_use]
+    pub fn rate_limit_remaining_secs(&self) -> u64 {
+        self.gates
+            .all()
+            .iter()
+            .map(RateLimitGate::retry_after_secs)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Send one manual retry probe to every internal host gate that may have
+    /// finished its countdown. Returns the maximum remaining seconds.
+    pub fn begin_manual_retry_all(&self) -> u64 {
+        let mut wait = 0;
+        for gate in self.gates.all() {
+            if let Err(SpotifyError::RateLimited {
+                retry_after_secs, ..
+            }) = gate.begin_manual_retry()
+            {
+                wait = wait.max(retry_after_secs);
+            }
+        }
+        wait
     }
 
     fn state(&self) -> MutexGuard<'_, InternalState> {
@@ -334,8 +623,24 @@ impl InternalClient {
     }
 
     /// Best-effort web token status for Settings > Account. May mint a token.
+    /// A live session source never mints an anonymous token.
     #[must_use]
     pub fn web_token_status(&self) -> WebTokenStatus {
+        if self.session_tokens.is_some() {
+            if self.session_token().is_some() {
+                return WebTokenStatus::User {
+                    name: self.session_username(),
+                };
+            }
+            if let Some(cookie) = self.web_cookie() {
+                if self.cookie_user_token(&cookie).is_ok() {
+                    return WebTokenStatus::User {
+                        name: self.user_display_name(),
+                    };
+                }
+            }
+            return WebTokenStatus::Missing;
+        }
         if self.has_web_cookie() && self.user_token().is_ok() {
             let name = self.user_display_name();
             return WebTokenStatus::User { name };
@@ -351,8 +656,26 @@ impl InternalClient {
     #[must_use]
     pub fn cached_web_token_status(&self) -> WebTokenStatus {
         let now = unix_now_ms();
-        let st = self.state();
+        if self.session_tokens.is_some() {
+            let ready = self
+                .session_tokens
+                .as_ref()
+                .is_some_and(|provider| provider.cached().is_some());
+            if ready {
+                return WebTokenStatus::User {
+                    name: self.session_username(),
+                };
+            }
+            if self.cached_cookie_user_token().is_some() {
+                let st = self.state();
+                return WebTokenStatus::User {
+                    name: st.user_name.clone(),
+                };
+            }
+            return WebTokenStatus::Missing;
+        }
         if self.has_web_cookie() {
+            let st = self.state();
             let has_user = st
                 .user_token
                 .as_ref()
@@ -363,6 +686,7 @@ impl InternalClient {
                 };
             }
         }
+        let st = self.state();
         if st
             .anon_token
             .as_ref()
@@ -398,23 +722,28 @@ impl InternalClient {
         Some(name)
     }
 
-    /// Return a valid user web token from the stored `sp_dc` cookie.
+    /// Return a valid user web token. The live librespot session is always
+    /// tried first; the stored `sp_dc` cookie is the fallback.
     ///
     /// A rejected cookie enters a short failure cooldown so search and other
-    /// callers do not mint again on every request.
+    /// callers do not mint again on every request. A live session token is
+    /// still used during that cooldown.
     pub fn user_token(&self) -> SpotifyResult<WebToken> {
-        let Some(cookie) = self.web_cookie() else {
-            if let Some(access_token) = self.oauth_fallback_token() {
-                let now = unix_now_ms();
-                return Ok(WebToken {
-                    access_token,
-                    client_id: "oauth-fallback".into(),
-                    expires_at_ms: now.saturating_add(300_000),
-                    is_anonymous: false,
-                });
-            }
-            return Err(SpotifyError::Auth(user_token_hint()));
-        };
+        if let Some(token) = self.session_token() {
+            return Ok(token);
+        }
+        if let Some(cookie) = self.web_cookie() {
+            return self.cookie_user_token(&cookie);
+        }
+        if self.session_tokens.is_some() {
+            return Err(SpotifyError::Auth(
+                "The Spotify player session is not ready yet. Wait for the player to connect and try again.".into(),
+            ));
+        }
+        Err(SpotifyError::Auth(user_token_hint()))
+    }
+
+    fn cookie_user_token(&self, cookie: &str) -> SpotifyResult<WebToken> {
         let now = unix_now_ms();
         {
             let st = self.state();
@@ -426,17 +755,24 @@ impl InternalClient {
                 return Ok(tok.clone());
             }
             if now < st.user_token_failed_until_ms {
+                drop(st);
+                if let Some(session) = self.session_token() {
+                    return Ok(session);
+                }
                 return Err(SpotifyError::Auth(
                     "Spotify rejected the stored sp_dc cookie recently. Wait a moment or paste a fresh sp_dc cookie in Settings > Account > Advanced account.".into(),
                 ));
             }
         }
-        let tok = match self.mint_with_bundle_retry(Some(&cookie)) {
+        let tok = match self.mint_with_bundle_retry(Some(cookie)) {
             Ok(tok) => tok,
             Err(err) => {
                 if !matches!(err, SpotifyError::RateLimited { .. }) {
                     self.state().user_token_failed_until_ms =
                         unix_now_ms().saturating_add(USER_TOKEN_FAILURE_COOLDOWN_MS);
+                }
+                if let Some(session) = self.session_token() {
+                    return Ok(session);
                 }
                 return Err(err);
             }
@@ -458,9 +794,6 @@ impl InternalClient {
     /// Returns `None` without minting an anonymous token.
     #[must_use]
     pub fn optional_user_token(&self) -> Option<WebToken> {
-        if !self.has_web_cookie() {
-            return None;
-        }
         self.user_token().ok()
     }
 
@@ -482,15 +815,25 @@ impl InternalClient {
         Ok(tok)
     }
 
-    /// Return a token; `require_user` demands a user token from `sp_dc`.
+    /// Return a token; `require_user` demands a user token. The live session
+    /// is tried first, then a valid `sp_dc` cookie, then anonymous if allowed.
     pub fn token(&self, require_user: bool) -> SpotifyResult<WebToken> {
         if require_user {
             return self.user_token();
         }
-        if self.has_web_cookie() {
-            if let Ok(tok) = self.user_token() {
+        if let Some(tok) = self.session_token() {
+            return Ok(tok);
+        }
+        if let Some(cookie) = self.web_cookie() {
+            if let Ok(tok) = self.cookie_user_token(&cookie) {
                 return Ok(tok);
             }
+        }
+        if self.session_tokens.is_some() {
+            return Err(SpotifyError::Auth(
+                "The Spotify player session is not ready yet. Wait for the player to connect."
+                    .into(),
+            ));
         }
         self.anonymous_token()
     }
@@ -512,6 +855,7 @@ impl InternalClient {
             client_id,
             expires_at_ms: expires,
             is_anonymous,
+            client_token: None,
         })
     }
 
@@ -580,7 +924,8 @@ impl InternalClient {
     }
 
     fn get_token_json(&self, url: &str, cookie: Option<&str>) -> SpotifyResult<Value> {
-        self.rate_limit.wait_or_rate_limited()?;
+        let gate = self.gates.open.clone();
+        gate.wait_or_rate_limited()?;
         let host = Url::parse(url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_string))
@@ -609,13 +954,13 @@ impl InternalClient {
             .text()
             .map_err(|e| SpotifyError::Transport(format!("web token read failed: {e}")))?;
         if status != 429 {
-            self.rate_limit.record_success();
+            gate.record_success();
         }
         crate::spotify::http::log_http_request(&host, "GET", &log_path, status, retry_after_header);
         if !(200..300).contains(&status) {
             if status == 429 {
                 let retry_after = retry_after_header.unwrap_or(5);
-                let wait_secs = self.rate_limit.arm(retry_after);
+                let wait_secs = gate.arm(retry_after);
                 crate::spotify::http::log_rate_limit("internal token", retry_after, wait_secs);
                 return Err(SpotifyError::RateLimited {
                     status,
@@ -717,15 +1062,17 @@ impl InternalClient {
 
     fn fetch_live_bundle(&self) -> SpotifyResult<(BundleCacheEntry, String)> {
         let home_url = format!("{}/", self.endpoints.open_base);
-        let html = self
-            .open_get_text(&home_url)
-            .map_err(|e| SpotifyError::Transport(format!("open.spotify.com fetch failed: {e}")))?;
+        let html = self.open_get_text(&home_url).map_err(|e| match e {
+            SpotifyError::RateLimited { .. } => e,
+            other => SpotifyError::Transport(format!("open.spotify.com fetch failed: {other}")),
+        })?;
         let bundle_url =
             extract_main_bundle_url(&html, &self.endpoints.open_base).ok_or_else(|| {
                 SpotifyError::Parse("open.spotify.com HTML has no web-player bundle URL".into())
             })?;
-        let bundle_js = self.open_get_text(&bundle_url).map_err(|e| {
-            SpotifyError::Transport(format!("web-player bundle download failed: {e}"))
+        let bundle_js = self.open_get_text(&bundle_url).map_err(|e| match e {
+            SpotifyError::RateLimited { .. } => e,
+            other => SpotifyError::Transport(format!("web-player bundle download failed: {other}")),
         })?;
         let secrets = parse_bundle_secrets(&bundle_js);
         let best = secrets
@@ -744,10 +1091,9 @@ impl InternalClient {
         Ok((entry, bundle_js))
     }
 
-    fn open_get_text(&self, url: &str) -> Result<String, String> {
-        if let Err(err) = self.rate_limit.wait_or_rate_limited() {
-            return Err(err.to_string());
-        }
+    fn open_get_text(&self, url: &str) -> SpotifyResult<String> {
+        let gate = self.gates.open.clone();
+        gate.wait_or_rate_limited()?;
         let host = Url::parse(url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_string))
@@ -764,7 +1110,7 @@ impl InternalClient {
             )
             .header("accept-language", "en")
             .send()
-            .map_err(|e| short_error(&e))?;
+            .map_err(|e| SpotifyError::Transport(short_error(&e)))?;
         let status = response.status();
         let retry_after_hdr = retry_after_secs(response.headers().get("retry-after"));
         crate::spotify::http::log_http_request(
@@ -776,19 +1122,32 @@ impl InternalClient {
         );
         if status.as_u16() == 429 {
             let retry_after = retry_after_hdr.unwrap_or(5);
-            let wait_secs = self.rate_limit.arm(retry_after);
+            let wait_secs = gate.arm(retry_after);
             crate::spotify::http::log_rate_limit("internal bundle", retry_after, wait_secs);
-            return Err(format!("Spotify rate limit — retry in {wait_secs}s"));
+            return Err(SpotifyError::RateLimited {
+                status: 429,
+                retry_after_secs: if wait_secs > 0 {
+                    wait_secs
+                } else {
+                    retry_after
+                },
+            });
         }
-        self.rate_limit.record_success();
+        gate.record_success();
         if !status.is_success() {
-            return Err(format!("HTTP {}", status.as_u16()));
+            return Err(SpotifyError::Api {
+                status: status.as_u16(),
+                message: format!("open.spotify.com returned HTTP {}", status.as_u16()),
+            });
         }
-        response.text().map_err(|e| e.to_string())
+        response
+            .text()
+            .map_err(|e| SpotifyError::Transport(short_error(&e)))
     }
 
     fn fetch_server_time(&self) -> Option<u64> {
-        if self.rate_limit.wait_or_rate_limited().is_err() {
+        let gate = self.gates.open.clone();
+        if gate.wait_or_rate_limited().is_err() {
             return None;
         }
         let url = format!("{}/api/server-time", self.endpoints.open_base);
@@ -810,24 +1169,36 @@ impl InternalClient {
         );
         if response.status().as_u16() == 429 {
             let retry_after = server_time_retry.unwrap_or(5);
-            let wait_secs = self.rate_limit.arm(retry_after);
+            let wait_secs = gate.arm(retry_after);
             crate::spotify::http::log_rate_limit("internal server-time", retry_after, wait_secs);
             return None;
         }
-        self.rate_limit.record_success();
+        gate.record_success();
         let value: Value = response.error_for_status().ok()?.json().ok()?;
         value.get("serverTime").and_then(Value::as_u64)
     }
 
     fn client_token(&self, token: &WebToken) -> Option<String> {
-        if self.rate_limit.wait_or_rate_limited().is_err() {
+        if let Some(client_token) = token.client_token.as_deref() {
+            let trimmed = client_token.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        if !is_valid_web_client_id(&token.client_id) {
+            return None;
+        }
+        let gate = self.gates.clienttoken.clone();
+        if gate.wait_or_rate_limited().is_err() {
             return None;
         }
         let now = unix_now_ms();
         {
             let st = self.state();
             if let Some(entry) = st.client_token.as_ref() {
-                if now + CLIENT_TOKEN_SKEW_MS < entry.refresh_after_ms {
+                if entry.client_id == token.client_id
+                    && now + CLIENT_TOKEN_SKEW_MS < entry.refresh_after_ms
+                {
                     return Some(entry.token.clone());
                 }
             }
@@ -874,17 +1245,24 @@ impl InternalClient {
         );
         if response.status().as_u16() == 429 {
             let retry_after = ct_retry.unwrap_or(5);
-            let wait_secs = self.rate_limit.arm(retry_after);
+            let wait_secs = gate.arm(retry_after);
             crate::spotify::http::log_rate_limit("internal client-token", retry_after, wait_secs);
             return None;
         }
-        self.rate_limit.record_success();
+        gate.record_success();
         if !response.status().is_success() {
             return None;
         }
         let value: Value = response.json().ok()?;
+        if value.get("error").is_some() {
+            return None;
+        }
         let granted = value.get("granted_token")?;
-        let token_str = granted.get("token").and_then(Value::as_str)?.to_string();
+        let token_str = granted
+            .get("token")
+            .and_then(Value::as_str)?
+            .trim()
+            .to_string();
         if token_str.is_empty() {
             return None;
         }
@@ -894,6 +1272,7 @@ impl InternalClient {
             .unwrap_or_else(|| now + 60 * 60 * 1000);
         let mut st = self.state();
         st.client_token = Some(ClientTokenEntry {
+            client_id: token.client_id.clone(),
             token: token_str.clone(),
             refresh_after_ms: refresh_after,
         });
@@ -907,6 +1286,7 @@ impl InternalClient {
         } else {
             st.anon_token = None;
             st.user_token = None;
+            st.client_token = None;
         }
     }
 
@@ -943,6 +1323,7 @@ impl InternalClient {
     #[allow(clippy::too_many_lines)]
     fn send_authorized(
         &self,
+        gate: RateLimitGate,
         method: Method,
         url: &str,
         require_user: bool,
@@ -953,7 +1334,7 @@ impl InternalClient {
         let mut auth_retried = false;
         let mut rate_retried = false;
         loop {
-            self.rate_limit.wait_or_rate_limited()?;
+            gate.wait_or_rate_limited()?;
             let token = self.token(require_user)?;
             let mut builder = self.http.request(method.clone(), url);
             builder = self.base_headers(builder, &token, accept);
@@ -987,11 +1368,14 @@ impl InternalClient {
                 retry_hdr,
             );
             if status != 429 {
-                self.rate_limit.record_success();
+                gate.record_success();
             }
             if status == 401 && !auth_retried {
                 auth_retried = true;
                 self.clear_tokens(require_user);
+                if let Some(provider) = self.session_tokens.as_ref() {
+                    provider.invalidate();
+                }
                 continue;
             }
             if status == 429 {
@@ -1003,7 +1387,7 @@ impl InternalClient {
                     }
                     continue;
                 }
-                let wait_secs = self.rate_limit.arm(wait);
+                let wait_secs = gate.arm(wait);
                 crate::spotify::http::log_rate_limit("internal request", wait, wait_secs);
                 return Err(SpotifyError::RateLimited {
                     status,
@@ -1074,6 +1458,7 @@ impl InternalClient {
         let bytes = serde_json::to_vec(&body)
             .map_err(|e| SpotifyError::Parse(format!("persisted query body: {e}")))?;
         let (status, raw, retry_after) = self.send_authorized(
+            self.gates.partner.clone(),
             Method::POST,
             &self.endpoints.pathfinder_url,
             require_user,
@@ -1098,6 +1483,7 @@ impl InternalClient {
     ) -> SpotifyResult<Value> {
         let url = build_url(&self.endpoints.spclient_base, path, query)?;
         let (status, raw, retry_after) = self.send_authorized(
+            self.gates.spclient.clone(),
             Method::GET,
             url.as_str(),
             require_user,
@@ -1120,6 +1506,7 @@ impl InternalClient {
         let bytes = serde_json::to_vec(body)
             .map_err(|e| SpotifyError::Parse(format!("spclient body: {e}")))?;
         let (status, raw, retry_after) = self.send_authorized(
+            self.gates.spclient.clone(),
             Method::POST,
             url.as_str(),
             require_user,
@@ -1142,6 +1529,7 @@ impl InternalClient {
         let bytes = serde_json::to_vec(body)
             .map_err(|e| SpotifyError::Parse(format!("spclient body: {e}")))?;
         let (status, raw, retry_after) = self.send_authorized(
+            self.gates.spclient.clone(),
             Method::PUT,
             url.as_str(),
             require_user,
@@ -1161,6 +1549,7 @@ impl InternalClient {
     ) -> SpotifyResult<Value> {
         let url = build_url(&self.endpoints.buddy_base, path, query)?;
         let (status, raw, retry_after) = self.send_authorized(
+            self.gates.buddy.clone(),
             Method::GET,
             url.as_str(),
             require_user,
@@ -1181,6 +1570,7 @@ impl InternalClient {
     ) -> SpotifyResult<Vec<u8>> {
         let url = build_url(&self.endpoints.spclient_base, path, query)?;
         let (status, raw, retry_after) = self.send_authorized(
+            self.gates.spclient.clone(),
             Method::POST,
             url.as_str(),
             require_user,
@@ -1193,12 +1583,93 @@ impl InternalClient {
         }
         Ok(raw)
     }
+
+    /// Username from the live session provider, when known.
+    #[must_use]
+    pub fn session_username(&self) -> Option<String> {
+        self.session_tokens
+            .as_ref()
+            .and_then(|provider| provider.username())
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Upload raw JPEG bytes to the playlist image upload host and return the
+    /// `uploadToken` string. The caller registers the token on the playlist.
+    pub fn upload_playlist_cover_image(&self, image: &[u8]) -> SpotifyResult<String> {
+        let mut auth_retried = false;
+        let gate = self.gates.image_upload.clone();
+        loop {
+            gate.wait_or_rate_limited()?;
+            let token = self.token(true)?;
+            let mut builder = self.http.post(&self.endpoints.image_upload_url);
+            builder = self.base_headers(builder, &token, "application/json");
+            builder = builder
+                .header(CONTENT_TYPE, "image/jpeg")
+                .body(image.to_vec());
+            let response = {
+                let _permit = crate::spotify::http::RequestPermit::acquire();
+                builder.send().map_err(|e| {
+                    SpotifyError::Transport(format!("image upload failed: {}", short_error(&e)))
+                })?
+            };
+            let status = response.status().as_u16();
+            let retry_hdr = retry_after_secs(response.headers().get("retry-after"));
+            let parsed = Url::parse(&self.endpoints.image_upload_url).ok();
+            let host = parsed
+                .as_ref()
+                .and_then(|u| u.host_str())
+                .unwrap_or("image-upload.spotify.com");
+            let log_path = parsed
+                .as_ref()
+                .map_or_else(|| "/playlist".to_string(), |u| u.path().to_string());
+            crate::spotify::http::log_http_request(host, "POST", &log_path, status, retry_hdr);
+            if status == 401 && !auth_retried {
+                auth_retried = true;
+                self.clear_tokens(true);
+                if let Some(provider) = self.session_tokens.as_ref() {
+                    provider.invalidate();
+                }
+                continue;
+            }
+            if status == 429 {
+                let wait = retry_hdr.unwrap_or(1);
+                let wait_secs = gate.arm(wait);
+                return Err(SpotifyError::RateLimited {
+                    status,
+                    retry_after_secs: if wait_secs > 0 { wait_secs } else { wait },
+                });
+            }
+            gate.record_success();
+            let bytes = response
+                .bytes()
+                .map_err(|e| SpotifyError::Transport(format!("image upload read failed: {e}")))?;
+            let value = Self::parse_json_response("image upload", status, &bytes, retry_hdr)?;
+            return value
+                .get("uploadToken")
+                .or_else(|| value.get("upload_token"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .filter(|token| !token.is_empty())
+                .ok_or_else(|| {
+                    SpotifyError::Parse("image upload response has no uploadToken".into())
+                });
+        }
+    }
 }
 
 /// User-facing hint shown when a user-scoped internal call has no `sp_dc` cookie.
 #[must_use]
 pub fn user_token_hint() -> String {
-    "This Spotify feature needs a signed-in web session. In Settings > Account > Advanced account, paste your sp_dc cookie from open.spotify.com (or sign in there in a browser and copy the sp_dc cookie).".into()
+    "This Spotify feature needs the signed-in Spotify player session. Sign in with Spotify and wait for the player to connect.".into()
+}
+
+/// True for a real 32-hex web client id. Never let a placeholder reach clienttoken.
+fn is_valid_web_client_id(client_id: &str) -> bool {
+    let trimmed = client_id.trim();
+    trimmed.len() == 32
+        && trimmed.chars().all(|c| c.is_ascii_hexdigit())
+        && !trimmed.eq_ignore_ascii_case("oauth-fallback")
 }
 
 fn normalize_sp_dc(raw: &str) -> SpotifyResult<String> {

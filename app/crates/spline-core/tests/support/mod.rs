@@ -443,6 +443,7 @@ fn attach_local_internal(
         spclient_base: base.to_string(),
         buddy_base: base.to_string(),
         clienttoken_url: format!("{base}/v1/clienttoken"),
+        image_upload_url: format!("{base}/v4/playlist"),
         cache_dir: Some(cache_dir),
     };
     backend.with_internal(InternalClient::with_endpoints(endpoints, store))

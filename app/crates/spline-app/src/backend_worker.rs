@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use spline_core::backend::{Backend, BackendResult, TickOutcome};
 use spline_core::models::*;
-use spline_core::spotify::http::RateLimitGate;
 
 /// Sentinel error returned while a background fetch is still running.
 pub const LOADING_ERROR: &str = "__spline_loading__";
@@ -80,6 +79,8 @@ struct Shared {
     audio_settings: AudioSettings,
     cache_path: Option<String>,
     web_token_status: WebTokenStatus,
+    rate_limit_hold: bool,
+    rate_limit_remaining_secs: u64,
     offline: OfflineState,
     platform: PlatformInfo,
     providers: Vec<LyricsProviderOption>,
@@ -107,6 +108,14 @@ struct Shared {
 }
 
 impl Shared {
+    fn clear_error_entries(&mut self) {
+        let before = self.entries.len();
+        self.entries.retain(|_, entry| !entry.is_error);
+        if self.entries.len() != before {
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
     fn mark_stale(&mut self, key: &str) {
         if let Some(entry) = self.entries.get_mut(key) {
             entry.loaded_at = None;
@@ -206,7 +215,6 @@ pub struct WorkerBackend {
     tx: Sender<Message>,
     tick_accum_ms: u64,
     tick_sent_at: Instant,
-    rate_limit: RateLimitGate,
 }
 
 impl WorkerBackend {
@@ -222,7 +230,8 @@ impl WorkerBackend {
         let audio_settings = backend.get_audio_settings();
         let cache_path = backend.get_cache_path();
         let web_token_status = backend.cached_web_token_status();
-        let rate_limit = backend.rate_limit_gate().unwrap_or_default();
+        let rate_limit_hold = backend.rate_limit_hold();
+        let rate_limit_remaining_secs = backend.rate_limit_remaining_secs();
         let offline = backend.offline_state();
         let platform = backend.platform_info();
         let search_history = backend.search_history();
@@ -247,6 +256,8 @@ impl WorkerBackend {
             audio_settings,
             cache_path,
             web_token_status,
+            rate_limit_hold,
+            rate_limit_remaining_secs,
             offline,
             platform,
             providers,
@@ -276,7 +287,6 @@ impl WorkerBackend {
             tx,
             tick_accum_ms: 0,
             tick_sent_at: Instant::now(),
-            rate_limit,
         }
     }
 
@@ -346,6 +356,7 @@ impl WorkerBackend {
                     return;
                 }
                 let res = fetch(&**backend);
+                sync_rate_limit(backend.as_ref(), &shared);
                 store_result(&shared, &key_worker, epoch, res, after);
             });
             if key.starts_with("search:") {
@@ -530,6 +541,7 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
         if let Some(job) = pending_search.pop_front() {
             (job.job)(&mut backend, &shared);
             sync_player(&backend, &shared);
+            sync_rate_limit(backend.as_ref(), &shared);
             prefetches_since_tick = prefetches_since_tick.saturating_add(1);
             let tick_due =
                 pending_tick_ms >= TICK_MIN_MS && last_tick_run.elapsed() >= TICK_MIN_WALL;
@@ -552,6 +564,7 @@ fn worker_loop(backend: Box<dyn Backend>, shared: Arc<Mutex<Shared>>, rx: Receiv
         if let Some(job) = pending_prefetch.pop_front() {
             job(&mut backend, &shared);
             sync_player(&backend, &shared);
+            sync_rate_limit(backend.as_ref(), &shared);
             prefetches_since_tick = prefetches_since_tick.saturating_add(1);
             let tick_due =
                 pending_tick_ms >= TICK_MIN_MS && last_tick_run.elapsed() >= TICK_MIN_WALL;
@@ -637,6 +650,14 @@ fn sync_queue(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     state.queue = queue;
 }
 
+fn sync_rate_limit(backend: &dyn Backend, shared: &Arc<Mutex<Shared>>) {
+    let hold = backend.rate_limit_hold();
+    let remaining = backend.rate_limit_remaining_secs();
+    let mut state = lock(shared);
+    state.rate_limit_hold = hold;
+    state.rate_limit_remaining_secs = remaining;
+}
+
 fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     let auth_status = backend.auth_status();
     let auth_events = backend.auth_events();
@@ -645,6 +666,8 @@ fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     let audio_settings = backend.get_audio_settings();
     let cache_path = backend.get_cache_path();
     let web_token_status = backend.cached_web_token_status();
+    let rate_limit_hold = backend.rate_limit_hold();
+    let rate_limit_remaining_secs = backend.rate_limit_remaining_secs();
     let offline = backend.offline_state();
     let playback_error = backend.playback_error();
     let mut state = lock(shared);
@@ -655,6 +678,8 @@ fn sync_meta(backend: &Box<dyn Backend>, shared: &Arc<Mutex<Shared>>) {
     state.audio_settings = audio_settings;
     state.cache_path = cache_path;
     state.web_token_status = web_token_status;
+    state.rate_limit_hold = rate_limit_hold;
+    state.rate_limit_remaining_secs = rate_limit_remaining_secs;
     state.offline = offline;
     // Only surface a new backend error transition. An old error that the
     // backend keeps reporting after a successful retry stays cleared.
@@ -1199,27 +1224,30 @@ impl Backend for WorkerBackend {
     }
 
     fn retry_failed(&self) {
-        if self.rate_limit.begin_manual_retry().is_err() {
-            return;
-        }
+        let shared = Arc::clone(&self.shared);
+        let _ = self.tx.send(Message::Command(Box::new(move |backend, _| {
+            backend.retry_failed();
+            let hold = backend.rate_limit_hold();
+            let remaining = backend.rate_limit_remaining_secs();
+            let mut state = lock(&shared);
+            state.rate_limit_hold = hold;
+            state.rate_limit_remaining_secs = remaining;
+            if !(hold && remaining > 0) {
+                state.clear_error_entries();
+            }
+        })));
         let mut state = lock(&self.shared);
-        let before = state.entries.len();
-        state.entries.retain(|_, entry| !entry.is_error);
-        if state.entries.len() != before {
-            state.generation = state.generation.wrapping_add(1);
+        if !(state.rate_limit_hold && state.rate_limit_remaining_secs > 0) {
+            state.clear_error_entries();
         }
-    }
-
-    fn rate_limit_gate(&self) -> Option<RateLimitGate> {
-        Some(self.rate_limit.clone())
     }
 
     fn rate_limit_remaining_secs(&self) -> u64 {
-        self.rate_limit.retry_after_secs()
+        lock(&self.shared).rate_limit_remaining_secs
     }
 
     fn rate_limit_hold(&self) -> bool {
-        self.rate_limit.is_hold()
+        lock(&self.shared).rate_limit_hold
     }
 
     fn save_track(&mut self, track: Track) -> BackendResult<()> {
@@ -2432,15 +2460,26 @@ impl Backend for WorkerBackend {
         }
         state
             .command_error
-            .clone()
-            .or_else(|| state.engine_error.clone())
+            .as_deref()
+            .or(state.engine_error.as_deref())
+            .map(crate::app::playback_error_display)
     }
 
     fn offline_state(&self) -> OfflineState {
         let state = lock(&self.shared);
         let mut offline = state.offline.clone();
-        if let Some(error) = state.command_error.as_ref().or(state.engine_error.as_ref()) {
-            offline.reason = Some(error.clone());
+        if let Some(reason) = offline.reason.take() {
+            let shown = crate::app::playback_error_display(&reason);
+            if !shown.trim().is_empty() {
+                offline.reason = Some(shown);
+            }
+        }
+        if let Some(error) = state
+            .command_error
+            .as_deref()
+            .or(state.engine_error.as_deref())
+        {
+            offline.reason = Some(crate::app::playback_error_display(error));
         }
         offline
     }
@@ -2622,7 +2661,7 @@ impl Backend for WorkerBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spline_core::spotify::http::RateLimitPolicy;
+    use spline_core::spotify::http::{RateLimitGate, RateLimitPolicy};
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     struct SlowBackend {
@@ -2632,10 +2671,13 @@ mod tests {
         tick_delay: Duration,
         ticks: Option<Arc<AtomicUsize>>,
         rate_gate: Option<RateLimitGate>,
+        extra_rate_gate: Option<RateLimitGate>,
+        retry_failed_calls: Arc<AtomicUsize>,
         home_calls: Option<Arc<AtomicUsize>>,
         recover_home: Option<Arc<AtomicBool>>,
         search_log: Option<Arc<Mutex<Vec<String>>>>,
         play_error: Option<String>,
+        offline_reason: Option<String>,
         backend_error: Arc<Mutex<Option<String>>>,
     }
 
@@ -2648,16 +2690,24 @@ mod tests {
                 tick_delay: Duration::ZERO,
                 ticks: None,
                 rate_gate: None,
+                extra_rate_gate: None,
+                retry_failed_calls: Arc::new(AtomicUsize::new(0)),
                 home_calls: None,
                 recover_home: None,
                 search_log: None,
                 play_error: None,
+                offline_reason: None,
                 backend_error: Arc::new(Mutex::new(None)),
             }
         }
 
         fn with_play_error(mut self, error: &str) -> Self {
             self.play_error = Some(error.to_string());
+            self
+        }
+
+        fn with_offline_reason(mut self, reason: &str) -> Self {
+            self.offline_reason = Some(reason.to_string());
             self
         }
 
@@ -2690,6 +2740,16 @@ mod tests {
             self.rate_gate = Some(gate);
             self.home_calls = Some(calls);
             self.recover_home = Some(recover);
+            self
+        }
+
+        fn with_extra_rate_gate(mut self, gate: RateLimitGate) -> Self {
+            self.extra_rate_gate = Some(gate);
+            self
+        }
+
+        fn with_retry_counter(mut self, counter: Arc<AtomicUsize>) -> Self {
+            self.retry_failed_calls = counter;
             self
         }
     }
@@ -2915,8 +2975,38 @@ mod tests {
             })
         }
 
+        fn retry_failed(&self) {
+            if let Some(gate) = &self.rate_gate {
+                let _ = gate.begin_manual_retry();
+            }
+            if let Some(gate) = &self.extra_rate_gate {
+                let _ = gate.begin_manual_retry();
+            }
+            self.retry_failed_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn rate_limit_gate(&self) -> Option<RateLimitGate> {
             self.rate_gate.clone()
+        }
+
+        fn rate_limit_remaining_secs(&self) -> u64 {
+            let primary = self
+                .rate_gate
+                .as_ref()
+                .map_or(0, RateLimitGate::retry_after_secs);
+            let extra = self
+                .extra_rate_gate
+                .as_ref()
+                .map_or(0, RateLimitGate::retry_after_secs);
+            primary.max(extra)
+        }
+
+        fn rate_limit_hold(&self) -> bool {
+            self.rate_gate.as_ref().is_some_and(RateLimitGate::is_hold)
+                || self
+                    .extra_rate_gate
+                    .as_ref()
+                    .is_some_and(RateLimitGate::is_hold)
         }
 
         fn start_blend(&mut self, _source_id: &str) -> BackendResult<BlendSourceResult> {
@@ -3024,6 +3114,16 @@ mod tests {
         fn logout(&mut self) -> BackendResult<()> {
             self.authed = false;
             Ok(())
+        }
+
+        fn offline_state(&self) -> OfflineState {
+            OfflineState {
+                offline: false,
+                reason: self.offline_reason.clone(),
+                engine_connected: None,
+                can_play_streaming: true,
+                can_play_local: true,
+            }
         }
 
         fn platform_info(&self) -> PlatformInfo {
@@ -3179,6 +3279,30 @@ mod tests {
         }
     }
 
+    fn wait_until(mut condition: impl FnMut() -> bool, message: &str) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !condition() {
+            assert!(Instant::now() < deadline, "{message}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn pump_rate_until(
+        worker: &mut WorkerBackend,
+        condition: impl Fn(&WorkerBackend) -> bool,
+        message: &str,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if condition(worker) {
+                return;
+            }
+            worker.tick(16);
+            assert!(Instant::now() < deadline, "{message}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn rate_limited_cache_is_sticky_and_manual_retry_recovers() {
         let clock = Arc::new(AtomicU64::new(0));
@@ -3194,7 +3318,7 @@ mod tests {
             Arc::clone(&calls),
             Arc::clone(&recover),
         );
-        let worker = WorkerBackend::spawn(Box::new(backend));
+        let mut worker = WorkerBackend::spawn(Box::new(backend));
 
         let _ = worker.home();
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -3216,6 +3340,11 @@ mod tests {
         assert_eq!(gate.retry_after_secs(), 64);
 
         clock.store(64_000, Ordering::SeqCst);
+        pump_rate_until(
+            &mut worker,
+            |worker| worker.rate_limit_remaining_secs() == 0,
+            "combined countdown did not reach zero",
+        );
         for _ in 0..10 {
             let err = worker.home().unwrap_err();
             assert!(err.contains("Spotify rate limit"), "{err}");
@@ -3270,6 +3399,115 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
         assert!(!worker.rate_limit_hold());
         assert_eq!(worker.rate_limit_remaining_secs(), 0);
+    }
+
+    #[test]
+    fn combined_rate_limit_gates_show_max_countdown_and_one_retry_resets_both() {
+        let clock = Arc::new(AtomicU64::new(0));
+        let clock_primary = Arc::clone(&clock);
+        let clock_extra = Arc::clone(&clock);
+        let primary = RateLimitGate::with_clock(
+            RateLimitPolicy::default(),
+            Arc::new(move || clock_primary.load(Ordering::SeqCst)),
+        );
+        let extra = RateLimitGate::with_clock(
+            RateLimitPolicy::default(),
+            Arc::new(move || clock_extra.load(Ordering::SeqCst)),
+        );
+        assert_eq!(extra.arm(95), 100, "extra gate holds 95s + 5s margin");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let recover = Arc::new(AtomicBool::new(false));
+        let retries = Arc::new(AtomicUsize::new(0));
+        let backend = SlowBackend::new(Duration::from_millis(1), true)
+            .with_rate_limited_home(primary.clone(), Arc::clone(&calls), Arc::clone(&recover))
+            .with_extra_rate_gate(extra.clone())
+            .with_retry_counter(Arc::clone(&retries));
+        let mut worker = WorkerBackend::spawn(Box::new(backend));
+
+        let _ = worker.home();
+        wait_until(
+            || {
+                matches!(
+                    worker.home(),
+                    Err(err) if !is_loading_error(&err) && err.contains("retry in 64s")
+                )
+            },
+            "primary gate error did not arrive",
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(worker.rate_limit_hold());
+        assert_eq!(worker.rate_limit_remaining_secs(), 100);
+
+        // Primary countdown ends at 64s, but the extra gate still holds 36s.
+        clock.store(64_000, Ordering::SeqCst);
+        pump_rate_until(
+            &mut worker,
+            |worker| worker.rate_limit_remaining_secs() == 36,
+            "combined countdown did not show the extra gate",
+        );
+        assert!(worker.rate_limit_hold());
+        assert!(!crate::app::rate_limit_auto_retry_due(
+            worker.rate_limit_hold(),
+            worker.rate_limit_remaining_secs(),
+            false
+        ));
+
+        // Both gates reach zero: hold stays active and auto retry is due once.
+        clock.store(100_000, Ordering::SeqCst);
+        pump_rate_until(
+            &mut worker,
+            |worker| worker.rate_limit_remaining_secs() == 0,
+            "combined countdown did not reach zero",
+        );
+        assert!(worker.rate_limit_hold());
+        assert!(crate::app::rate_limit_auto_retry_due(
+            worker.rate_limit_hold(),
+            worker.rate_limit_remaining_secs(),
+            false
+        ));
+        assert!(!crate::app::rate_limit_auto_retry_due(
+            worker.rate_limit_hold(),
+            worker.rate_limit_remaining_secs(),
+            true
+        ));
+
+        // One retry goes through the backend and opens a probe on both gates.
+        worker.retry_failed();
+        wait_until(
+            || retries.load(Ordering::SeqCst) == 1,
+            "backend retry_failed was not called",
+        );
+        assert!(primary.wait_or_rate_limited().is_ok());
+        assert!(extra.wait_or_rate_limited().is_ok());
+        assert!(worker.rate_limit_hold());
+    }
+
+    #[test]
+    fn worker_playback_and_offline_errors_never_show_rate_limit_text() {
+        let mut worker = WorkerBackend::spawn(Box::new(
+            SlowBackend::new(Duration::from_millis(20), false)
+                .with_play_error("Spotify rate limit — retry in 59s")
+                .with_offline_reason("Spotify rate limited: retry in 12s"),
+        ));
+        let initial = worker.offline_state();
+        assert_eq!(
+            initial.reason.as_deref(),
+            Some(crate::app::PLAYBACK_RATE_LIMIT_FALLBACK)
+        );
+        worker.play_uri("spotify:track:t1", None).expect("queued");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = loop {
+            if let Some(error) = worker.playback_error() {
+                break error;
+            }
+            assert!(Instant::now() < deadline, "play error did not arrive");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(error, crate::app::PLAYBACK_RATE_LIMIT_FALLBACK);
+        assert!(!error.to_ascii_lowercase().contains("rate limit"));
+        let offline_reason = worker.offline_state().reason.unwrap_or_default();
+        assert_eq!(offline_reason, crate::app::PLAYBACK_RATE_LIMIT_FALLBACK);
+        assert!(!offline_reason.to_ascii_lowercase().contains("rate limit"));
     }
 
     #[test]

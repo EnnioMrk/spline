@@ -2,11 +2,11 @@
 //! waiting state with Cancel, exact error area, help, and event sync.
 
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Rect, Sense, Stroke};
-use spline_core::models::{LoginPoll, WebTokenStatus};
+use spline_core::models::LoginPoll;
 use spline_core::spotify::config::{STREAMING_REDIRECT_URI, WEB_API_REDIRECT_URI};
 use spline_core::theme::ThemeMode;
 
-use crate::app::{SplineApp, WEB_COOKIE_HINT_SHORT, WEB_COOKIE_HINT_TITLE};
+use crate::app::SplineApp;
 use crate::fonts;
 use crate::state::*;
 use crate::ui;
@@ -66,23 +66,6 @@ impl AuthGate {
 }
 
 impl SplineApp {
-    /// Show the optional sp_dc cookie hint once. Never blocks login or use.
-    pub(crate) fn prompt_web_cookie_hint(&mut self) {
-        if self.web_cookie_hint_toasted {
-            return;
-        }
-        if matches!(self.backend.web_token_status(), WebTokenStatus::User { .. }) {
-            return;
-        }
-        self.web_cookie_hint_toasted = true;
-        self.push_toast(
-            WEB_COOKIE_HINT_TITLE,
-            WEB_COOKIE_HINT_SHORT,
-            Some("Open settings"),
-            Some(Action::OpenWebCookieSettings),
-        );
-    }
-
     /// Poll auth events and any running login every frame. Returns true while
     /// the app is signed out and must show the gate.
     pub fn sync_auth(&mut self, now: f64) -> bool {
@@ -108,14 +91,14 @@ impl SplineApp {
                 "logout" => {
                     self.auth_gate.phase = AuthPhase::Idle;
                     self.auth_gate.error = None;
-                    self.web_cookie_hint_toasted = false;
                 }
                 "login" => {
                     self.auth_gate.phase = AuthPhase::Idle;
                     self.auth_gate.error = None;
                 }
                 "web_cookie_hint" => {
-                    self.prompt_web_cookie_hint();
+                    // s36 uses the playback session automatically. The
+                    // optional sp_dc cookie lives in Advanced account only.
                 }
                 _ => {}
             }
@@ -187,7 +170,6 @@ impl SplineApp {
         self.auth_gate.opened_at = now;
         self.invalidate_snapshot();
         self.push_toast("Signed in to Spotify", "Loading your library", None, None);
-        self.prompt_web_cookie_hint();
     }
 
     pub fn do_logout(&mut self) {
@@ -218,7 +200,6 @@ impl SplineApp {
                 self.followed_users_cache = None;
                 self.user_profile_cache = None;
                 self.toasts.clear();
-                self.web_cookie_hint_toasted = false;
                 self.lyrics = None;
                 self.lyrics_error = None;
                 self.lyrics_loaded_uri.clear();

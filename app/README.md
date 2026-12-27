@@ -63,7 +63,7 @@ cargo test --workspace
 cargo build --release -p spline-app
 ```
 
-The test suite has 302 tests.
+The test suite has 323 tests.
 
 Headless startup smoke test (from `app/`):
 
@@ -82,25 +82,29 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 The current set has 167 PNGs in `docs/screenshots/` (165 recaptured from the
-v0.4.0 release binary plus 2 harness PNGs).
+v0.5.0 release binary plus 2 harness PNGs).
 
 **v0.2.4 requires re-login because the old client ID is blocked by Spotify. Your
-playback sign-in is kept; sign in once to reconnect Web API.** v0.4.0 reduces
-Spotify rate limits with internal-first routing for profile, Home, library
-(liked tracks, playlists, albums, artists), playlist/track details, and
-search; internal OAuth bearer fallback and the sp_dc web token; per-host
-rate-limit gates; GET response caching with TTL and single-flight coalescing;
-mutation invalidation; a global concurrency cap (3) with 15 ms spacing; short
-Retry-After auto-retry; and zero Web API calls at play start. The UI shows a
-live "Spotify rate limit — retry in Ns" countdown with one auto retry, disables
-Retry until 0, shows a one-time sp_dc hint with Settings > Account > Advanced
-account steps, and Diagnostics shows Web API token, internal API status,
-rate-limit remaining, and last error source/host. Live internal endpoint shapes
-and whether Spotify accepts the OAuth streaming bearer on internal endpoints
-are untested in this sandbox; if rejected, paste the sp_dc cookie once.
-Mutations, remote Connect player state/commands, and
-album/artist/show/episode/audiobook details still use Web API; holds longer
-than 1 s still fast-fail for non-playback reads. v0.3.0 added persistent file
+playback sign-in is kept; sign in once to reconnect Web API.** v0.5.0 uses
+internal Spotify endpoints for all normal operation like the official client:
+librespot session login5 Bearer plus real keymaster client-token (automatic
+after login/prewarm; session-first auth, sp_dc cookie only as fallback) over
+spclient and pathfinder/GraphQL. Public `api.spotify.com/v1` is unreachable in
+production. Library, home, search, details, records, playlists, likes,
+mutations, recents, devices, and transfer use internal endpoints; endpoints
+use bundle-current queries (`libraryV3`, `fetchLibraryTracks`,
+`getAudiobooksMetadata`) with pagination. Liked songs serve stale cache or defer
+retry on 429; playback never shows or is blocked by rate-limit text; per-host
+gates drive a combined countdown and `retry_failed` recovery; engine token
+refresh runs in the background with a generation guard; metadata fallbacks are
+non-blocking. The automatic sp_dc paste prompt is removed; the sp_dc notice is
+optional fallback; Diagnostics shows Playback session (automatic) plus separate
+sp_dc cookie status; playback errors are sanitized. Limits: live Spotify
+internal response shapes and persisted query hashes are untested in this
+sandbox (fixtures are synthetic); check scripts do not exercise the librespot
+bridge path; login still uses Spotify OAuth (`accounts.spotify.com`) for the
+streaming credential; real macOS playback/Connect is untested; one sign-in
+after v0.2.4 is still required if not done. v0.3.0 added persistent file
 logging and Settings > Diagnostics, real librespot error text, elapsed
 Connecting/Buffering seconds, and context-load retry with a 6 s timeout.
 
@@ -123,10 +127,26 @@ Finder opens Terminal for it.
   opacity, rail stays sharp, only search bar/results island are opaque),
   centered autofocused input, 160 ms debounce, visible previous results, a
   latest-wins worker queue, fixed error/no-results layout (Try again fits the
-  island), and internal-first search: `searchDesktop` whenever internal access
-  exists (sp_dc web token or internal OAuth bearer), with Web API `/search`
-  fallback when internal access is absent or `SPLINE_INTERNAL_SEARCH=0`; never
-  anonymous `searchDesktop`.
+  island), and internal search: session-first auth (login5/keymaster or sp_dc
+  fallback), `searchDesktop` whenever internal access exists, and Web API
+  `/search` only when `SPLINE_INTERNAL_SEARCH=0`; never anonymous
+  `searchDesktop`.
+- v0.5.0 internal-only normal operation like the official client: librespot
+  session login5 Bearer plus real keymaster client-token (automatic after
+  login/prewarm; session-first auth, sp_dc cookie only as fallback) over
+  spclient and pathfinder/GraphQL. Public `api.spotify.com/v1` is unreachable
+  in production (`internal_only=true`); library, home, search, details,
+  records, playlists, likes, mutations, recents, devices, and transfer use
+  internal endpoints, with `libraryV3`, `fetchLibraryTracks`, and
+  `getAudiobooksMetadata` queries and pagination. Liked songs serve stale cache
+  or defer retry on 429; playback errors are sanitized and never show
+  rate-limit text; per-host gates are visible to the UI with combined countdown
+  and `retry_failed` recovery; engine token refresh runs in the background with
+  a generation guard; metadata fallbacks are non-blocking. The automatic sp_dc
+  prompt is removed; Advanced account marks sp_dc as optional fallback;
+  Diagnostics shows Playback session (automatic) plus separate sp_dc status.
+  `scripts/slow-server-check.sh` and `scripts/rate-limit-check.sh` stub internal
+  endpoints and assert zero public Web API calls and smooth frames.
 - v0.4.0 internal-first data routing for profile, Home, library (liked tracks,
   playlists, albums, artists), playlist details, track details, and search.
   Internal OAuth bearer fallback is wired from OAuth login; the sp_dc cookie
@@ -160,10 +180,10 @@ Finder opens Terminal for it.
 - Settings > Diagnostics tab shows the persistent log file path
   (`spline.log`, 2 MB rotation, mirrors stderr), Open log folder, Copy log
   path, Copy recent log, playback status (state, engine, last playback error),
-  Web API token status, internal API status, rate-limit remaining, and last
-  error source/host. Playback errors show the full real error in a 12 s toast
-  with Copy error and a persistent error strip above the player bar with
-  Retry, Copy error, and dismiss.
+  Playback session (automatic), separate sp_dc web cookie status, rate-limit
+  remaining, and last error source/host. Playback errors show the full real
+  error in a 12 s toast with Copy error and a persistent error strip above the
+  player bar with Retry, Copy error, and dismiss.
 - Single-line inputs are vertically centered; vertical wheel scrolls the page,
   shelves scroll horizontally with shift+wheel, horizontal trackpad, or drag;
   settings and overlays use a blurred dimmed backdrop while the shell stays
@@ -284,8 +304,12 @@ support them. Set `SPLINE_DISABLE_NATIVE=1` to skip all native integrations
   `$XDG_CACHE_HOME/spline/covers` or `~/.cache/spline/covers`, bounded to 128
   files and 32 MiB; failed covers stay placeholders until restart)
 - `SPLINE_INTERNAL_SEARCH=0` (disable internal search and force Web API search
-  with the user OAuth token; default uses internal search `searchDesktop`
-  whenever internal access exists with a 60 s cache)
+  with the user OAuth token; default uses internal search `searchDesktop` with
+  session-first auth and a 60 s cache)
+- `SPLINE_INTERNAL_BASE=/url` (internal endpoint base override for tests and
+  scripts; per-service overrides are in `docs/BACKEND.md`)
+- `SPLINE_INTERNAL_CACHE=/path/to/cache` (internal web bundle cache folder;
+  default `$XDG_CACHE_HOME/spline/internal` or `~/.cache/spline/internal`)
 - `SPLINE_SPOTIFY_STORE=/path/to/store.json` (secret store path for tests;
   default `$XDG_CONFIG_HOME/spline/secure-store.json` or
   `~/.config/spline/secure-store.json`, mode 0600)
@@ -297,10 +321,10 @@ The full `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
 
 - Browse/new releases/categories, radio/playlist recommendations, related
   artists, track credits, user search/profiles, and the Now Playing panel use
-  Spotify's internal web-player persisted queries with an anonymous token.
-  They work without a user secret but depend on Unofficial endpoints that can
-  change with web-player builds or be blocked on some networks; errors show
-  inline with Retry.
+  Spotify's internal web-player persisted queries. v0.5.0 uses the live
+  playback session (login5/keymaster) first and sp_dc only as fallback; these
+  endpoints are unofficial and can change with web-player builds or be blocked
+  on some networks; errors show inline with Retry.
 - Optional user web cookie (`sp_dc`): paste it in Settings > Account >
   Advanced account (masked field, never shown or logged, stored only in the
   secure store under `spotify.web.sp_dc`, cleared on sign-out). It unlocks
@@ -325,8 +349,7 @@ The full `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
   and audiobooks. The Users filter uses the internal user search and pages
   through `search_users`; public Web API search never sends type=user.
   Search results page by 10.
-- Play next is append-only on the public Web API. Selecting Play next adds the
-  track to the end of the queue.
+- Play next adds the track to the end of the queue.
 - Local playback plays one file at a time. The next/previous buttons show an
   error for local files. Local playback has play/pause/seek/volume/progress;
   it does not apply the EQ, speed, or normalization chain.
@@ -343,20 +366,21 @@ The full `SPLINE_SPOTIFY_*_BASE` endpoint override list is in
 - Discord Rich Presence needs `SPLINE_DISCORD_CLIENT_ID`. Without it the
   toggle has no visible effect.
 - Settings language is a preference; UI labels translate only in part. Live
-  Spotify login, Web API writes, and librespot audio remain untested without
-  Premium credentials and an audio device. See `docs/BACKEND.md`.
+  Spotify login, live internal writes, and librespot audio remain untested
+  without Premium credentials and an audio device. See `docs/BACKEND.md`.
 - v0.3.0 playback diagnostics: the persistent log and real librespot error
   text are tested with local/fake engines, not on a live macOS session. The
   root cause of the macOS `Unavailable` failure is still unconfirmed (likely a
   librespot track loader failure or the Spirc context path). Some core
   `eprintln!` lines stay on stderr only and are not written to the log file.
-- v0.4.0 rate-limit changes: live internal endpoint shapes and whether Spotify
-  accepts the OAuth streaming bearer on internal endpoints are untested; if
-  rejected, paste the sp_dc cookie once in Settings > Account > Advanced
-  account (the one-time hint shows the steps). Mutations (save/unsave, playlist
-  edit/create) and remote Connect player state/commands still use Web API;
-  album/artist/show/episode/audiobook details still use Web API; holds longer
-  than 1 s still fast-fail for non-playback reads.
+- v0.4.0 rate-limit changes are superseded by v0.5.0 internal-only normal
+  operation. v0.5.0 limits: live Spotify response shapes for internal endpoints
+  and persisted query hashes are untested in this sandbox (new fixtures are
+  synthetic and handcrafted from documented shapes); the check scripts do not
+  exercise the librespot bridge path; login still uses Spotify OAuth
+  (`accounts.spotify.com`) for the streaming credential, not
+  `api.spotify.com`; real macOS playback/Connect is still untested; one sign-in
+  after v0.2.4 is still required if not done.
 - Android files are unverified. See `docs/ANDROID.md`.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),

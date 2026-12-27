@@ -267,7 +267,9 @@ impl AuthManager {
         }
     }
 
-    fn rate_limit_gate(&self) -> RateLimitGate {
+    /// Shared rate-limit gate for the accounts host.
+    #[must_use]
+    pub fn rate_limit_gate(&self) -> RateLimitGate {
         self.rate_limit.lock().map_or_else(
             |_| RateLimitGate::for_host("accounts.spotify.com"),
             |guard| guard.clone(),

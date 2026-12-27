@@ -8,9 +8,9 @@ use spline_core::models::{BlendInfo, Playlist, PlaylistPatch, Track};
 use spline_core::theme::{Color, ThemeMode};
 
 use crate::app::{
-    format_error_message, format_time, rate_limit_status_text, retry_button_enabled,
-    retry_button_label, spotify_link, web_api_status_text, web_token_status_text, Snapshot,
-    SplineApp, WEB_COOKIE_HINT_BODY, WEB_COOKIE_HINT_HEADING,
+    format_error_message, format_time, playback_error_display, rate_limit_status_text,
+    retry_button_enabled, retry_button_label, spotify_link, web_api_status_text,
+    web_token_status_text, Snapshot, SplineApp, WEB_COOKIE_HINT_BODY, WEB_COOKIE_HINT_HEADING,
 };
 use crate::backend_worker::is_loading_error;
 use crate::fonts;
@@ -2543,15 +2543,15 @@ impl SplineApp {
             fonts::semibold(14.5),
             ui::c(self.theme.text),
         );
-        // Status pill.
+        // Status pill for the optional sp_dc cookie.
         let status = self.backend.web_token_status();
         let (status_label, status_tone) = match &status {
-            spline_core::models::WebTokenStatus::Missing => ("Missing".to_string(), 0u8),
-            spline_core::models::WebTokenStatus::Anonymous => ("Anonymous".to_string(), 1u8),
+            spline_core::models::WebTokenStatus::Missing => ("Not set".to_string(), 0u8),
+            spline_core::models::WebTokenStatus::Anonymous => ("Not set".to_string(), 0u8),
             spline_core::models::WebTokenStatus::User { name } => {
                 let label = match name {
-                    Some(n) => format!("User · {n}"),
-                    None => "User".into(),
+                    Some(n) => format!("Set · {n}"),
+                    None => "Set".into(),
                 };
                 (label, 2u8)
             }
@@ -2683,11 +2683,8 @@ impl SplineApp {
         }
         // Session note and private session documentation row.
         let note = match status_tone {
-            2 => "User web session active: friends, follows, Blend, and plan can load.",
-            1 => {
-                "Anonymous web token only. Paste sp_dc to unlock friends, follows, Blend, and plan."
-            }
-            _ => "No web token yet. Internal features need a network connection.",
+            2 => "Optional sp_dc saved: web session active.",
+            _ => "Optional. Internal API uses the playback session automatically.",
         };
         ui::text_left(
             p,
@@ -3828,13 +3825,14 @@ impl SplineApp {
             ui::c(self.theme.text_2),
         );
         if let Some(reason) = &offline.reason {
+            let reason = playback_error_display(reason);
             ui::text_left(
                 p,
                 Rect::from_min_size(
                     pos2(storage.left() + 14.0, storage.top() + 142.0),
                     vec2(storage.width() - 28.0, 18.0),
                 ),
-                reason,
+                &reason,
                 fonts::body(11.0),
                 ui::c(self.theme.text_3),
             );
@@ -4359,8 +4357,13 @@ impl SplineApp {
         let offline = self.backend.offline_state();
         let last_error = self
             .playback_error
-            .clone()
-            .or_else(|| self.backend.playback_error());
+            .as_deref()
+            .map(playback_error_display)
+            .or_else(|| {
+                self.backend
+                    .playback_error()
+                    .map(|error| playback_error_display(&error))
+            });
         let has_error = last_error.is_some();
         let error_text = last_error.unwrap_or_else(|| "None".into());
         let state_text = if snap.player.loading {
@@ -4382,9 +4385,9 @@ impl SplineApp {
         let rate_text =
             rate_limit_status_text(snap.rate_limit_hold, snap.rate_limit_remaining_secs);
         let auth_status = self.backend.auth_status();
-        let web_api_text = web_api_status_text(&auth_status);
+        let internal_text = web_api_status_text(&auth_status);
         let web_token = self.backend.web_token_status();
-        let internal_text = web_token_status_text(&web_token);
+        let cookie_text = web_token_status_text(&web_token);
         let host_text = self
             .last_error_host(snap, offline.reason.as_deref())
             .unwrap_or_else(|| "Not available".to_string());
@@ -4409,8 +4412,8 @@ impl SplineApp {
             ("State", state_text),
             ("Engine", engine_text),
             ("Rate limit", rate_text.as_str()),
-            ("Web API", web_api_text.as_str()),
             ("Internal API", internal_text.as_str()),
+            ("Web cookie (sp_dc)", cookie_text.as_str()),
             ("Last error source", source_text.as_str()),
             ("Last error host", host_text.as_str()),
         ]

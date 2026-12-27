@@ -518,7 +518,6 @@ pub enum Action {
     ToggleQueue,
     OpenFullscreen,
     OpenSettings,
-    OpenWebCookieSettings,
     CloseOverlay,
     PinSidebar(String),
     HideSidebar(String),

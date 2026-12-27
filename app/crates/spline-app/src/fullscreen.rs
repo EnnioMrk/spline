@@ -372,7 +372,7 @@ impl SplineApp {
                     self.player_timeline_target = ms as f64;
                     self.player_timeline_at = now;
                     if let Err(e) = self.backend.seek(ms) {
-                        self.push_toast("Could not seek", e, None, None);
+                        self.push_playback_error_toast("Could not seek", e);
                     }
                 }
             }
@@ -415,7 +415,7 @@ impl SplineApp {
             );
             if resp.clicked() {
                 if let Err(e) = self.backend.set_shuffle(!snap.player.shuffle) {
-                    self.push_toast("Could not change shuffle", e, None, None);
+                    self.push_playback_error_toast("Could not change shuffle", e);
                 }
             }
             // Previous.
@@ -431,7 +431,7 @@ impl SplineApp {
             );
             if resp.clicked() {
                 if let Err(e) = self.backend.back() {
-                    self.push_toast("Could not go back", e, None, None);
+                    self.push_playback_error_toast("Could not go back", e);
                 }
             }
             // Play / pause: white 30px icon, 2px right nudge while paused, morph on change.
@@ -477,7 +477,7 @@ impl SplineApp {
             }
             if resp.clicked() {
                 if let Err(e) = self.backend.toggle_play() {
-                    self.push_toast("Could not change playback", e, None, None);
+                    self.push_playback_error_toast("Could not change playback", e);
                 }
             }
             // Next.
@@ -492,7 +492,7 @@ impl SplineApp {
             );
             if resp.clicked() {
                 if let Err(e) = self.backend.next() {
-                    self.push_toast("Could not skip track", e, None, None);
+                    self.push_playback_error_toast("Could not skip track", e);
                 }
             }
             // Repeat.
@@ -520,7 +520,7 @@ impl SplineApp {
             if resp.clicked() {
                 let mode = next_repeat(&snap.player.repeat);
                 if let Err(e) = self.backend.set_repeat(mode) {
-                    self.push_toast("Could not change repeat", e, None, None);
+                    self.push_playback_error_toast("Could not change repeat", e);
                 }
             }
 
@@ -558,7 +558,7 @@ impl SplineApp {
             );
             if m_resp.clicked() {
                 if let Err(e) = self.backend.toggle_mute() {
-                    self.push_toast("Could not change mute", e, None, None);
+                    self.push_playback_error_toast("Could not change mute", e);
                 }
             }
             let rail_x = picker_x + 34.0;
@@ -586,11 +586,11 @@ impl SplineApp {
                     let f = ((pos.x - rail_x) / rail_w).clamp(0.0, 1.0) as f64;
                     if snap.player.muted && f > 0.0 {
                         if let Err(e) = self.backend.toggle_mute() {
-                            self.push_toast("Could not change mute", e, None, None);
+                            self.push_playback_error_toast("Could not change mute", e);
                         }
                     }
                     if let Err(e) = self.backend.set_volume(f) {
-                        self.push_toast("Could not change volume", e, None, None);
+                        self.push_playback_error_toast("Could not change volume", e);
                     }
                 }
             }
@@ -599,7 +599,7 @@ impl SplineApp {
                 if wheel.abs() > 0.1 {
                     let vol = (snap.player.volume + f64::from(wheel) * 0.04).clamp(0.0, 1.0);
                     if let Err(e) = self.backend.set_volume(vol) {
-                        self.push_toast("Could not change volume", e, None, None);
+                        self.push_playback_error_toast("Could not change volume", e);
                     }
                 }
             }
@@ -1400,7 +1400,7 @@ impl SplineApp {
         }
         if let Some(ms) = click_seek {
             if let Err(e) = self.backend.seek(ms) {
-                self.push_toast("Could not seek", e, None, None);
+                self.push_playback_error_toast("Could not seek", e);
             }
             self.fs_free_until = 0.0;
         }

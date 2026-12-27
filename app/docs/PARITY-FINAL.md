@@ -389,9 +389,9 @@ bash scripts/screenshots.sh docs/screenshots ./target/release/spline
 ```
 
 Results: fmt/clippy clean; workspace tests 146 passed at strand s11, 0 failed
-(current v0.4.0 suite: 302 passed; see the v0.4.0 hotfix addendum); release
+(current v0.5.0 suite: 323 passed; see the v0.5.0 hotfix addendum); release
 build ok; strand s11 screenshot run 114 ok, 0 ERR, 116 PNGs in
-`docs/screenshots/` (2 harness shots kept; current v0.4.0 set: 165 script
+`docs/screenshots/` (2 harness shots kept; current v0.5.0 set: 165 script
 scenes, 167 PNGs). Recaptured GPU shots: `home-ribbons-1440-dark`,
 `home-ribbons-1440-light`, `home-ribbons-1024-dark`, `fullscreen-veil-1440-dark`,
 `fullscreen-veil-1024-dark`; recaptured `fullscreen-1024-dark`,
@@ -906,3 +906,63 @@ updated to v0.4.0 (20 selected of 167 PNGs). Download file names are unchanged;
 size/SHA-256 labels are marked stale placeholders to refresh after the v0.4.0
 CI artifacts are attached; the macOS tar contains `Spline.app`. No Worker
 deploy, no commit or push.
+
+
+# Strand s36-s42 hotfix addendum — v0.5.0
+
+Date: 2026-12-27. Version bumped 0.4.0 -> 0.5.0 in `Cargo.toml`/`Cargo.lock`.
+Independent audits s38/s41/s43 completed with final verdict SHIP.
+
+- All normal operation uses internal Spotify endpoints like the official
+  client: librespot session login5 Bearer plus real keymaster client-token
+  (automatic after login/prewarm; session-first auth, sp_dc cookie only as
+  fallback) via spclient + pathfinder/GraphQL. Public `api.spotify.com/v1` is
+  unreachable in production (`RealBackend` `internal_only=true`; all
+  `self.api` call sites guarded; radio/autoplay internal).
+- Library, home, search, details, records, playlists, likes, mutations,
+  recents, devices, and transfer are internal; liked songs serve stale cache or
+  defer retry on 429; playback never shows or is blocked by rate-limit text.
+  Per-host rate-limit gates (open, api-partner, spclient, guc-spclient buddy,
+  clienttoken, image-upload, auth, lyrics) are visible to the UI with a
+  combined countdown and `retry_failed` recovery; engine token refresh runs in
+  the background with a generation guard; metadata fallbacks are non-blocking.
+  Endpoints updated to bundle-current queries (`libraryV3`,
+  `fetchLibraryTracks`, `getAudiobooksMetadata`) with pagination.
+- App removed the automatic sp_dc paste prompt; the sp_dc notice is optional
+  fallback; Diagnostics shows "Playback session (automatic)" plus separate
+  sp_dc cookie status; playback errors never show rate-limit text (sanitized);
+  the worker uses combined backend rate-limit state.
+- `scripts/slow-server-check.sh` and `scripts/rate-limit-check.sh` stub internal
+  endpoints, assert zero public Web API calls, and check smooth frames.
+
+Honest limits: live Spotify response shapes for internal endpoints and
+persisted query hashes are untested in this sandbox (new fixtures are synthetic
+and handcrafted); the scripts do not exercise the librespot bridge path; login
+still uses Spotify OAuth (`accounts.spotify.com`) to get the streaming
+credential (not `api.spotify.com`); real macOS playback/Connect is still
+untested; one sign-in after v0.2.4 is still required if not done; some core
+`eprintln!` lines stay on stderr only.
+
+Checks (from `app/`): `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings` on default 1.98 and stable 1.100,
+`cargo test --workspace` (323 tests passed, 0 failed; core 242, app 81),
+`cargo build --release -p spline-app`, `scripts/slow-server-check.sh` PASS
+(home warmup max 180.11 ms, library warmup max 86.81 ms, settled max 50.69 ms,
+0 settled frames over 100 ms, zero public Web API calls),
+`scripts/rate-limit-check.sh` PASS (internal 429 `Retry-After: 59`: 1 initial
+plus 1 auto retry after countdown, pathfinder profile requests 2, hold
+re-armed, no secondary requests, zero public Web API calls, settled max
+45.32 ms, 0 over 100 ms), and `bash scripts/screenshots.sh docs/screenshots
+./target/release/spline` (165 ok, 0 ERR, 167 PNGs; same scene set, About shows
+Version 0.5.0; Diagnostics and Advanced account scenes inspected).
+
+Site prep: `site/index.html`, `site/INSTALL.md`, `README.md`, `app/README.md`,
+`app/docs/PARITY.md` updated to 0.5.0 / 323 tests / 167 screenshots, with the
+v0.2.4 re-login note and v0.3.0 log/Diagnostics notes kept prominent, and
+v0.5.0 internal-only/session-auth/optional-fallback/Diagnostics notes plus
+honest limits added. 14 of 20 site shots whose bytes changed were refreshed
+(6 unchanged); `provenance.json` updated to v0.5.0 (20 selected of 167 PNGs).
+Download file names are unchanged; `site/download/` binaries and
+`SHA256SUMS` were not modified. The v0.4.0 size/SHA-256 labels are marked
+stale placeholders to refresh after the v0.5.0 CI artifacts are attached; the
+macOS tar contains `Spline.app`. No Worker deploy, no commit or push.

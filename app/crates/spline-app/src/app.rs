@@ -190,32 +190,41 @@ pub(crate) fn rate_limit_auto_retry_due(
     rate_limit_hold && remaining_secs == 0 && !already_retried
 }
 
-/// One-time toast copy for the optional sp_dc web cookie hint.
-pub(crate) const WEB_COOKIE_HINT_TITLE: &str = "Full internal API access needs a web cookie";
-pub(crate) const WEB_COOKIE_HINT_SHORT: &str =
-    "Paste your sp_dc cookie once in Settings. Steps are there.";
-/// Persistent notice copy in Settings > Account > Advanced account.
-pub(crate) const WEB_COOKIE_HINT_HEADING: &str = "Full internal API access without rate limits";
-pub(crate) const WEB_COOKIE_HINT_BODY: &str = "Spline tries OAuth first. For full internal API access without rate limits, paste your sp_dc cookie once: open open.spotify.com and sign in. In DevTools, open Application > Cookies > sp_dc, copy the value, and paste it below. Stored only in the secure store; sign out clears it.";
+/// Persistent optional-fallback notice in Settings > Account > Advanced account.
+pub(crate) const WEB_COOKIE_HINT_HEADING: &str = "Optional fallback: Spotify web cookie (sp_dc)";
+pub(crate) const WEB_COOKIE_HINT_BODY: &str = "Internal API access works automatically from your playback session. The sp_dc cookie is optional and only a fallback if internal calls fail. To add it: open open.spotify.com and sign in. In DevTools, open Application > Cookies > sp_dc, copy the value, and paste it below. Stored only in the secure store; sign out clears it.";
 
-/// Settings diagnostics label for the OAuth Web API token presence.
+/// Settings diagnostics label for automatic internal API access.
 #[must_use]
 pub(crate) fn web_api_status_text(auth: &AuthStatus) -> String {
     if auth.authenticated {
-        "Token present".to_string()
+        "Playback session (automatic)".to_string()
     } else {
-        "No token".to_string()
+        "Signed out".to_string()
     }
 }
 
-/// Settings diagnostics label for the internal web-player token status.
+/// Settings diagnostics label for the optional sp_dc web cookie status.
 #[must_use]
 pub(crate) fn web_token_status_text(status: &WebTokenStatus) -> String {
     match status {
-        WebTokenStatus::Missing => "Missing".to_string(),
-        WebTokenStatus::Anonymous => "Anonymous only (no sp_dc)".to_string(),
-        WebTokenStatus::User { name: Some(name) } => format!("User session · {name}"),
-        WebTokenStatus::User { name: None } => "User session".to_string(),
+        WebTokenStatus::User { .. } => "Set".to_string(),
+        WebTokenStatus::Anonymous | WebTokenStatus::Missing => "Not set (optional)".to_string(),
+    }
+}
+
+/// Generic fallback for a playback error that carries only rate-limit text.
+pub(crate) const PLAYBACK_RATE_LIMIT_FALLBACK: &str =
+    "Playback failed. Spotify could not start audio. Try again.";
+
+/// Never show a rate-limit countdown in a playback error. A rate-limit text
+/// becomes a generic playback failure; real errors stay verbatim.
+#[must_use]
+pub(crate) fn playback_error_display(error: &str) -> String {
+    if is_rate_limit_text(error) {
+        PLAYBACK_RATE_LIMIT_FALLBACK.to_string()
+    } else {
+        error.to_string()
     }
 }
 
@@ -237,15 +246,11 @@ pub(crate) fn playback_loading_label(player: &PlaybackState, elapsed_secs: u64) 
     playback_loading_text(player).map(|label| format!("{label} {elapsed_secs}s"))
 }
 
-/// Full real playback error text for the error toast (rate-limit countdown
-/// applied when needed; normal errors stay verbatim).
+/// Full real playback error text for the error toast. Playback never shows a
+/// rate-limit countdown; a rate-limit text becomes a generic playback failure.
 #[must_use]
-pub(crate) fn playback_error_toast_text(
-    error: &str,
-    rate_limit_hold: bool,
-    remaining_secs: u64,
-) -> String {
-    format_error_message(error, rate_limit_hold, remaining_secs)
+pub(crate) fn playback_error_toast_text(error: &str) -> String {
+    playback_error_display(error)
 }
 
 /// Add captured librespot/core root error detail when the backend error is
@@ -463,8 +468,6 @@ pub struct SplineApp {
     pub rate_limit_auto_retried: bool,
     /// True after the active hold wrote its diagnostic log line.
     pub rate_limit_logged: bool,
-    /// True after the web cookie hint toast showed once in this session.
-    pub web_cookie_hint_toasted: bool,
 
     // Feature caches for browse, radio, profiles, credits, panels and friends.
     pub browse_cache: Option<Result<BrowseAll, String>>,
@@ -745,11 +748,13 @@ impl SplineApp {
 
     fn report_playback_error(&mut self, title: &'static str, message: String, from_backend: bool) {
         let raw_error = message;
-        let detail = crate::logging::engine_error_detail_since(self.play_log_seq);
-        let message = enrich_playback_error_message(&raw_error, detail.as_deref());
-        let hold = self.backend.rate_limit_hold();
-        let remaining = self.backend.rate_limit_remaining_secs();
-        let shown = playback_error_toast_text(&message, hold, remaining);
+        let shown = if is_rate_limit_text(&raw_error) {
+            playback_error_display(&raw_error)
+        } else {
+            let detail = crate::logging::engine_error_detail_since(self.play_log_seq);
+            let message = enrich_playback_error_message(&raw_error, detail.as_deref());
+            playback_error_toast_text(&message)
+        };
         self.last_playback_error = Some(raw_error);
         self.playback_error = Some(shown.clone());
         self.playback_error_tracks_backend = from_backend;
@@ -810,10 +815,7 @@ impl SplineApp {
     fn sync_rate_limit_ui(&mut self, hold: bool, remaining: u64) {
         if let Some(error) = &self.playback_error {
             if is_rate_limit_text(error) {
-                let shown = format_error_message(error, hold, remaining);
-                if *error != shown {
-                    self.playback_error = Some(shown);
-                }
+                self.playback_error = Some(playback_error_display(error));
             }
         }
         for toast in &mut self.toasts {
@@ -858,9 +860,6 @@ impl SplineApp {
 
     /// Retry the last requested playback after a failure.
     pub fn retry_playback(&mut self) {
-        if self.rate_limit_blocked() {
-            return;
-        }
         self.state_override = None;
         self.retry_all_failed();
         self.replay_playback_after_retry(true);
@@ -1084,7 +1083,6 @@ impl SplineApp {
             last_play_request_at: -100.0,
             rate_limit_auto_retried: false,
             rate_limit_logged: false,
-            web_cookie_hint_toasted: false,
             browse_cache: None,
             browse_page_cache: None,
             browse_page_key: String::new(),
@@ -1199,8 +1197,9 @@ impl SplineApp {
             let error = error.replace("%20", " ");
             let error = error.trim().to_string();
             if !error.is_empty() {
-                app.playback_error = Some(error.clone());
-                app.push_error_toast("Could not play", &error);
+                let shown = playback_error_display(&error);
+                app.playback_error = Some(shown.clone());
+                app.push_error_toast("Could not play", &shown);
             }
         }
         if std::env::var("SPLINE_MOCK_SIGNED_OUT").is_ok_and(|v| v == "1") {
@@ -1689,6 +1688,18 @@ impl SplineApp {
             items,
             opened: now,
         });
+    }
+
+    /// Show a playback/engine command error. Rate-limit text becomes a
+    /// generic playback failure and never shows a countdown.
+    pub(crate) fn push_playback_error_toast(
+        &mut self,
+        title: impl Into<String>,
+        error: impl Into<String>,
+    ) {
+        let error = error.into();
+        let shown = playback_error_display(&error);
+        self.push_toast(title, shown, None, None);
     }
 
     pub fn push_toast(
@@ -2942,11 +2953,12 @@ impl SplineApp {
     // -------------------------- action handling --------------------------
 
     /// Run a backend action and surface a failure as a toast. Returns true on success.
+    /// Playback command errors never show a rate-limit countdown.
     pub fn act(&mut self, result: BackendResult<()>, title: &str) -> bool {
         match result {
             Ok(()) => true,
             Err(err) => {
-                self.push_toast(title, err, None, None);
+                self.push_playback_error_toast(title, err);
                 false
             }
         }
@@ -3313,11 +3325,6 @@ impl SplineApp {
             Action::ToggleQueue => self.queue_open = !self.queue_open,
             Action::OpenFullscreen => self.fullscreen_open = true,
             Action::OpenSettings => self.open_settings(now),
-            Action::OpenWebCookieSettings => {
-                self.open_settings(now);
-                self.settings_tab = SettingsTab::Account;
-                self.settings_scroll = 150.0;
-            }
             Action::CloseOverlay => {
                 if self.context_menu.is_some() {
                     self.context_menu = None;
@@ -3415,7 +3422,7 @@ impl SplineApp {
             Action::TransferPlayback(device_id) => {
                 match self.backend.transfer_playback(&device_id, false) {
                     Ok(()) => self.push_toast("Playback moved", device_id, None, None),
-                    Err(e) => self.push_toast("Could not change output", e, None, None),
+                    Err(e) => self.push_playback_error_toast("Could not change output", e),
                 }
             }
             Action::SaveShow(show, save) => {
@@ -4068,14 +4075,14 @@ impl SplineApp {
             let p = self.backend.progress_ms();
             let d = self.backend.duration_ms();
             if let Err(e) = self.backend.seek((p + 5000).min(d.max(p))) {
-                self.push_toast("Could not seek", e, None, None);
+                self.push_playback_error_toast("Could not seek", e);
             }
             return;
         }
         if combo_matches_shortcut(&self.settings, ctx, mods, mod_key, "seekBack") {
             let p = self.backend.progress_ms();
             if let Err(e) = self.backend.seek(p.saturating_sub(5000)) {
-                self.push_toast("Could not seek", e, None, None);
+                self.push_playback_error_toast("Could not seek", e);
             }
             return;
         }
@@ -4845,12 +4852,9 @@ impl SplineApp {
             warning,
         );
         let copy_label = "Copy error";
-        let rate_hold = self.backend.rate_limit_hold();
-        let rate_remaining = self.backend.rate_limit_remaining_secs();
-        let retry_label = retry_button_label("Retry now", rate_hold, rate_remaining);
-        let retry_enabled = retry_button_enabled(rate_hold, rate_remaining);
+        let retry_label = "Retry now";
         let copy_w = ui::text_width(ui, copy_label, fonts::body(12.5)) + 24.0;
-        let retry_w = ui::text_width(ui, &retry_label, fonts::semibold(12.5)) + 28.0;
+        let retry_w = ui::text_width(ui, retry_label, fonts::semibold(12.5)) + 28.0;
         let close_w = 26.0;
         let gap = 8.0;
         let close_rect = Rect::from_center_size(
@@ -4909,41 +4913,27 @@ impl SplineApp {
             self.apply_action(Action::CopyText(error.clone()));
         }
 
-        let retry_resp = ui.interact(
-            retry_rect,
-            egui::Id::new("player-error-retry"),
-            if retry_enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        let retry_resp = if retry_enabled {
-            retry_resp.on_hover_cursor(CursorIcon::PointingHand)
-        } else {
-            retry_resp
-        };
-        let retry_col = if !retry_enabled {
-            c(self.theme.fill)
-        } else if retry_resp.hovered() {
+        let retry_resp = ui
+            .interact(
+                retry_rect,
+                egui::Id::new("player-error-retry"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let retry_col = if retry_resp.hovered() {
             c(self.theme.accent).gamma_multiply(0.92)
         } else {
             c(self.theme.accent)
-        };
-        let retry_text_col = if retry_enabled {
-            c(self.theme.btn_text)
-        } else {
-            c(self.theme.text_3)
         };
         painter.rect_filled(retry_rect, corner(8.0), retry_col);
         ui::text_center(
             painter,
             retry_rect,
-            &retry_label,
+            retry_label,
             fonts::semibold(12.5),
-            retry_text_col,
+            c(self.theme.btn_text),
         );
-        if retry_resp.clicked() && retry_enabled {
+        if retry_resp.clicked() {
             self.retry_playback();
         }
 
@@ -5417,7 +5407,7 @@ impl SplineApp {
             if resp.clicked() {
                 let res = self.backend.set_shuffle(!p.shuffle);
                 if let Err(e) = res {
-                    self.push_toast("Could not change shuffle", e, None, None);
+                    self.push_playback_error_toast("Could not change shuffle", e);
                 }
             }
             // Previous.
@@ -5634,7 +5624,7 @@ impl SplineApp {
                     self.player_timeline_target = ms as f64;
                     self.player_timeline_at = now;
                     if let Err(e) = self.backend.seek(ms) {
-                        self.push_toast("Could not seek", e, None, None);
+                        self.push_playback_error_toast("Could not seek", e);
                     }
                 }
             }
@@ -5804,7 +5794,7 @@ impl SplineApp {
                     };
                 }
                 if let Err(e) = self.backend.set_volume(frac) {
-                    self.push_toast("Could not change volume", e, None, None);
+                    self.push_playback_error_toast("Could not change volume", e);
                 }
             }
         }
@@ -5813,7 +5803,7 @@ impl SplineApp {
             if wheel.abs() > 0.1 {
                 let target = (p.volume + f64::from(wheel) * 0.04).clamp(0.0, 1.0);
                 if let Err(e) = self.backend.set_volume(target) {
-                    self.push_toast("Could not change volume", e, None, None);
+                    self.push_playback_error_toast("Could not change volume", e);
                 }
             }
             self.tip(
@@ -7680,11 +7670,15 @@ mod tests {
     #[test]
     fn playback_error_toast_text_keeps_full_real_error() {
         let full = "Librespot playback error: audio key request failed: the request timed out after 10s while starting the Connect device";
-        assert_eq!(playback_error_toast_text(full, false, 0), full);
+        assert_eq!(playback_error_toast_text(full), full);
+        let fallback = playback_error_toast_text("Spotify rate limit — retry in 59s");
+        assert_eq!(fallback, PLAYBACK_RATE_LIMIT_FALLBACK);
+        assert!(!fallback.to_ascii_lowercase().contains("rate limit"));
         assert_eq!(
-            playback_error_toast_text("rate limit reached", true, 59),
-            "Spotify rate limit — retry in 59s"
+            playback_error_display("rate limited by Spotify"),
+            PLAYBACK_RATE_LIMIT_FALLBACK
         );
+        assert_eq!(playback_error_display(full), full);
     }
 
     #[test]
@@ -7922,24 +7916,31 @@ mod tests {
             product: None,
             streaming: Some(true),
         };
-        assert_eq!(web_api_status_text(&signed_in), "Token present");
-        assert_eq!(web_api_status_text(&signed_out), "No token");
-        assert_eq!(web_token_status_text(&WebTokenStatus::Missing), "Missing");
+        assert_eq!(
+            web_api_status_text(&signed_in),
+            "Playback session (automatic)"
+        );
+        assert_eq!(web_api_status_text(&signed_out), "Signed out");
+        assert_eq!(
+            web_token_status_text(&WebTokenStatus::Missing),
+            "Not set (optional)"
+        );
         assert_eq!(
             web_token_status_text(&WebTokenStatus::Anonymous),
-            "Anonymous only (no sp_dc)"
+            "Not set (optional)"
         );
         assert_eq!(
             web_token_status_text(&WebTokenStatus::User {
                 name: Some("Alex".into())
             }),
-            "User session · Alex"
+            "Set"
         );
         assert_eq!(
             web_token_status_text(&WebTokenStatus::User { name: None }),
-            "User session"
+            "Set"
         );
-        assert_ne!(WEB_COOKIE_HINT_TITLE, "");
+        assert!(WEB_COOKIE_HINT_HEADING.contains("Optional"));
+        assert!(WEB_COOKIE_HINT_BODY.contains("playback session"));
         assert!(WEB_COOKIE_HINT_BODY.contains("sp_dc"));
         assert!(WEB_COOKIE_HINT_BODY.contains("Application > Cookies"));
     }

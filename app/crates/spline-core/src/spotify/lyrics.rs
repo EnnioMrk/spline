@@ -80,6 +80,12 @@ impl LyricsService {
         self
     }
 
+    /// Shared rate-limit gate used by lyrics providers.
+    #[must_use]
+    pub fn rate_limit_gate(&self) -> RateLimitGate {
+        self.rate_limit.clone()
+    }
+
     /// Fetch lyrics for a track. A specific provider is honored; `None`/`auto` tries all.
     #[must_use]
     pub fn fetch(&self, track: &Track, provider: Option<&str>) -> Lyrics {

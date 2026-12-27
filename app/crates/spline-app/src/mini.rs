@@ -254,7 +254,7 @@ impl SplineApp {
                         let f = ((pos.x - rail_x) / rail_w).clamp(0.0, 1.0);
                         let target = (f * player.duration_ms as f32) as u64;
                         if let Err(e) = self.backend.seek(target) {
-                            self.push_toast("Could not seek", e, None, None);
+                            self.push_playback_error_toast("Could not seek", e);
                         }
                     }
                 }

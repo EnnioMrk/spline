@@ -85,6 +85,76 @@ pub const PERSISTED_QUERIES: &[PqOperation] = &[
         fallback_names: &[],
     },
     PqOperation {
+        name: "libraryV3",
+        hash: "83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c",
+        fallback_names: &[],
+    },
+    PqOperation {
+        name: "fetchLibraryTracks",
+        hash: "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240",
+        fallback_names: &[],
+    },
+    PqOperation {
+        name: "addToLibrary",
+        hash: "896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148",
+        fallback_names: &["removeFromLibrary", "pinLibraryItem", "unpinLibraryItem"],
+    },
+    PqOperation {
+        name: "removeFromLibrary",
+        hash: "896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148",
+        fallback_names: &["addToLibrary", "pinLibraryItem", "unpinLibraryItem"],
+    },
+    PqOperation {
+        name: "addToPlaylist",
+        hash: "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a",
+        fallback_names: &["removeFromPlaylist", "moveItemsInPlaylist"],
+    },
+    PqOperation {
+        name: "removeFromPlaylist",
+        hash: "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a",
+        fallback_names: &["addToPlaylist", "moveItemsInPlaylist"],
+    },
+    PqOperation {
+        name: "moveItemsInPlaylist",
+        hash: "b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a",
+        fallback_names: &["addToPlaylist", "removeFromPlaylist"],
+    },
+    PqOperation {
+        name: "getAlbum",
+        hash: "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f",
+        fallback_names: &["queryAlbumTracks"],
+    },
+    PqOperation {
+        name: "getAudiobooksMetadata",
+        hash: "06e0153b0545399f39587312180889f8008071dfd60156bf0ed81a925c06a232",
+        fallback_names: &[],
+    },
+    PqOperation {
+        name: "queryAlbumTracks",
+        hash: "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f",
+        fallback_names: &["getAlbum"],
+    },
+    PqOperation {
+        name: "queryBookChapters",
+        hash: "8f342d1c624755901657fa65cbb80dd3bacbcca2f6d802f570ae3269d59a403e",
+        fallback_names: &[],
+    },
+    PqOperation {
+        name: "getEpisodeOrChapter",
+        hash: "ba44ed60ac53e1dee63e6a9afd961ed14ecfd222fe5a1c0d8864172be1508266",
+        fallback_names: &[],
+    },
+    PqOperation {
+        name: "recents",
+        hash: "94be830be40f0f3759ef83a4ea6e4dd1bef1f6108f7502c11ee1fa7fb1bb1658",
+        fallback_names: &[],
+    },
+    PqOperation {
+        name: "fetchEntitiesForRecentlyPlayed",
+        hash: "cf5d2e94ffd82788470788ae1f6090cc3e9e774fb8fd383580634c6e6f50f7be",
+        fallback_names: &[],
+    },
+    PqOperation {
         name: "queryShowMetadataV2",
         hash: "7bf63b90dd8f0390e0973bf9ad40ee340732153ee45d942d251183aaa35d4714",
         fallback_names: &[],

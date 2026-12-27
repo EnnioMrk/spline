@@ -8,13 +8,19 @@ This file is the only repository file changed by this strand. No code under `app
 was edited. All raw probes, captured responses, bundle extracts and helper scripts are in
 `/tmp/opencode/research/` (index at the end of this file).
 
-> **Auth note (strand s22):** The internal web-player client in this document
-> uses its own first-party token flow (`sp_dc` cookie / TOTP bundle). It is
-> separate from the public Web API OAuth client. Do not reuse the old desktop
-> OAuth token (`65b708073fc0480ea92a077233ca87bd`) on `api.spotify.com`:
-> Spotify blocks it with a permanent 429 since 22 Dec 2026. See
-> `app/docs/BACKEND.md` "Authentication" for the Web API NCSPOT client and the
-> streaming client split.
+> **Auth note (strand s22, updated s36/s38/s42):** The internal web-player
+> client uses first-party tokens. Production tries the live librespot session
+> first: a Login5 bearer plus spclient client token, copied through
+> `EngineTokenBridge`. A rejected or expired `sp_dc` cookie cooldown never
+> blocks a live session token. When no session token is available, a valid
+> `sp_dc` cookie / TOTP bundle token is the fallback. If a session source exists
+> and no session token is ready, personalized reads return a clear
+> auth/not-ready error; they never mint or use an anonymous token. The public
+> Web API is disabled in production (`internal_only = true`). Do not reuse the
+> old desktop OAuth token (`65b708073fc0480ea92a077233ca87bd`) on
+> `api.spotify.com`: Spotify blocks it with a permanent 429 since 22 Dec 2026.
+> See `app/docs/BACKEND.md` "Authentication" and the strand s36/s38 section at
+> the end of this file.
 
 ## 0. Evidence vocabulary used in this document
 
@@ -1080,3 +1086,113 @@ Strand s18 implemented the engine-side work from §4.12, §4.2, §4.13, and
   default-config stream without `supported_output_configs`, and
   `streaming.rs::SplineSink` holds it for the player lifetime. macOS CoreAudio
   behavior remains LIVE-UNTESTED.
+
+
+## Strand s36/s38 notes — internal-only production (v0.4.0)
+
+This section supersedes the intermediate internal-first notes above.
+
+### Wiring and authentication
+
+- `RealBackend::new()` calls `finish_production_wiring()`: it sets
+  `internal_only = true` and attaches an `EngineTokenBridge` when the internal
+  client has no session source. `web_api_allowed()` is false in production, so
+  normal reads, library flows, search, radio, autoplay, details, mutations, and
+  playback metadata never call `api.spotify.com/v1`.
+- `EngineTokenBridge` copies the live librespot session tokens:
+  `session.login5().auth_token()` for the bearer and
+  `session.spclient().client_token()` for the client token. Token refresh runs
+  in the background: a 30 s maintenance loop refreshes when near expiry, with
+  a 6 s timeout; the initial engine-install token fetch also has a 6 s timeout.
+  A generation counter changes on install and clear. Background tasks check it
+  before they write tokens or reset the refresh flag, so tasks from a previous
+  engine session cannot overwrite a new session. `BridgeClearGuard` clears the
+  bridge on engine exit or panic.
+- Authentication is session-first. `user_token()`, `token()`, and
+  `web_token_status()` try the live session token first and use the `sp_dc`
+  cookie only as fallback. A rejected cookie cooldown does not block a live
+  session. With a session source attached, Spline never mints an anonymous
+  token. A not-ready session gives a typed auth error. Personalized caches
+  clear when the session bridge first becomes ready. The optional `sp_dc`
+  cookie still works for user tokens when no session source exists.
+- Worker ticks never mint a cookie token. Autoplay requires a cached session
+  or cached cookie user token; otherwise it defers to a later tick. Session
+  metadata fallbacks are skipped on internal `RateLimited` errors and have a
+  3 s timeout.
+- `InternalEndpoints::from_env()` reads `SPLINE_INTERNAL_BASE` (points every
+  internal service at one stub) plus per-service overrides:
+  `SPLINE_INTERNAL_OPEN_BASE`, `SPLINE_INTERNAL_PATHFINDER_URL`,
+  `SPLINE_INTERNAL_SPCLIENT_BASE`, `SPLINE_INTERNAL_BUDDY_BASE`,
+  `SPLINE_INTERNAL_CLIENTTOKEN_URL`, and
+  `SPLINE_INTERNAL_IMAGE_UPLOAD_URL`. `SPLINE_INTERNAL_CACHE` sets the bundle
+  cache folder.
+
+### Endpoint map (bundle-current)
+
+| Area | Endpoint / persisted query |
+|---|---|
+| Home, profile, account | `home`, `profileAttributes`, `accountAttributes` |
+| Search | `searchDesktop` (all non-user filters), `searchUsers` |
+| Liked songs | `fetchLibraryTracks`, `addToLibrary`, `removeFromLibrary` (rootlist changes) |
+| Saved library | `libraryV3` with filters `Albums`, `Artists`, `Podcasts & Shows`, `Audiobooks`; `getAudiobooksMetadata` |
+| Playlists | `fetchPlaylist` (100-item pages, up to 100 pages), spclient `/playlist/v2/user/{user}/rootlist`, `/rootlist/changes`, `/playlist/v2/playlist`, `/playlist/v2/playlist/{id}/changes`, `/playlist/v2/playlist/{id}/register-image`, `addToPlaylist`, `removeFromPlaylist`, `moveItemsInPlaylist` |
+| Track / album / artist / show / episode | `getTrack`, `getAlbum`, `queryAlbumTracks`, `queryArtistOverview`, `queryArtistRelated`, `queryArtistAboutModal`, `queryShowMetadataV2`, `queryPodcastEpisodes`, `getEpisodeOrChapter`, `queryBookChapters` |
+| Radio / autoplay | spclient `/inspiredby-mix/v2/seed_to_playlist/{seed}`, `/playlistextender/extendp/`, proto `/context-resolve/v1/autoplay` |
+| Recently played | spclient `/recently-played/v3/user/{user}/recently-played`, `fetchEntitiesForRecentlyPlayed` |
+| Devices | spclient `/connect-state/v1/cluster` (local engine device appended when present) |
+| Browse / credits / panels | `browseAll`, `browsePage`, `browseSection`, `queryTrackCreditsGroupedModal`, `queryNpvArtist`, `npvV2TrackSupplementalSections`, `trackPreview`, `canvas` |
+| Social / Blend | `followUsers`, `unfollowUsers`, `/listening-activity/v1/*`, `/blend-invitation/*` |
+
+Saved library lists (`fetchLibraryTracks`, `libraryV3`) and playlist tracks
+(`fetchPlaylist`) paginate 100 items per page and stop on the reported total or
+a short page. Saved library lists have a 50-page cap; playlist tracks have a
+100-page cap. Playlist remove and reorder error when an item or target has no
+UID; they do not silently succeed. Queue add without the integrated engine
+returns an unsupported error; it does not fake a local queue.
+
+### Rate limits and failure behavior
+
+- Internal calls use per-host `RateLimitGates`: `open.spotify.com`,
+  `api-partner.spotify.com`, `spclient.wg.spotify.com`,
+  `guc-spclient.spotify.com` (buddy list), `clienttoken.spotify.com`, and
+  `image-upload.spotify.com`. A 429 on one host does not block another host.
+  Tests may share one gate with `with_rate_limit_gate`.
+- `RealBackend::rate_limit_gate()`, `rate_limit_hold()`,
+  `rate_limit_remaining_secs()`, and `retry_failed()` use the combined gate
+  (Web API, auth, lyrics, and all internal host gates). The hold shows the max
+  countdown, stays sticky at 0 s, and recovers with one manual probe after
+  `retry_failed()` succeeds.
+- Internal 429 responses return typed `SpotifyError::RateLimited`. Internal
+  HTTP reads do not fall back to the public Web API.
+- Liked Songs playback on an internal 429 serves stale cached tracks when
+  available; otherwise it stores `PendingLikedPlay`, clears loading, shows a
+  non-rate-limit "will retry shortly" message, and retries from `tick()` after
+  the countdown and a successful gate probe. Playback errors and offline state
+  sanitize any rate-limit wording, so playback never shows rate-limit text.
+- Person/session metadata fallbacks run in parallel through a `JoinSet` capped
+  at 8 concurrent tasks; album/playlist fallbacks cap at 200 tracks, episodes
+  at 50, artist top tracks at 10, albums/singles at 12.
+
+### Verification
+
+- `cargo fmt --check`; `cargo clippy -p spline-core --all-targets -- -D warnings`;
+  `cargo test -p spline-core` (including `tests/internal_api_tests.rs` with
+  production-wiring, session token, per-host gate, radio/autoplay, liked 429,
+  pagination, UID, queue-add, cluster devices, and delayed-session tests);
+  `cargo test -p spline-core --no-default-features --features mock`;
+  `cargo check -p spline-app`; `cargo build --release -p spline-core`.
+- `scripts/slow-server-check.sh` uses a local internal stub and asserts zero
+  public Web API calls, only route-scoped Home+Search and Library(Playlists)
+  operations, and smooth settled frames.
+- `scripts/rate-limit-check.sh` uses a local internal 429 stub and asserts zero
+  public Web API calls, one sticky internal hold with at most one auto retry,
+  no secondary request burst, and smooth settled frames.
+
+Live acceptance of Login5, keymaster, pathfinder, spclient, and bundle rotation
+on a real Premium account cannot be verified in this sandbox. The captured
+bundle and the recorded research fixtures cover some shapes. New s36/s38/s42
+fixtures (`library_tracks.json`, `library_albums.json`,
+`library_artists.json`, `library_shows.json`, `library_audiobooks.json`,
+`audiobooks_metadata.json`, `radio_playlist.json`, `cluster_empty.json`) are
+synthetic and handcrafted from documented shapes; they are not recorded
+Spotify responses.

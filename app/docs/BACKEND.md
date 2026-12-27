@@ -778,7 +778,7 @@ crates/spline-core/src/spotify/internal_pq.rs    persisted-query operation table
 crates/spline-core/src/spotify/internal_api.rs   pure JSON/protobuf mapping into models
 crates/spline-core/examples/internal_live_probe.rs  opt-in live anonymous probe
 crates/spline-core/tests/internal_api_tests.rs   offline fixture, local-server, and mock tests
-crates/spline-core/tests/fixtures/internal/      captured research response fixtures
+crates/spline-core/tests/fixtures/internal/      recorded research fixtures + synthetic s36/s38/s42 fixtures
 ```
 
 New dependencies in `crates/spline-core/Cargo.toml`: `hmac = "0.12"`,
@@ -1307,3 +1307,56 @@ tracks-only, items-only, both-present, and all library tab result endpoints.
   Connect player state/commands, and album/artist/show/episode/audiobook
   details still use Web API. Holds longer than 1 s still fast-fail for
   non-playback reads.
+
+
+## Strand s36/s38 notes — internal-only production (v0.4.0)
+
+These notes supersede the earlier internal-first and Web API fallback notes
+above for normal production operation.
+
+- `RealBackend::new()` enables `internal_only` and attaches the librespot
+  `EngineTokenBridge` when needed. Normal operation does not call
+  `api.spotify.com/v1`: home, profile, library, search, details, radio,
+  autoplay, mutations, and playback metadata use the internal endpoints in
+  `docs/INTERNAL-API.md`.
+- Internal authentication is session-first: Spline tries the live player
+  session (Login5 bearer plus spclient client token) before the `sp_dc`
+  cookie. A rejected cookie cooldown never blocks a live session token. The
+  `sp_dc` cookie is the fallback when no session token is available. Token
+  refresh runs in the background with a 6 s timeout, including initial engine
+  install; a bridge generation counter stops background tasks from an old
+  session writing tokens into a new session. A drop guard clears credentials
+  on engine exit or panic. When a session source exists, Spline never mints or
+  uses an anonymous token for personalized reads. Caches clear when the bridge
+  first becomes ready. Worker ticks never mint cookie tokens; autoplay uses
+  only cached session/cookie tokens and otherwise defers. Session metadata
+  fallbacks are skipped on internal `RateLimited` errors and capped at 3 s.
+- Internal endpoints are overridable for tests and scripts with
+  `SPLINE_INTERNAL_BASE` plus per-service variables; `SPLINE_INTERNAL_CACHE`
+  sets the bundle cache folder.
+- Saved library uses `fetchLibraryTracks` and `libraryV3` (Albums, Artists,
+  Podcasts & Shows, Audiobooks) with 100-item pagination and a 50-page cap.
+  Playlist tracks paginate `fetchPlaylist` in 100-item pages with a 100-page
+  cap. Playlists with missing item or target UIDs return a clear error on
+  remove/reorder. Remote devices come from spclient
+  `/connect-state/v1/cluster`; the local engine device is appended when
+  present. Queue add without the integrated engine returns an unsupported
+  error.
+- Internal rate limits use per-host gates (open, api-partner, spclient,
+  guc-spclient buddy, clienttoken, image-upload). The backend reports the
+  combined hold and countdown through `rate_limit_hold()`,
+  `rate_limit_remaining_secs()`, and recovers with `retry_failed()`. Per-host
+  gates stay independent.
+- Liked Songs playback on an internal 429 serves stale cached tracks when
+  possible, or defers one retry with loading cleared and no rate-limit text.
+  Playback errors and offline state sanitize rate-limit wording.
+- Metadata fallbacks run in a bounded parallel `JoinSet` (cap 8; album/playlist
+  200 tracks, episodes 50, artist top tracks 10, albums/singles 12).
+- Verification: `cargo fmt --check`, strict clippy, default and mock test
+  suites, `cargo check -p spline-app`, release build, and the two internal-stub
+  scripts (`scripts/slow-server-check.sh`, `scripts/rate-limit-check.sh`) that
+  assert zero public Web API calls and smooth frames.
+- Live account acceptance of the Login5/keymaster/pathfinder/spclient shapes
+  remains untested in the sandbox. New s36/s38/s42 internal fixtures are
+  synthetic and handcrafted from documented shapes, not recorded Spotify
+  responses; older research fixtures are recorded captures.

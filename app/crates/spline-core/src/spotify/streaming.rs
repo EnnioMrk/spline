@@ -26,6 +26,10 @@ use librespot_core::config::{DeviceType, SessionConfig};
 use librespot_core::Session;
 use librespot_core::SpotifyUri;
 use librespot_metadata::audio::{AudioFileFormat, AudioItem};
+use librespot_metadata::{
+    Album as MetadataAlbum, Artist as MetadataArtist, Episode as MetadataEpisode, Metadata as _,
+    Playlist as MetadataPlaylist, Show as MetadataShow, Track as MetadataTrack,
+};
 use librespot_playback::audio_backend::{Sink, SinkError, SinkResult};
 use librespot_playback::config::{Bitrate, PlayerConfig};
 use librespot_playback::convert::Converter;
@@ -39,13 +43,17 @@ use tokio::sync::Semaphore;
 
 use crate::audio_output::open_default_output;
 use crate::dsp::{DspChain, DSP_SAMPLE_RATE};
-use crate::models::AudioSettings;
+use crate::models::{
+    Album, AlbumDetails, Artist, ArtistDetails, ArtistRef, AudioSettings, Episode, EpisodeDetails,
+    Playlist, PlaylistDetails, Show, ShowDetails, Track, TrackAlbum, TrackDisc, UserRef,
+};
 use crate::prefetch::{
     choose_prefetch_format, PrefetchFormat, PREFETCH_CONCURRENCY, PREFETCH_MAX_TRACKS,
 };
 use crate::spotify::auth::AuthManager;
 use crate::spotify::config::SpotifyConfig;
 use crate::spotify::error::{SpotifyError, SpotifyResult};
+use crate::spotify::internal::{SessionTokenProvider, SessionTokens};
 
 const NUM_CHANNELS: u16 = 2;
 const SAMPLE_RATE: u32 = 44_100;
@@ -550,6 +558,893 @@ impl EngineShared {
     }
 }
 
+struct BridgeSession {
+    handle: tokio::runtime::Handle,
+    session: Session,
+}
+
+/// Token refresh runs when cached tokens enter this window before expiry.
+const SESSION_REFRESH_AHEAD_MS: u64 = 5 * 60 * 1000;
+/// Cap concurrent librespot metadata fallback fetches.
+const SESSION_METADATA_CONCURRENCY: usize = 8;
+/// Cap the first-party token fetch during engine start and background refresh.
+const SESSION_TOKEN_FETCH_TIMEOUT_SECS: u64 = 6;
+/// Cap a blocking session metadata fallback on a worker path.
+const SESSION_FALLBACK_TIMEOUT_SECS: u64 = 3;
+
+/// Synchronous token bridge from the live librespot session to `InternalClient`.
+#[derive(Default)]
+pub struct EngineTokenBridge {
+    inner: Arc<Mutex<Option<BridgeSession>>>,
+    cached: Arc<Mutex<Option<SessionTokens>>>,
+    refreshing: Arc<AtomicBool>,
+    /// Session identity. Install and clear increment it so old background
+    /// tasks cannot write their tokens into a newer session cache.
+    generation: Arc<AtomicU64>,
+}
+
+fn lock_cached_slot(
+    cached: &Arc<Mutex<Option<SessionTokens>>>,
+) -> std::sync::MutexGuard<'_, Option<SessionTokens>> {
+    cached
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn try_start_refresh_for_generation(
+    cached: &Arc<Mutex<Option<SessionTokens>>>,
+    generation: &Arc<AtomicU64>,
+    refreshing: &Arc<AtomicBool>,
+    expected_generation: u64,
+) -> bool {
+    let _slot = lock_cached_slot(cached);
+    if generation.load(Ordering::SeqCst) != expected_generation {
+        return false;
+    }
+    !refreshing.swap(true, Ordering::SeqCst)
+}
+
+fn commit_refresh_for_generation(
+    cached: &Arc<Mutex<Option<SessionTokens>>>,
+    generation: &Arc<AtomicU64>,
+    refreshing: &Arc<AtomicBool>,
+    expected_generation: u64,
+    tokens: Option<SessionTokens>,
+) -> bool {
+    let mut slot = lock_cached_slot(cached);
+    if generation.load(Ordering::SeqCst) != expected_generation {
+        return false;
+    }
+    if let Some(tokens) = tokens {
+        *slot = Some(tokens);
+    }
+    refreshing.store(false, Ordering::SeqCst);
+    true
+}
+
+struct BridgeClearGuard(Option<Arc<EngineTokenBridge>>);
+
+impl Drop for BridgeClearGuard {
+    fn drop(&mut self) {
+        if let Some(bridge) = &self.0 {
+            bridge.clear();
+        }
+    }
+}
+
+impl EngineTokenBridge {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn install(
+        &self,
+        handle: tokio::runtime::Handle,
+        session: Session,
+        tokens: Option<SessionTokens>,
+    ) {
+        // Lock order is always cached -> inner. Generation changes under the
+        // cached lock so background commits cannot race with install/clear.
+        let mut cached = lock_cached_slot(&self.cached);
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *inner = Some(BridgeSession { handle, session });
+        *cached = tokens;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.refreshing.store(false, Ordering::SeqCst);
+    }
+
+    fn clear(&self) {
+        let mut cached = lock_cached_slot(&self.cached);
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *inner = None;
+        *cached = None;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.refreshing.store(false, Ordering::SeqCst);
+    }
+
+    fn spawn_refresh(&self) {
+        let Some((generation, handle, session)) = self.lock_session() else {
+            return;
+        };
+        if !try_start_refresh_for_generation(
+            &self.cached,
+            &self.generation,
+            &self.refreshing,
+            generation,
+        ) {
+            return;
+        }
+        let cached = Arc::clone(&self.cached);
+        let generation_counter = Arc::clone(&self.generation);
+        let refreshing = Arc::clone(&self.refreshing);
+        handle.spawn(async move {
+            let tokens = fetch_session_tokens_bounded(
+                &session,
+                Duration::from_secs(SESSION_TOKEN_FETCH_TIMEOUT_SECS),
+            )
+            .await;
+            let _ = commit_refresh_for_generation(
+                &cached,
+                &generation_counter,
+                &refreshing,
+                generation,
+                tokens,
+            );
+        });
+    }
+
+    fn spawn_maintenance(&self) {
+        let Some((generation, handle, session)) = self.lock_session() else {
+            return;
+        };
+        let cached = Arc::clone(&self.cached);
+        let generation_counter = Arc::clone(&self.generation);
+        let refreshing = Arc::clone(&self.refreshing);
+        handle.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                if generation_counter.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                let now = crate::spotify::internal::unix_now_ms();
+                let needs_refresh = {
+                    let slot = lock_cached_slot(&cached);
+                    slot.as_ref()
+                        .is_none_or(|tokens| tokens.expires_at_ms <= now + SESSION_REFRESH_AHEAD_MS)
+                };
+                if !needs_refresh {
+                    continue;
+                }
+                if !try_start_refresh_for_generation(
+                    &cached,
+                    &generation_counter,
+                    &refreshing,
+                    generation,
+                ) {
+                    if generation_counter.load(Ordering::SeqCst) != generation {
+                        break;
+                    }
+                    continue;
+                }
+                let tokens = fetch_session_tokens_bounded(
+                    &session,
+                    Duration::from_secs(SESSION_TOKEN_FETCH_TIMEOUT_SECS),
+                )
+                .await;
+                if !commit_refresh_for_generation(
+                    &cached,
+                    &generation_counter,
+                    &refreshing,
+                    generation,
+                    tokens,
+                ) {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn lock_session(&self) -> Option<(u64, tokio::runtime::Handle, Session)> {
+        let _cached = lock_cached_slot(&self.cached);
+        let generation = self.generation.load(Ordering::SeqCst);
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner
+            .as_ref()
+            .map(|bridge| (generation, bridge.handle.clone(), bridge.session.clone()))
+    }
+
+    fn lock_inner(&self) -> Option<(tokio::runtime::Handle, Session)> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .map(|bridge| (bridge.handle.clone(), bridge.session.clone()))
+    }
+
+    fn lock_cached(&self) -> Option<SessionTokens> {
+        self.cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn run_session<T, F, Fut>(&self, make: F) -> Option<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Session) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Option<T>> + Send + 'static,
+    {
+        let (handle, session) = self.lock_inner()?;
+        let run = move || {
+            handle.block_on(async move {
+                tokio::time::timeout(
+                    Duration::from_secs(SESSION_FALLBACK_TIMEOUT_SECS),
+                    make(session),
+                )
+                .await
+                .unwrap_or_default()
+            })
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::spawn(run).join().ok().flatten()
+        } else {
+            run()
+        }
+    }
+}
+
+impl SessionTokenProvider for EngineTokenBridge {
+    fn is_available(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    fn cached(&self) -> Option<SessionTokens> {
+        let Some(tokens) = self.lock_cached() else {
+            if self.lock_inner().is_some() {
+                self.spawn_refresh();
+            }
+            return None;
+        };
+        let now = crate::spotify::internal::unix_now_ms();
+        if tokens.expires_at_ms <= now + SESSION_REFRESH_AHEAD_MS {
+            self.spawn_refresh();
+        }
+        (tokens.expires_at_ms > now).then_some(tokens)
+    }
+
+    fn refresh(&self) -> Option<SessionTokens> {
+        // Never block the caller on token refresh. A background task updates
+        // the cache; this call returns the current cached token when valid.
+        self.spawn_refresh();
+        let tokens = self.lock_cached()?;
+        let now = crate::spotify::internal::unix_now_ms();
+        (tokens.expires_at_ms > now).then_some(tokens)
+    }
+
+    fn invalidate(&self) {
+        if let Ok(mut cached) = self.cached.lock() {
+            *cached = None;
+        }
+    }
+
+    fn username(&self) -> Option<String> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner
+            .as_ref()
+            .map(|bridge| bridge.session.username())
+            .filter(|name| !name.is_empty())
+    }
+
+    fn session_track(&self, id: &str) -> Option<Track> {
+        let uri = format!("spotify:track:{id}");
+        self.run_session(move |session| async move {
+            let parsed = SpotifyUri::from_uri(&uri).ok()?;
+            let track = MetadataTrack::get(&session, &parsed).await.ok()?;
+            Some(track_model_from_meta(&track))
+        })
+    }
+
+    fn session_album_details(&self, id: &str) -> Option<AlbumDetails> {
+        let uri = format!("spotify:album:{id}");
+        self.run_session(move |session| async move {
+            let parsed = SpotifyUri::from_uri(&uri).ok()?;
+            let album = MetadataAlbum::get(&session, &parsed).await.ok()?;
+            let album_model = album_model_from_meta(&album);
+            let mut track_uris = Vec::new();
+            let mut disc_numbers = Vec::new();
+            for disc in album.discs.iter() {
+                for track_uri in disc.tracks.iter() {
+                    if track_uris.len() >= 200 {
+                        break;
+                    }
+                    track_uris.push(track_uri.clone());
+                    disc_numbers.push(u32::try_from(disc.number).unwrap_or(1));
+                }
+            }
+            let fetched = fetch_tracks_bounded(&session, track_uris, 200).await;
+            let mut track_list = Vec::new();
+            let mut kept_discs = Vec::new();
+            for (mapped_opt, disc_number) in fetched.into_iter().zip(disc_numbers) {
+                let Some(mut mapped) = mapped_opt else {
+                    continue;
+                };
+                if mapped.album.uri.is_empty() {
+                    mapped.album = TrackAlbum {
+                        id: album_model.id.clone(),
+                        uri: album_model.uri.clone(),
+                        name: album_model.name.clone(),
+                        cover: album_model.cover.clone(),
+                    };
+                    mapped.cover = album_model.cover.clone();
+                }
+                kept_discs.push(disc_number);
+                track_list.push(mapped);
+            }
+            let disc_numbers = kept_discs;
+            let mut result = AlbumDetails {
+                album: album_model,
+                track_list,
+                discs: None,
+            };
+            let mut unique: Vec<u32> = disc_numbers.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            if unique.len() > 1 {
+                result.discs = Some(
+                    unique
+                        .iter()
+                        .map(|disc| TrackDisc {
+                            title: format!("Disc {disc}"),
+                            tracks: result
+                                .track_list
+                                .iter()
+                                .zip(disc_numbers.iter())
+                                .filter(|(_, n)| *n == disc)
+                                .map(|(track, _)| track.clone())
+                                .collect(),
+                        })
+                        .collect(),
+                );
+            }
+            Some(result)
+        })
+    }
+
+    fn session_artist_details(&self, id: &str) -> Option<ArtistDetails> {
+        let uri = format!("spotify:artist:{id}");
+        self.run_session(move |session| async move {
+            let parsed = SpotifyUri::from_uri(&uri).ok()?;
+            let artist = MetadataArtist::get(&session, &parsed).await.ok()?;
+            let mut artist_model = artist_model_from_meta(&artist);
+            artist_model.bio = artist
+                .biographies
+                .first()
+                .map(|bio| bio.text.clone())
+                .filter(|text| !text.is_empty());
+            let artist_ref = ArtistRef {
+                id: artist_model.id.clone(),
+                uri: artist_model.uri.clone(),
+                name: artist_model.name.clone(),
+                avatar: (!artist_model.avatar.is_empty()).then(|| artist_model.avatar.clone()),
+            };
+            let country = session.country().clone();
+            let top_uris: Vec<SpotifyUri> = artist
+                .top_tracks
+                .for_country(&country)
+                .iter()
+                .take(10)
+                .cloned()
+                .collect();
+            let popular_tracks: Vec<Track> = fetch_tracks_bounded(&session, top_uris, 10)
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+            let mut albums = Vec::new();
+            let mut singles = Vec::new();
+            let current_albums: Vec<SpotifyUri> =
+                artist.albums.current_releases().take(12).cloned().collect();
+            for mut mapped in fetch_albums_bounded(&session, current_albums, 12)
+                .await
+                .into_iter()
+                .flatten()
+            {
+                if mapped.artists.is_empty() {
+                    mapped.artists = vec![artist_ref.clone()];
+                }
+                albums.push(mapped);
+            }
+            let current_singles: Vec<SpotifyUri> = artist
+                .singles
+                .current_releases()
+                .take(12)
+                .cloned()
+                .collect();
+            for mut mapped in fetch_albums_bounded(&session, current_singles, 12)
+                .await
+                .into_iter()
+                .flatten()
+            {
+                if mapped.artists.is_empty() {
+                    mapped.artists = vec![artist_ref.clone()];
+                }
+                singles.push(mapped);
+            }
+            albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+            singles.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+            let mut releases: Vec<Album> = albums.iter().chain(singles.iter()).cloned().collect();
+            releases.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+            let latest_release = releases.first().cloned();
+            Some(ArtistDetails {
+                artist: artist_model,
+                popular_tracks,
+                albums,
+                singles,
+                latest_release,
+            })
+        })
+    }
+
+    fn session_show_details(&self, id: &str) -> Option<ShowDetails> {
+        let uri = format!("spotify:show:{id}");
+        self.run_session(move |session| async move {
+            let parsed = SpotifyUri::from_uri(&uri).ok()?;
+            let show = MetadataShow::get(&session, &parsed).await.ok()?;
+            let show_model = show_model_from_meta(&show);
+            let episode_uris: Vec<SpotifyUri> = show.episodes.iter().take(50).cloned().collect();
+            let episodes: Vec<Episode> =
+                fetch_episodes_bounded(&session, episode_uris, 50, &show_model)
+                    .await
+                    .into_iter()
+                    .flatten()
+                    .collect();
+            let total = u32::try_from(show.episodes.len()).unwrap_or(u32::MAX);
+            let limit = 50;
+            let next_offset = (episodes.len() as u32 >= limit && total > limit).then_some(limit);
+            Some(ShowDetails {
+                show: Show {
+                    total_episodes: total,
+                    ..show_model
+                },
+                episodes,
+                total_episodes: total,
+                offset: 0,
+                limit,
+                next_offset,
+                saved: None,
+            })
+        })
+    }
+
+    fn session_episode(&self, id: &str) -> Option<EpisodeDetails> {
+        let uri = format!("spotify:episode:{id}");
+        self.run_session(move |session| async move {
+            let parsed = SpotifyUri::from_uri(&uri).ok()?;
+            let episode = MetadataEpisode::get(&session, &parsed).await.ok()?;
+            let episode_model = episode_model_from_meta(
+                &episode,
+                &Show {
+                    id: String::new(),
+                    uri: String::new(),
+                    name: episode.show_name.clone(),
+                    publisher: String::new(),
+                    cover: String::new(),
+                    description: None,
+                    explicit: false,
+                    total_episodes: 0,
+                    languages: Vec::new(),
+                    is_saved: None,
+                },
+                None,
+            );
+            Some(EpisodeDetails {
+                episode: episode_model,
+                show: None,
+            })
+        })
+    }
+
+    fn session_playlist_details(&self, id: &str, me_id: &str) -> Option<PlaylistDetails> {
+        let uri = format!("spotify:playlist:{id}");
+        let fallback_id = id.to_string();
+        let me_id = me_id.to_string();
+        self.run_session(move |session| async move {
+            let parsed = SpotifyUri::from_uri(&uri).ok()?;
+            let playlist = MetadataPlaylist::get(&session, &parsed).await.ok()?;
+            let playlist_uri = playlist.id.to_uri();
+            let playlist_id = playlist_uri
+                .rsplit(':')
+                .next()
+                .map_or_else(|| fallback_id.clone(), str::to_string);
+            let owner_id = playlist
+                .id
+                .to_uri()
+                .split('@')
+                .nth(1)
+                .unwrap_or(me_id.as_str())
+                .to_string();
+            let cover = if playlist.attributes.picture.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "https://i.scdn.co/image/{}",
+                    hex_bytes(&playlist.attributes.picture)
+                )
+            };
+            let track_uris: Vec<SpotifyUri> = playlist
+                .contents
+                .items
+                .iter()
+                .take(200)
+                .map(|item| item.id.clone())
+                .collect();
+            let track_list: Vec<Track> = fetch_tracks_bounded(&session, track_uris, 200)
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+            let playlist_model = Playlist {
+                id: playlist_id,
+                uri: playlist_uri,
+                name: playlist.attributes.name.clone(),
+                description: (!playlist.attributes.description.is_empty())
+                    .then(|| playlist.attributes.description.clone()),
+                owner: UserRef {
+                    id: owner_id.clone(),
+                    uri: format!("spotify:user:{owner_id}"),
+                    name: owner_id,
+                    avatar: String::new(),
+                },
+                cover,
+                track_count: u32::try_from(playlist.contents.items.len()).unwrap_or(u32::MAX),
+                duration_ms: Some(track_list.iter().map(|t| t.duration_ms).sum()),
+                is_owned: true,
+                is_public: None,
+                is_external: None,
+                is_liked: None,
+                is_local_files: None,
+            };
+            Some(PlaylistDetails {
+                playlist: playlist_model,
+                track_list,
+                editable: true,
+            })
+        })
+    }
+}
+
+async fn fetch_tracks_bounded(
+    session: &Session,
+    uris: Vec<SpotifyUri>,
+    cap: usize,
+) -> Vec<Option<Track>> {
+    let uris: Vec<SpotifyUri> = uris.into_iter().take(cap).collect();
+    let mut out = vec![None; uris.len()];
+    for (chunk_index, chunk) in uris.chunks(SESSION_METADATA_CONCURRENCY).enumerate() {
+        let mut set = tokio::task::JoinSet::new();
+        for (offset, uri) in chunk.iter().cloned().enumerate() {
+            let index = chunk_index * SESSION_METADATA_CONCURRENCY + offset;
+            let session = session.clone();
+            set.spawn(async move {
+                let track = MetadataTrack::get(&session, &uri)
+                    .await
+                    .ok()
+                    .map(|track| track_model_from_meta(&track));
+                (index, track)
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Ok((index, track)) = joined {
+                if let Some(slot) = out.get_mut(index) {
+                    *slot = track;
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn fetch_albums_bounded(
+    session: &Session,
+    uris: Vec<SpotifyUri>,
+    cap: usize,
+) -> Vec<Option<Album>> {
+    let uris: Vec<SpotifyUri> = uris.into_iter().take(cap).collect();
+    let mut out = vec![None; uris.len()];
+    for (chunk_index, chunk) in uris.chunks(SESSION_METADATA_CONCURRENCY).enumerate() {
+        let mut set = tokio::task::JoinSet::new();
+        for (offset, uri) in chunk.iter().cloned().enumerate() {
+            let index = chunk_index * SESSION_METADATA_CONCURRENCY + offset;
+            let session = session.clone();
+            set.spawn(async move {
+                let album = MetadataAlbum::get(&session, &uri)
+                    .await
+                    .ok()
+                    .map(|album| album_model_from_meta(&album));
+                (index, album)
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Ok((index, album)) = joined {
+                if let Some(slot) = out.get_mut(index) {
+                    *slot = album;
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn fetch_episodes_bounded(
+    session: &Session,
+    uris: Vec<SpotifyUri>,
+    cap: usize,
+    show: &Show,
+) -> Vec<Option<Episode>> {
+    let uris: Vec<SpotifyUri> = uris.into_iter().take(cap).collect();
+    let mut out = vec![None; uris.len()];
+    for (chunk_index, chunk) in uris.chunks(SESSION_METADATA_CONCURRENCY).enumerate() {
+        let mut set = tokio::task::JoinSet::new();
+        for (offset, uri) in chunk.iter().cloned().enumerate() {
+            let index = chunk_index * SESSION_METADATA_CONCURRENCY + offset;
+            let session = session.clone();
+            let show = show.clone();
+            set.spawn(async move {
+                let episode = MetadataEpisode::get(&session, &uri)
+                    .await
+                    .ok()
+                    .map(|episode| episode_model_from_meta(&episode, &show, None));
+                (index, episode)
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Ok((index, episode)) = joined {
+                if let Some(slot) = out.get_mut(index) {
+                    *slot = episode;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn image_url_from_librespot(sources: &[librespot_metadata::image::Image]) -> String {
+    let best = sources
+        .iter()
+        .max_by_key(|image| (image.width, image.height))
+        .or_else(|| sources.first());
+    best.map_or_else(String::new, |image| {
+        format!("https://i.scdn.co/image/{}", image.id.to_base16())
+    })
+}
+
+fn artist_uri_id(uri: &SpotifyUri) -> String {
+    uri.to_uri()
+        .rsplit(':')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn track_model_from_meta(track: &MetadataTrack) -> Track {
+    let uri = track.id.to_uri();
+    let id = uri.rsplit(':').next().unwrap_or_default().to_string();
+    let album = track_album_from_meta(&track.album);
+    Track {
+        id,
+        uri,
+        name: track.name.clone(),
+        artists: track
+            .artists
+            .iter()
+            .map(|artist| ArtistRef {
+                id: artist_uri_id(&artist.id),
+                uri: artist.id.to_uri(),
+                name: artist.name.clone(),
+                avatar: None,
+            })
+            .collect(),
+        album: album.clone(),
+        cover: album.cover,
+        duration_ms: u64::try_from(track.duration).unwrap_or(0),
+        explicit: track.is_explicit,
+        is_local: false,
+        is_playable: true,
+        added_at: None,
+        popularity: u32::try_from(track.popularity).ok(),
+        is_liked: None,
+    }
+}
+
+fn track_album_from_meta(album: &MetadataAlbum) -> TrackAlbum {
+    let uri = album.id.to_uri();
+    let id = uri.rsplit(':').next().unwrap_or_default().to_string();
+    TrackAlbum {
+        id,
+        uri,
+        name: album.name.clone(),
+        cover: image_url_from_librespot(&album.covers),
+    }
+}
+
+fn album_model_from_meta(album: &MetadataAlbum) -> Album {
+    let uri = album.id.to_uri();
+    let id = uri.rsplit(':').next().unwrap_or_default().to_string();
+    let release_date = format!(
+        "{:04}-{:02}-{:02}",
+        album.date.year(),
+        u8::from(album.date.month()),
+        album.date.day()
+    );
+    Album {
+        id,
+        uri,
+        name: album.name.clone(),
+        artists: album
+            .artists
+            .iter()
+            .map(|artist| ArtistRef {
+                id: artist_uri_id(&artist.id),
+                uri: artist.id.to_uri(),
+                name: artist.name.clone(),
+                avatar: None,
+            })
+            .collect(),
+        cover: image_url_from_librespot(&album.covers),
+        year: u32::try_from(album.date.year()).unwrap_or(0),
+        release_date: Some(release_date),
+        album_type: format!("{:?}", album.album_type).to_ascii_lowercase(),
+        track_count: u32::try_from(album.discs.iter().map(|d| d.tracks.len()).sum::<usize>())
+            .unwrap_or(u32::MAX),
+        duration_ms: None,
+        is_liked: None,
+    }
+}
+
+fn artist_model_from_meta(artist: &MetadataArtist) -> Artist {
+    let uri = artist.id.to_uri();
+    let id = uri.rsplit(':').next().unwrap_or_default().to_string();
+    let avatar = image_url_from_librespot(&artist.portraits);
+    Artist {
+        id,
+        uri,
+        name: artist.name.clone(),
+        avatar: avatar.clone(),
+        cover: avatar,
+        followers: None,
+        monthly_listeners: None,
+        bio: artist.biographies.first().map(|bio| bio.text.clone()),
+        genres: None,
+    }
+}
+
+fn show_model_from_meta(show: &MetadataShow) -> Show {
+    let uri = show.id.to_uri();
+    let id = uri.rsplit(':').next().unwrap_or_default().to_string();
+    Show {
+        id,
+        uri,
+        name: show.name.clone(),
+        publisher: show.publisher.clone(),
+        cover: image_url_from_librespot(&show.covers),
+        description: (!show.description.is_empty()).then(|| show.description.clone()),
+        explicit: show.is_explicit,
+        total_episodes: u32::try_from(show.episodes.len()).unwrap_or(u32::MAX),
+        languages: if show.language.is_empty() {
+            Vec::new()
+        } else {
+            vec![show.language.clone()]
+        },
+        is_saved: None,
+    }
+}
+
+fn episode_model_from_meta(episode: &MetadataEpisode, show: &Show, saved: Option<bool>) -> Episode {
+    let uri = episode.id.to_uri();
+    let id = uri.rsplit(':').next().unwrap_or_default().to_string();
+    let release_date = format!(
+        "{:04}-{:02}-{:02}",
+        episode.publish_time.year(),
+        u8::from(episode.publish_time.month()),
+        episode.publish_time.day()
+    );
+    Episode {
+        id,
+        uri,
+        name: episode.name.clone(),
+        description: episode.description.clone(),
+        show_id: show.id.clone(),
+        show_name: if show.name.is_empty() {
+            episode.show_name.clone()
+        } else {
+            show.name.clone()
+        },
+        publisher: show.publisher.clone(),
+        cover: {
+            let cover = image_url_from_librespot(&episode.covers);
+            if cover.is_empty() {
+                show.cover.clone()
+            } else {
+                cover
+            }
+        },
+        duration_ms: u64::try_from(episode.duration).unwrap_or(0),
+        release_date: Some(release_date),
+        release_date_ms: Some(u64::try_from(episode.publish_time.as_timestamp_ms()).unwrap_or(0)),
+        explicit: episode.is_explicit,
+        is_playable: true,
+        is_externally_hosted: false,
+        is_played: None,
+        resume_position_ms: None,
+        is_saved: saved,
+    }
+}
+
+async fn fetch_tokens_with_timeout<F>(future: F, timeout: Duration) -> Option<SessionTokens>
+where
+    F: std::future::Future<Output = Option<SessionTokens>>,
+{
+    tokio::time::timeout(timeout, future)
+        .await
+        .unwrap_or_default()
+}
+
+async fn fetch_session_tokens_bounded(
+    session: &Session,
+    timeout: Duration,
+) -> Option<SessionTokens> {
+    fetch_tokens_with_timeout(fetch_session_tokens(session), timeout).await
+}
+
+async fn fetch_session_tokens(session: &Session) -> Option<SessionTokens> {
+    let bearer = session.login5().auth_token().await.ok()?;
+    let access = bearer.access_token.trim().to_string();
+    if access.is_empty() {
+        return None;
+    }
+    let client_token = session.spclient().client_token().await.ok()?;
+    let client_token = client_token.trim().to_string();
+    if client_token.is_empty() {
+        return None;
+    }
+    let now = crate::spotify::internal::unix_now_ms();
+    let remaining_ms = bearer.expires_in.as_millis().try_into().unwrap_or(u64::MAX);
+    let bearer_expires = now.saturating_add(remaining_ms.saturating_sub(30_000));
+    let expires_at_ms = bearer_expires.min(now.saturating_add(55 * 60 * 1000));
+    Some(SessionTokens {
+        bearer: access,
+        client_token,
+        expires_at_ms,
+    })
+}
+
 enum EngineCommand {
     Shutdown,
     PlayQueue {
@@ -603,6 +1498,17 @@ impl StreamingEngine {
         settings: &AudioSettings,
         cache_dir: Option<PathBuf>,
     ) -> SpotifyResult<Self> {
+        Self::start_with_bridge(config, auth, settings, cache_dir, None)
+    }
+
+    /// Start the engine and attach a token bridge for the live session.
+    pub fn start_with_bridge(
+        config: &SpotifyConfig,
+        auth: &AuthManager,
+        settings: &AudioSettings,
+        cache_dir: Option<PathBuf>,
+        token_bridge: Option<Arc<EngineTokenBridge>>,
+    ) -> SpotifyResult<Self> {
         let access_token = auth.streaming_access_token()?;
         let settings = settings.validated();
         // Match the OAuth client id explicitly, like the reference spotify-player
@@ -633,10 +1539,12 @@ impl StreamingEngine {
         let started = Instant::now();
         let mut ready_tx = Some(ready_tx);
         let shared_panic = Arc::clone(&shared);
+        let bridge_worker = token_bridge.clone();
         let join = std::thread::Builder::new()
             .name("spline-spotify-engine".into())
             .spawn(move || {
                 eprintln!("spline: playback: engine worker starting");
+                let _bridge_guard = BridgeClearGuard(bridge_worker.clone());
                 let outcome = catch_unwind(AssertUnwindSafe(|| {
                     let runtime = match tokio::runtime::Builder::new_multi_thread()
                         .worker_threads(2)
@@ -654,7 +1562,7 @@ impl StreamingEngine {
                         }
                     };
                     runtime.block_on(async {
-                        let result = start_inner(
+                        let result = Box::pin(start_inner(
                             session_config,
                             device_name,
                             access_token,
@@ -663,7 +1571,8 @@ impl StreamingEngine {
                             settings,
                             cache_dir,
                             dsp_worker,
-                        )
+                            bridge_worker.clone(),
+                        ))
                         .await;
                         match result {
                             Ok((spirc, spirc_task, player, session)) => {
@@ -1244,6 +2153,7 @@ async fn start_inner(
     settings: AudioSettings,
     cache_dir: Option<PathBuf>,
     dsp: Arc<Mutex<DspChain>>,
+    token_bridge: Option<Arc<EngineTokenBridge>>,
 ) -> Result<
     (
         Spirc,
@@ -1343,6 +2253,26 @@ async fn start_inner(
         "spline: playback: Spirc new (session connect, client token, login5) took {} ms",
         spirc_started.elapsed().as_millis()
     );
+    if let Some(bridge) = token_bridge.as_ref() {
+        let tokens = fetch_session_tokens_bounded(
+            &session_for_commands,
+            Duration::from_secs(SESSION_TOKEN_FETCH_TIMEOUT_SECS),
+        )
+        .await;
+        if tokens.is_some() {
+            eprintln!("spline: playback: first-party session tokens ready for internal API");
+        } else {
+            eprintln!(
+                "spline: playback: session token warm-up failed; internal calls will refresh on demand"
+            );
+        }
+        bridge.install(
+            tokio::runtime::Handle::current(),
+            session_for_commands.clone(),
+            tokens,
+        );
+        bridge.spawn_maintenance();
+    }
     Ok((spirc, spirc_task, player, session_for_commands))
 }
 
@@ -2012,5 +2942,104 @@ mod tests {
             .expect("start must fail without credentials");
         assert!(matches!(err, SpotifyError::NotConfigured(_)), "{err}");
         assert!(err.to_string().contains("playback credentials are missing"));
+    }
+
+    #[test]
+    fn token_bridge_generation_rejects_stale_refresh_and_clear_resets_state() {
+        let tokens = |tag: &str| SessionTokens {
+            bearer: format!("bearer-{tag}"),
+            client_token: format!("client-{tag}"),
+            expires_at_ms: u64::MAX,
+        };
+        let bridge = EngineTokenBridge::new();
+        // Simulate an installed session with the first generation.
+        let stale_generation = bridge.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        *lock_cached_slot(&bridge.cached) = Some(tokens("old"));
+        bridge.refreshing.store(true, Ordering::SeqCst);
+        let old_before = bridge.lock_cached().expect("old tokens");
+
+        // clear() changes generation, clears cache, and resets refreshing.
+        bridge.clear();
+        let current_generation = bridge.generation.load(Ordering::SeqCst);
+        assert_ne!(stale_generation, current_generation);
+        assert!(bridge.lock_cached().is_none());
+        assert!(!bridge.refreshing.load(Ordering::SeqCst));
+
+        // A stale refresh commit must not write old tokens or clear a new flag.
+        assert!(!commit_refresh_for_generation(
+            &bridge.cached,
+            &bridge.generation,
+            &bridge.refreshing,
+            stale_generation,
+            Some(old_before.clone()),
+        ));
+        assert!(bridge.lock_cached().is_none());
+        bridge.refreshing.store(true, Ordering::SeqCst);
+        assert!(!commit_refresh_for_generation(
+            &bridge.cached,
+            &bridge.generation,
+            &bridge.refreshing,
+            stale_generation,
+            Some(old_before),
+        ));
+        assert!(
+            bridge.refreshing.load(Ordering::SeqCst),
+            "stale task must not reset the new session refresh flag"
+        );
+        assert!(!try_start_refresh_for_generation(
+            &bridge.cached,
+            &bridge.generation,
+            &bridge.refreshing,
+            stale_generation,
+        ));
+
+        // The current generation can start and commit a refresh.
+        bridge.refreshing.store(false, Ordering::SeqCst);
+        assert!(try_start_refresh_for_generation(
+            &bridge.cached,
+            &bridge.generation,
+            &bridge.refreshing,
+            current_generation,
+        ));
+        assert!(commit_refresh_for_generation(
+            &bridge.cached,
+            &bridge.generation,
+            &bridge.refreshing,
+            current_generation,
+            Some(tokens("new")),
+        ));
+        assert_eq!(bridge.lock_cached(), Some(tokens("new")));
+        assert!(!bridge.refreshing.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn session_token_fetch_timeout_returns_none_instead_of_hanging() {
+        let tokens = SessionTokens {
+            bearer: "bearer".into(),
+            client_token: "client".into(),
+            expires_at_ms: u64::MAX,
+        };
+        let slow = fetch_tokens_with_timeout(
+            async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Some(tokens)
+            },
+            Duration::from_millis(20),
+        )
+        .await;
+        assert!(slow.is_none(), "slow token fetch must time out");
+
+        let fast = fetch_tokens_with_timeout(
+            async {
+                Some(SessionTokens {
+                    bearer: "fast".into(),
+                    client_token: "fast-client".into(),
+                    expires_at_ms: u64::MAX,
+                })
+            },
+            Duration::from_millis(20),
+        )
+        .await;
+        assert!(fast.is_some(), "fast token fetch must succeed");
     }
 }

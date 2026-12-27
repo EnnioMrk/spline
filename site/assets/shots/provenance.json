@@ -4,12 +4,12 @@
   "labelOnSite": "Spline native app, bundled demo library. Real screenshot, not a live Spotify session.",
   "capture": {
     "source": "app/docs/screenshots",
-    "selectedSiteShots": "20 of 167 PNGs; all 20 match their v0.4.0 source hashes",
+    "selectedSiteShots": "20 of 167 PNGs; all 20 match their v0.5.0 source hashes",
     "host": "Xvfb 1440x900x24, Linux",
     "viewport": "1440x900 window",
-    "date": "2026-12-26",
-    "binary": "v0.4.0 release build (About shows Version 0.4.0; internal-first routing for profile/home/library/playlist details/track details/search with per-host rate-limit gates, HTTP request logging, GET response cache with TTL + single-flight coalescing + mutation invalidation, global concurrency cap + spacing, context-only Spirc playback with zero Web API calls at play start, short Retry-After auto-retry, web_cookie_hint, live rate-limit countdown with auto-retry, one-time sp_dc hint/Advanced account notice, Diagnostics rate-limit/Web API/internal API/error-source rows; v0.3.0 file logging + Diagnostics + real playback errors + context retry; v0.2.x history and Spline.app bundle).",
-    "set": "165 app screenshots recaptured from the v0.4.0 release binary; 2 harness PNGs kept (167 PNGs total; same scene set as v0.3.0, with updated Diagnostics and Advanced account rows). Site uses the 20 selected below; 14 of the 20 site PNGs changed bytes in this recapture and were refreshed, 6 were unchanged.",
+    "date": "2026-12-27",
+    "binary": "v0.5.0 release build (About shows Version 0.5.0; internal-only Spotify endpoints like the official client via librespot session login5 Bearer + keymaster client-token, session-first auth with optional sp_dc cookie fallback, spclient + pathfinder queries including libraryV3/fetchLibraryTracks/getAudiobooksMetadata, per-host rate-limit gates with combined countdown and retry_failed recovery, stale-cache/defer liked songs on 429, playback errors sanitized without rate-limit text, background engine token refresh with generation guard, non-blocking metadata fallbacks, Diagnostics Playback session (automatic) + separate sp_dc status, optional fallback cookie notice; v0.4.x rate-limit UX/counters and v0.3.0 file logging + real playback errors + Spline.app bundle).",
+    "set": "165 app screenshots recaptured from the v0.5.0 release binary; 2 harness PNGs kept (167 PNGs total; same scene set as v0.4.0, with updated Diagnostics and Advanced account states). Site uses the 20 selected below; 14 of the 20 site PNGs changed bytes in this recapture and were refreshed, 6 were unchanged.",
     "state": "Mock backend with bundled demo library; SPLINE_DISABLE_NATIVE=1; dark theme unless noted"
   },
   "files": [
