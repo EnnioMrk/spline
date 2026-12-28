@@ -609,7 +609,7 @@ theme and one extension in `site/download/spline.zip`:
 
 - `theme/color.ini` and `theme/user.css` — the Spline palette and CSS
 - `src/` — TypeScript source for the extension; `extensions/spline.js` in the
-  zip is the built extension
+  zip is the built extension (`node scripts/build-extension.mjs` rebuilds it)
 - `site/install.sh` and `site/install.ps1` — one-command installers
 
 Install steps, manual install, rollback, and host-only limits are in
@@ -630,6 +630,9 @@ app/                  Native Rust desktop app (Cargo workspace: spline-core + sp
 site/                 Landing page, INSTALL.md, Spicetify zip and installers
 src/                  Legacy Spicetify extension source (TypeScript)
 theme/                Runtime theme (color.ini) and legacy Spicetify user.css
+scripts/              Legacy extension build, guards, and install helpers
+test/                 Legacy extension test suite and fixtures
+docs/                 Legacy compatibility, inventory, motion, and parity notes
 .github/workflows/    Test and release CI
 ```
 

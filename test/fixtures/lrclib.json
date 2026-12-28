@@ -1,0 +1,13 @@
+{
+  "id": 390,
+  "name": "Blinding Lights",
+  "trackName": "Blinding Lights",
+  "artistName": "The Weeknd",
+  "albumName": "After Hours",
+  "duration": 200,
+  "instrumental": false,
+  "hasWordSync": true,
+  "plainLyrics": "I been tryna call\nI'm going through withdrawals",
+  "syncedLyrics": "[00:29.47] I been tryna call\n[00:41.13] I'm going through withdrawals",
+  "lyricsfile": "version: '1.0'\nmetadata:\n  title: Blinding Lights\n  artist: The Weeknd\n  instrumental: false\nlines:\n- text: I been tryna call\n  start_ms: 29470\n  end_ms: 32330\n  words:\n  - text: 'I '\n    start_ms: 29470\n  - text: 'been '\n    start_ms: 29843\n  - text: 'tryna '\n    start_ms: 30020\n  - text: call\n    start_ms: 30414\n- text: I'm going through withdrawals\n  start_ms: 41130\n  end_ms: 44400\n  words:\n  - text: 'I''m '\n    start_ms: 41130\n  - text: 'going '\n    start_ms: 41609\n  - text: 'through '\n    start_ms: 41928\n  - text: withdrawals\n    start_ms: 42147\n"
+}

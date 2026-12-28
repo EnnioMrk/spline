@@ -1,0 +1,15 @@
+{
+  "item": {
+    "uri": "spotify:track:4a1b",
+    "name": "Contract Track",
+    "artists": [{ "uri": "spotify:artist:ar1", "name": "Contract Artist" }],
+    "album": { "uri": "spotify:album:al1", "name": "Contract Album", "images": [{ "url": "https://i.scdn.co/image/abc", "width": 640, "height": 640 }] },
+    "duration": { "milliseconds": 201000 },
+    "explicit": true
+  },
+  "paused": false,
+  "volume": 0.64,
+  "shuffle": true,
+  "repeat": "context",
+  "context": { "uri": "spotify:playlist:pl1", "metadata": { "name": "Contract Playlist" } }
+}

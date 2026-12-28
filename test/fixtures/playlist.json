@@ -1,0 +1,15 @@
+{
+  "id": "pl1",
+  "name": "Contract Playlist",
+  "description": "Fixture playlist",
+  "owner": { "id": "u1", "username": "listener", "display_name": "Me", "images": [{ "url": "https://i.scdn.co/user" }] },
+  "images": [{ "url": "https://i.scdn.co/image/pl1" }],
+  "public": false,
+  "tracks": {
+    "total": 2,
+    "items": [
+      { "track": { "uri": "spotify:track:t1", "name": "One", "artists": [{ "uri": "spotify:artist:a1", "name": "Artist" }], "album": { "uri": "spotify:album:al1", "name": "Album", "images": [{ "url": "https://i.scdn.co/al1" }] }, "duration_ms": 120000 } },
+      { "track": { "uri": "spotify:track:t2", "name": "Two", "artists": [{ "uri": "spotify:artist:a2", "name": "Other" }], "album": { "uri": "spotify:album:al1", "name": "Album", "images": [{ "url": "https://i.scdn.co/al1" }] }, "duration_ms": 90000, "explicit": true } }
+    ]
+  }
+}
